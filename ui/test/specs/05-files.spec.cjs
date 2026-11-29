@@ -32,17 +32,6 @@ module.exports = {
     ck.check("含目录项 archive", n0.includes("archive"));
     ck.check("含文件项 access.log", n0.includes("access.log"));
 
-    // 隐藏项是跨平台语义：POSIX 看点前缀，Windows 看 Hidden 属性。浏览器演示用
-    // desktop.ini（不带点、hidden=true）锁住后者，避免 Windows 本地会话默认泄露隐藏文件。
-    ck.check("默认不显示 Windows Hidden 属性项", !n0.includes("desktop.ini"),
-      n0.join(" / "));
-    await page.click('button[title^="显示隐藏项"]');
-    await page.waitForTimeout(200);
-    const nHidden = await names(page);
-    ck.check("开启隐藏项后显示 Windows Hidden 属性项", nHidden.includes("desktop.ini"),
-      nHidden.join(" / "));
-    await page.click('button[title^="显示隐藏项"]');
-
     const fileVisual = await page.evaluate(() => {
       const inactive = document.querySelector('.sftp-tools button[aria-pressed="false"]');
       const active = document.querySelector('.sftp-tools button[aria-pressed="true"]');
@@ -60,6 +49,19 @@ module.exports = {
       && fileVisual.activeBorder !== "rgba(0, 0, 0, 0)" && fileVisual.activeBorder !== "", JSON.stringify(fileVisual));
     ck.check("文件行内边距与等宽数字层级保留",
       fileVisual.rowPadding === "5px 6px" && fileVisual.numeric === "tabular-nums", JSON.stringify(fileVisual));
+
+    // 隐藏项是跨平台语义：POSIX 看点前缀，Windows 看 Hidden 属性。浏览器演示用
+    // desktop.ini（不带点、hidden=true）锁住后者，避免 Windows 本地会话默认泄露隐藏文件。
+    // 放在两条静态描边断言之后：第二次点击后「隐藏项」又是第一个未选项，描边还在
+    // 0.12s 的过渡里退回透明，紧跟着取样会读到半路的值（mac 上恒失败）。
+    ck.check("默认不显示 Windows Hidden 属性项", !n0.includes("desktop.ini"),
+      n0.join(" / "));
+    await page.click('button[title^="显示隐藏项"]');
+    await page.waitForTimeout(200);
+    const nHidden = await names(page);
+    ck.check("开启隐藏项后显示 Windows Hidden 属性项", nHidden.includes("desktop.ini"),
+      nHidden.join(" / "));
+    await page.click('button[title^="显示隐藏项"]');
 
     // 选中一行 → 选中条出现
     await page.click('.sftp-row[data-name="access.log"]');
