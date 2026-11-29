@@ -437,6 +437,30 @@ async fn takeover_voids_pending_approval_and_card_cannot_revive() {
         .unwrap();
     let card = items.iter().find(|it| it.id == approval_id).unwrap();
     assert_eq!(card.status, ApprovalStatus::Voided);
+    let audit = m
+        .query_audit(
+            &human(),
+            AuditFilter {
+                action: Some("approval_voided".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let voided = audit
+        .events
+        .iter()
+        .filter(|e| e.approval_id.as_deref() == Some(approval_id.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        voided.len(),
+        1,
+        "接管作废必须恰好留一条审计，不得竞态漏记/重复"
+    );
+    assert_eq!(
+        voided[0].payload_json.get("reason"),
+        Some(&serde_json::json!("takeover"))
+    );
     let decide = m
         .decide_approval(&human(), approval_id.clone(), Decision::Approve)
         .await;
@@ -1001,6 +1025,129 @@ async fn local_sftp_mkdir_lands_in_the_panel_directory() {
         .await
         .is_err());
     assert!(!std::path::Path::new("nope-dir").exists());
+
+    m.close_session(&human(), sid).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_sftp_rename_uses_panel_canonical_separator() {
+    let m = manager().await;
+    let sid = m
+        .create_session(
+            &human(),
+            CreateSessionReq {
+                host_id: "local".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let holder = tempfile::tempdir().unwrap();
+    let base = holder.path().join("base");
+    std::fs::create_dir(&base).unwrap();
+    std::fs::write(base.join("old.txt"), b"rename me").unwrap();
+
+    let dir = m
+        .sftp_resolve_path(
+            &human(),
+            sid.clone(),
+            Some(base.to_string_lossy().into_owned()),
+        )
+        .await
+        .unwrap()
+        .canonical;
+    let sep = std::path::MAIN_SEPARATOR;
+    let old = join_path_segment(&dir, sep, "old.txt");
+    let new = join_path_segment(&dir, sep, "new.txt");
+
+    m.sftp_rename(&human(), sid.clone(), old.clone(), "new.txt".into())
+        .await
+        .unwrap();
+    assert!(!base.join("old.txt").exists(), "旧名应已消失");
+    assert_eq!(
+        std::fs::read(base.join("new.txt")).unwrap(),
+        b"rename me",
+        "新名保留原内容"
+    );
+
+    let page = m
+        .query_audit(
+            &human(),
+            AuditFilter {
+                action: Some("sftp_rename".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let event = page
+        .events
+        .iter()
+        .find(|e| e.command.as_deref() == Some(old.as_str()))
+        .expect("重命名应留下成功审计");
+    assert_eq!(event.payload_json.get("to"), Some(&serde_json::json!(new)));
+    assert_eq!(event.payload_json.get("ok"), Some(&serde_json::json!(true)));
+
+    m.close_session(&human(), sid).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_sftp_upload_accepts_panel_canonical_target() {
+    let m = manager().await;
+    let sid = m
+        .create_session(
+            &human(),
+            CreateSessionReq {
+                host_id: "local".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = source_dir.path().join("upload.txt");
+    std::fs::write(&source, b"panel upload").unwrap();
+    let dest_holder = tempfile::tempdir().unwrap();
+    let dest_dir = dest_holder.path().join("dest");
+    std::fs::create_dir(&dest_dir).unwrap();
+
+    let canonical = m
+        .sftp_resolve_path(
+            &human(),
+            sid.clone(),
+            Some(dest_dir.to_string_lossy().into_owned()),
+        )
+        .await
+        .unwrap()
+        .canonical;
+    let target = join_path_segment(&canonical, std::path::MAIN_SEPARATOR, "upload.txt");
+    let handle = m
+        .upload(&human(), sid.clone(), &source, &target, None)
+        .await
+        .unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let tasks = m.list_transfers(&human()).await.unwrap();
+        let task = tasks.iter().find(|t| t.id == handle.id).unwrap();
+        if task.status.is_terminal() {
+            assert_eq!(
+                task.status,
+                TransferStatus::Succeeded,
+                "上传失败：{:?}",
+                task.error
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "上传未在 8 秒内进入终态：{:?}",
+            task.status
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        std::fs::read(dest_dir.join("upload.txt")).unwrap(),
+        b"panel upload"
+    );
 
     m.close_session(&human(), sid).await.unwrap();
 }

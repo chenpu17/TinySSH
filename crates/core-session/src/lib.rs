@@ -3677,27 +3677,15 @@ impl SessionApi for SessionManager {
         if n.is_empty() || n == "." || n == ".." || n.contains('/') || n.contains('\\') {
             return Err(Error::InvalidInput(format!("新名称无效：{new_name}")));
         }
-        let trimmed = path.trim_end_matches('/');
-        let (dir, old) = match trimmed.rsplit_once('/') {
-            Some((d, o)) if !o.is_empty() => (
-                if d.is_empty() {
-                    "/".to_string()
-                } else {
-                    d.to_string()
-                },
-                o,
-            ),
-            _ => return Err(Error::InvalidInput(format!("路径无效：{path}"))),
-        };
+        let h = self.get(&sid)?;
+        let sep = h.channel.path_separator();
+        let trimmed = trim_path_end(&path, sep);
+        let (dir, old) = split_path_child(trimmed, sep)
+            .ok_or_else(|| Error::InvalidInput(format!("路径无效：{path}")))?;
         if old == n {
             return Err(Error::InvalidInput("新名称与原名称相同".into()));
         }
-        let to = if dir == "/" {
-            format!("/{n}")
-        } else {
-            format!("{dir}/{n}")
-        };
-        let h = self.get(&sid)?;
+        let to = join_path_segment(dir, sep, n);
         let r = h.channel.rename_entry(trimmed, &to).await;
         let _ = self.center.audit.append(
             ctx,
@@ -6630,10 +6618,10 @@ impl SessionManager {
                     return;
                 }
                 let final_name = intent.clone().unwrap_or_else(|| plan.name.clone());
-                // 下载=本地路径平台分隔符（stage_plan 同理：Windows \\?\ 前缀下 '/'
-                // 恒 ERROR_INVALID_NAME）；上传=远端 POSIX 保持 '/'
+                // 上传也按会话通路取分隔符：远端 SFTP 是 '/'，本机 Windows 是 '\'。
+                // Windows canonicalize 的 \\?\ 前缀下不能混入 '/'。
                 let final_path = if is_upload {
-                    format!("{}/{}", plan.dir, final_name)
+                    join_path_segment(&plan.dir, h2.channel.path_separator(), &final_name)
                 } else {
                     std::path::Path::new(&plan.dir)
                         .join(&final_name)
@@ -7103,31 +7091,33 @@ impl SessionManager {
         tid: &str,
     ) -> Result<StagePlan> {
         if is_upload {
-            let trimmed = remote.trim_end_matches('/');
+            let sep = h.channel.path_separator();
+            let trimmed = trim_path_end(remote, sep);
             if trimmed.is_empty() {
                 return Err(Error::InvalidInput(format!("上传目标无效：{remote}")));
             }
-            let (dir, name) = match trimmed.rsplit_once('/') {
-                Some((d, n)) if !n.is_empty() => (
-                    if d.is_empty() {
-                        "/".to_string()
-                    } else {
-                        d.to_string()
-                    },
-                    n.to_string(),
-                ),
-                Some(_) => return Err(Error::InvalidInput(format!("上传目标以 / 结尾：{remote}"))),
+            if remote.ends_with('/') || remote.ends_with(sep) {
+                return Err(Error::InvalidInput(format!(
+                    "上传目标以分隔符结尾：{remote}"
+                )));
+            }
+            let (dir, name) = match split_path_child(trimmed, sep) {
+                Some((d, n)) => (d.to_string(), n.to_string()),
                 None => (".".to_string(), trimmed.to_string()),
             };
             let canon = h.channel.resolve_path(Some(&dir)).await?.canonical;
-            let dir_c = canon.trim_end_matches('/').to_string();
-            let target = format!("{dir_c}/{name}");
+            let dir_c = trim_path_end(&canon, sep).to_string();
+            let target = join_path_segment(&dir_c, sep, &name);
             Ok(StagePlan {
                 dir: dir_c.clone(),
                 name: name.clone(),
                 target: target.clone(),
-                temp: format!("{dir_c}/.tinyssh-part-{tid}-{name}"),
-                lock_key: format!("r:{target}"),
+                temp: join_path_segment(&dir_c, sep, &format!(".tinyssh-part-{tid}-{name}")),
+                lock_key: if sep == '/' {
+                    format!("r:{target}")
+                } else {
+                    format!("l:{target}")
+                },
             })
         } else {
             let path = std::path::Path::new(local);
@@ -7198,28 +7188,20 @@ impl SessionManager {
         if t.kind != TransferKind::Upload {
             return None;
         }
-        let trimmed = t.dest.trim_end_matches('/');
+        let sep = h.channel.path_separator();
+        let trimmed = trim_path_end(&t.dest, sep);
         if trimmed.is_empty() {
             return None;
         }
-        let (dir, name) = match trimmed.rsplit_once('/') {
-            Some((d, n)) if !n.is_empty() => (
-                if d.is_empty() {
-                    "/".to_string()
-                } else {
-                    d.to_string()
-                },
-                n.to_string(),
-            ),
-            Some(_) => return None,
+        let (dir, name) = match split_path_child(trimmed, sep) {
+            Some((d, n)) => (d.to_string(), n.to_string()),
             None => (".".to_string(), trimmed.to_string()),
         };
         let canon = h.channel.resolve_path(Some(&dir)).await.ok()?.canonical;
-        Some(format!(
-            "{}/.tinyssh-part-{}-{}",
-            canon.trim_end_matches('/'),
-            t.id,
-            name
+        Some(join_path_segment(
+            trim_path_end(&canon, sep),
+            sep,
+            &format!(".tinyssh-part-{}-{}", t.id, name),
         ))
     }
 
@@ -7288,10 +7270,9 @@ impl SessionManager {
                 Some(e) => format!("{stem}.tinyssh-{n}.{e}"),
                 None => format!("{name}.tinyssh-{n}"),
             };
-            // 上传=远端 POSIX 路径字符串拼；下载=本地路径平台分隔符（同 stage_plan：
-            // Windows \\?\ 前缀下 '/' 恒拒收）
+            // 上传也向会话通路取分隔符；下载走本地 PathBuf（同 stage_plan）。
             let p = if is_upload {
-                format!("{}/{}", dir.trim_end_matches('/'), cand)
+                join_path_segment(dir, h.channel.path_separator(), &cand)
             } else {
                 std::path::Path::new(dir)
                     .join(&cand)

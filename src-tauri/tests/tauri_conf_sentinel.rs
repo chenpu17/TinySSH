@@ -77,3 +77,23 @@ fn main_window_must_not_autocreate_on_any_platform() {
         );
     }
 }
+
+#[test]
+fn windows_window_waits_for_frontend_first_paint() {
+    let raw = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tauri.windows.conf.json"
+    ));
+    let conf: serde_json::Value =
+        serde_json::from_str(raw).expect("tauri.windows.conf.json 必须是合法 JSON");
+    assert_eq!(
+        conf.pointer("/app/windows/0/visible"),
+        Some(&serde_json::Value::Bool(false)),
+        "Windows main 窗口必须先隐藏，等前端主题首帧提交后再显示"
+    );
+    assert_eq!(
+        conf.pointer("/app/windows/0/theme"),
+        Some(&serde_json::Value::Null),
+        "Windows 窗口不能预置 Dark 主题；否则浅色用户会在前端显示前先拿到深色原生外观"
+    );
+}

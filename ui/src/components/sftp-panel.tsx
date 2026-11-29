@@ -11,6 +11,7 @@ import { fmtBytes, dateLocale, isImeComposing, friendlyError, type TransferCard 
 import { t } from "../i18n";
 import { clampIntoView } from "./ctx-menus";
 import { useLongPress } from "../touch";
+import { joinPath, parentPath, pathBreadcrumbs, pathIsRoot, pathSeparator } from "../path-utils";
 import {
   IconChevronLeft, IconChevronRight, IconFolderUp, IconCopy, IconDownload, IconFile,
   IconFolder, IconFolderPlus, IconSave, IconPencil, IconRefresh, IconLocateFixed, IconTrash, IconUpload,
@@ -125,11 +126,10 @@ export function FilesPanel({
                   <button className="ghost" title={t("前进")} aria-label={t("前进")} disabled={!sftpFwd.length || sftpLoading}
                     onClick={() => void sftpGoFwd()}><IconChevronRight size={13} /></button>
                   <button className="ghost" title={t("上一级目录")} aria-label={t("上一级")}
-                    disabled={!sftpPath || sftpPath === "/"}
+                    disabled={!sftpPath || pathIsRoot(sftpPath)}
                     onClick={() => {
-                      const p = sftpPath.replace(/\/+$/, "").split("/");
-                      p.pop();
-                      void navigateTo(p.length ? p.join("/") || "/" : "/");
+                      const p = parentPath(sftpPath);
+                      if (p) void navigateTo(p);
                     }}
                   ><IconFolderUp size={13} /></button>
                   <button className="ghost" title={t("刷新当前目录")} aria-label={t("刷新")}
@@ -176,14 +176,11 @@ export function FilesPanel({
                 ) : (
                   <div className="sftp-crumbs" data-testid="sftp-crumbs" ref={sftpCrumbsRef} title={sftpPath || undefined}>
                     {sftpPath ? (() => {
-                      const parts = sftpPath.replace(/\/+$/, "").split("/").filter(Boolean);
-                      const segs: { label: string; path: string }[] = [{ label: "/", path: "/" }];
-                      let acc = "";
-                      for (const p of parts) { acc += "/" + p; segs.push({ label: p, path: acc }); }
+                      const segs = pathBreadcrumbs(sftpPath);
+                      const sep = pathSeparator(sftpPath);
                       return segs.map((s, i) => (
                         <span key={s.path} className="sftp-crumb-seg">
-                          {/* 首段 label 本身是 "/"，自带斜杠；从第三段起才补分隔符，避免根路径渲染成 // */}
-                          {i > 1 && <span className="dim">/</span>}
+                          {i > 0 && !(i === 1 && sep === "/") && <span className="dim">{sep}</span>}
                           {i < segs.length - 1 ? (
                             <button className="sftp-crumb" title={t("进入 {0}", s.path)} onClick={() => void navigateTo(s.path)}>{s.label}</button>
                           ) : (
@@ -198,7 +195,7 @@ export function FilesPanel({
                   <input className="sftp-filter" placeholder={t("筛选名称")} aria-label={t("按名称筛选")}
                     spellCheck={false} value={sftpFilter} onChange={(e) => setSftpFilter(e.target.value)} />
                   <button className={"ghost" + (sftpShowHidden ? " ts-open" : "")} aria-pressed={sftpShowHidden}
-                    title={t("显示隐藏项（. 开头）")} onClick={() => setShowHidden((v) => !v)}>{t("隐藏项")}</button>
+                    title={t("显示隐藏项（Windows 隐藏属性或 . 开头）")} onClick={() => setShowHidden((v) => !v)}>{t("隐藏项")}</button>
                   <button className={"ghost" + (sftpSaveAs ? " ts-open" : "")} aria-pressed={sftpSaveAs}
                     data-testid="sftp-saveas-toggle"
                     title={t("另存为模式：下载时弹出对话框选位置（行内下载、路径下载、菜单「下载」逐文件弹；下载所选多选只弹一次目录选择器，全部落同一目录；右键「另存为…」不受影响）")}
@@ -277,7 +274,7 @@ export function FilesPanel({
                         <span className="sftp-ico" title={e.kind === "symlink" ? t("符号链接") : undefined}>
                           {e.kind === "symlink" ? "→" : e.is_dir ? <IconFolder size={13} /> : <IconFile size={13} />}
                         </span>
-                        <span className="sftp-name mono" title={`${sftpPath.replace(/\/+$/, "")}/${e.name}`}>{e.name}</span>
+                        <span className="sftp-name mono" title={joinPath(sftpPath, e.name)}>{e.name}</span>
                         <span className="dim mono sftp-size" title={e.size == null ? t("大小未知") : t("{0} 字节", e.size)}>
                           {e.is_dir ? t("目录") : e.kind === "symlink" ? t("链接") : e.size == null ? "—" : fmtBytes(e.size)}
                         </span>
@@ -288,7 +285,7 @@ export function FilesPanel({
                           <button
                             className="ghost sftp-dl"
                             title={t("下载（存上次下载目录，首次为「下载」文件夹；开「另存为」或菜单「另存为…」可选位置）")}
-                            onClick={(ev) => { ev.stopPropagation(); void downloadRemote(`${sftpPath.replace(/\/+$/, "")}/${e.name}`); }}
+                            onClick={(ev) => { ev.stopPropagation(); void downloadRemote(joinPath(sftpPath, e.name)); }}
                           ><IconDownload size={12} />{t("下载")}</button>
                         )}
                       </div>
@@ -584,7 +581,7 @@ export function SftpFileMenu({
 
   // 开合条件留在宿主（{sftpMenu && …}）；此处守卫只为类型收窄进回调
   if (!sftpMenu) return null;
-  const full = `${sftpPathRef.current.replace(/\/+$/, "")}/${sftpMenu.name}`;
+  const full = joinPath(sftpPathRef.current, sftpMenu.name);
   const doDelete = async () => {
     if (!sid || busy) return;
     setBusy(true);
@@ -656,10 +653,10 @@ export function SftpFileMenu({
               {!sftpMenu.isDir && (
                 <>
                   <button role="menuitem" data-testid="sftp-menu-download"
-                    onClick={() => { const n = sftpMenu.name; setSftpMenu(null); void downloadRemote(`${sftpPathRef.current.replace(/\/+$/, "")}/${n}`); }}
+                    onClick={() => { const n = sftpMenu.name; setSftpMenu(null); void downloadRemote(joinPath(sftpPathRef.current, n)); }}
                   ><IconDownload size={12} /> {t("下载")}</button>
                   <button role="menuitem" data-testid="sftp-menu-saveas"
-                    onClick={() => { const n = sftpMenu.name; setSftpMenu(null); void downloadRemote(`${sftpPathRef.current.replace(/\/+$/, "")}/${n}`, { saveAs: true }); }}
+                    onClick={() => { const n = sftpMenu.name; setSftpMenu(null); void downloadRemote(joinPath(sftpPathRef.current, n), { saveAs: true }); }}
                   ><IconSave size={12} /> {t("另存为…")}</button>
                 </>
               )}
@@ -667,7 +664,7 @@ export function SftpFileMenu({
                 onClick={() => { const n = sftpMenu.name; setSftpMenu(null); copyText(n).then(() => pushToast("ok", t("已复制"))).catch(() => pushToast("err", t("复制失败"))); }}
               ><IconCopy size={12} /> {t("复制文件名")}</button>
               <button role="menuitem" data-testid="sftp-menu-copypath"
-                onClick={() => { const n = sftpMenu.name; const p = `${sftpPathRef.current.replace(/\/+$/, "")}/${n}`; setSftpMenu(null); copyText(p).then(() => pushToast("ok", t("已复制"))).catch(() => pushToast("err", t("复制失败"))); }}
+                onClick={() => { const n = sftpMenu.name; const p = joinPath(sftpPathRef.current, n); setSftpMenu(null); copyText(p).then(() => pushToast("ok", t("已复制"))).catch(() => pushToast("err", t("复制失败"))); }}
               ><IconCopy size={12} /> {t("复制路径")}</button>
               <button role="menuitem" data-testid="sftp-menu-rename" disabled={busy}
                 title={t("重命名（同目录改名；目标已存在会被拒绝，不覆盖）")}

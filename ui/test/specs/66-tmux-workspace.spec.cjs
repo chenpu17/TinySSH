@@ -218,11 +218,10 @@ module.exports = {
     // ── E. 种「上次工作空间」→ reload（不武装）→ 清预置 → 欢迎页一键全量恢复 ──
     // 种子只用预置主机（demo 主机不跨 reload）：prod-1=双格+自定义布局；staging-1
     // =ghost（服务器上不存在）+ 主视图 attach work
-    // 关闭 ws-host 的 sessions effect 会排 1.5s 延迟保存（panes=[]）。先让这笔
-    // 保存落地再注入种子，否则 reload 前的旧写入会把种子覆盖成空组合——
-    // 单跑偶尔赶在写入前通过，相邻套件/满载时稳定暴露，恢复功能本身无异常。
-    await page.waitForTimeout(2000);
-    await page.evaluate((seed) => localStorage.setItem("ui.v2.workspace", JSON.stringify(seed)), {
+    // 旧页面可能仍有串行写链/防抖补写在途。不要先写种子再赌固定等待，
+    // 而是在下一次文档初始化、应用脚本运行前一次性写入：旧页面的迟到写入
+    // 无法再覆盖 reload 后的事实源，也不改变被测的恢复路径。
+    const seed = {
       schema_version: 1, chrome: "dark", hostbar: null, terminal: null, transfers: null,
       sessions: {
         last: ["h-prod1", "h-staging1"],
@@ -240,7 +239,15 @@ module.exports = {
           { host_id: "h-staging1", sessions: ["ghost"], attached: "work", layout: null },
         ],
       },
-    });
+    };
+    const seedKey = "ui.v2.workspace";
+    const seedOnceKey = "__tinyssh_seed_workspace_on_next_load";
+    await page.addInitScript(({ key, raw, onceKey }) => {
+      if (localStorage.getItem(onceKey) !== "1") return;
+      localStorage.setItem(key, raw);
+      localStorage.removeItem(onceKey);
+    }, { key: seedKey, raw: JSON.stringify(seed), onceKey: seedOnceKey });
+    await page.evaluate((onceKey) => localStorage.setItem(onceKey, "1"), seedOnceKey);
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForTimeout(1600);
     await closeViaMenu(page, "prod-1");

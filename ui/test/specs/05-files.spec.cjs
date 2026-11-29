@@ -32,6 +32,17 @@ module.exports = {
     ck.check("含目录项 archive", n0.includes("archive"));
     ck.check("含文件项 access.log", n0.includes("access.log"));
 
+    // 隐藏项是跨平台语义：POSIX 看点前缀，Windows 看 Hidden 属性。浏览器演示用
+    // desktop.ini（不带点、hidden=true）锁住后者，避免 Windows 本地会话默认泄露隐藏文件。
+    ck.check("默认不显示 Windows Hidden 属性项", !n0.includes("desktop.ini"),
+      n0.join(" / "));
+    await page.click('button[title^="显示隐藏项"]');
+    await page.waitForTimeout(200);
+    const nHidden = await names(page);
+    ck.check("开启隐藏项后显示 Windows Hidden 属性项", nHidden.includes("desktop.ini"),
+      nHidden.join(" / "));
+    await page.click('button[title^="显示隐藏项"]');
+
     const fileVisual = await page.evaluate(() => {
       const inactive = document.querySelector('.sftp-tools button[aria-pressed="false"]');
       const active = document.querySelector('.sftp-tools button[aria-pressed="true"]');

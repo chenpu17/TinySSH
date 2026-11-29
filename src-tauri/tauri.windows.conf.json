@@ -9,8 +9,9 @@
         "height": 800,
         "minWidth": 960,
         "minHeight": 600,
+        "visible": false,
         "decorations": false,
-        "theme": "Dark",
+        "theme": null,
         "backgroundColor": "#0c1017"
       }
     ]

@@ -1,6 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import App from "./App";
+import { APP_READY_EVENT, inTauri } from "./adapter/bridge";
 // MiSans VF 先于 styles.css 注册 @font-face（uni-range 分片，浏览器按需取用）：
 // 中文 UI 的字形主力——Windows 下中文回退微软雅黑是「土」观感的主因（UX 五轮），
 // Latin 仍归 Inter，MiSans 只接 CJK 与 Inter 未覆盖的字形
@@ -35,9 +37,27 @@ if (platform) document.documentElement.dataset.platform = platform;
 // （主终端、分屏、tmux 格子）。桌面无触摸设备时监听器永不触发。
 installTermTouchTapCompat();
 
+function armDesktopWindowReveal() {
+  // Windows WebView2 的 CSS/React 首帧晚于原生 HWND 创建，持久化外观还会异步
+  // 从后端回填。窗口在配置里先隐藏，等 App 报主题就绪后再双 rAF 显示；Rust
+  // setup 另有超时兜底，页面脚本异常时不会留下无窗口进程。
+  if (!inTauri || platform || !/Windows/i.test(ua)) return;
+  window.addEventListener(APP_READY_EVENT, () => {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      try {
+        const win = getCurrentWindow();
+        void win.show().then(() => win.setFocus()).catch(() => {});
+      } catch {
+        /* Rust 侧 watchdog 会兜底显示 */
+      }
+    }));
+  }, { once: true });
+}
+
 // 注意：createRoot 只能调用一次——此前这段代码被复制了两份，两个 React 根
 // 同时挂载两个 <App/>，窗口级 keydown 监听随之翻倍（⌘W 一次关两个会话、
 // ⌘= 一次步进两号）——T19 走查经审计 55ms 双 session_closed 实锤后修复。
+armDesktopWindowReveal();
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <App />

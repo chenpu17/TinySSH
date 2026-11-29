@@ -482,6 +482,22 @@ pub fn run() {
                     }
                 }
                 b.build()?;
+                // Windows 窗口在配置中先隐藏，由前端双 rAF 后显示，避免浅色主题
+                // 冷启动先露出原生深色底或 WebView2 黑底。页面/脚本异常时仍须
+                // 让用户拿到窗口：8 秒后无条件兜底显示并聚焦。
+                #[cfg(target_os = "windows")]
+                let fallback_app = app.handle().clone();
+                #[cfg(target_os = "windows")]
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(8));
+                    if let Some(w) = fallback_app.get_webview_window("main") {
+                        if !w.is_visible().unwrap_or(false) {
+                            eprintln!("[app] window reveal watchdog fired");
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                });
             }
             // SMOKE 冒烟专用：窗口置顶聚焦。WKWebView 会冻结不可见窗口的页面 JS
             //（信标停摆的根因），冒烟运行约 20s 即被外部终止，产品路径不受影响。

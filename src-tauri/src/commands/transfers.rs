@@ -31,7 +31,7 @@ pub(crate) async fn download_file(
         Some(p) => std::path::PathBuf::from(p),
         None => {
             let name = remote
-                .rsplit('/')
+                .rsplit(['/', '\\'])
                 .find(|s| !s.is_empty())
                 .unwrap_or("download")
                 .to_string();

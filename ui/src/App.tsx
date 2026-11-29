@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import {
-  invoke, MkChannel, inTauri, listen, demoAgeOutput,
+  invoke, MkChannel, inTauri, listen, demoAgeOutput, APP_READY_EVENT,
 } from "./adapter/bridge";
 import { errMsg, parseWireError } from "./adapter/errors";
 import { MetricsBar } from "./metrics";
@@ -111,6 +111,7 @@ import {
   TERM_WHEEL_RATE_DEFAULT, parseTermScrollback, parseTermWheelRate,
   type Appearance, type SettingsCat, type SplitDir, type SplitGroup, type SplitPanes, type TermCursorStyle, type TermWheelRate,
 } from "./app-data";
+import { joinPath, parentPath } from "./path-utils";
 import { localeNow, resolveInitialLocale, setLocale, SETTING_LOCALE, t, type Locale } from "./i18n";
 import { WinControls } from "./components/window-controls";
 import { QuickConnectForm } from "./components/quick-connect";
@@ -4622,9 +4623,6 @@ export default function App() {
     // 脚本在 CSS 生效前应用，杜绝浅色用户每次启动先闪一屏深色。
     document.documentElement.dataset.chrome = resolved;
     try { localStorage.setItem("ui.chrome", resolved); } catch { /* 隐私模式忽略 */ }
-    if (inTauri) {
-      void getCurrentWindow().setTheme(resolved === "dark" ? "dark" : "light").catch(() => {});
-    }
     // 移动端系统栏图标跟随应用主题（KI-060）：边到边下图标明暗由原生控制，
     // 系统深浅与应用深浅不一致时纯白图标会压在浅色界面上（1.22:1 不可读）。
     if (inTauri && isMobilePlatform()) {
@@ -5121,7 +5119,14 @@ export default function App() {
       .catch(() => {});
     // 字号/色板/外观三路都落定后派生一次（applyAppearance/loadPalette 内部亦有派生，
     // 这里兜底「全部缺省」的首次启动路径）
-    void Promise.all([fontP, paletteP, wsP]).then(() => applyDerivedTerminal());
+    void Promise.all([fontP, paletteP, wsP]).then(() => {
+      applyDerivedTerminal();
+      // Windows 原生窗口保持隐藏直到持久化色板与深浅外观都回填完成；双 rAF
+      // 确保用户看到的就是稳定首帧，而不是“浅色骨架 → 深色 → 正式主题”的跳变。
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        window.dispatchEvent(new Event(APP_READY_EVENT));
+      }));
+    });
   }, [inTauri, changeFontSize, applyAppearance, applyPalette, applyDerivedTerminal, loadKeymap, applyTermPrefs, applyLigatures]);
 
   // ---- C8 工作区偏好（R15）：blob（ui.v2.workspace）为主机栏开合/宽度的事实源 ----
@@ -7514,7 +7519,7 @@ export default function App() {
     }
     if (card.sid && card.sid === sidRef.current) {
       setRightPanel("files");
-      const dir = card.remote.replace(/\/[^/]*$/, "") || "/";
+      const dir = parentPath(card.remote) || "/";
       void navigateTo(dir);
     } else {
       pushToast("err", t("目标在其他会话——切换到对应会话后可定位"));
@@ -7589,7 +7594,7 @@ export default function App() {
         upsertTransfer({ id: tempId, kind: "Upload", name, remote: "—", local: p, status: "failed", error: t("无法确定远程目录（现场简报未就绪），未上传") });
         continue;
       }
-      const remote = `${cwd.replace(/\/+$/, "")}/${name}`;
+      const remote = joinPath(cwd, name);
       upsertTransfer({ id: tempId, kind: "Upload", name, remote, local: p, status: "running" });
       try {
         const h = await invoke("upload_file", { sid: s, local: p, remote });
@@ -7626,21 +7631,21 @@ export default function App() {
     let local: string | null = null;
     if (opts?.local) {
       local = opts.local;
-      const dir = local.replace(/\/+$/, "").replace(/\/[^/]*$/, "");
+      const dir = parentPath(local);
       if (dir) persistDownloadDir(dir);
     } else if (saveAs) {
       try {
         const picked = await invoke("pick_save_file", { defaultName: name, defaultDir: downloadDirRef.current });
         if (!picked) return; // 用户取消——不发起传输
         local = picked;
-        const dir = local.replace(/\/+$/, "").replace(/\/[^/]*$/, "");
+        const dir = parentPath(local);
         if (dir) persistDownloadDir(dir);
       } catch (e) {
         pushToast("err", t("另存为失败：{0}", friendlyError(e)));
         return;
       }
     } else if (downloadDirRef.current) {
-      local = `${downloadDirRef.current.replace(/\/+$/, "")}/${name}`;
+      local = joinPath(downloadDirRef.current, name);
     }
     const tempId = `pending-dl-${Date.now()}-${++pendingSeqRef.current}`;
     upsertTransfer({ id: tempId, kind: "Download", name, remote: rp, local: local ?? "…", status: "running" });
@@ -7759,7 +7764,7 @@ export default function App() {
   const openSymlink = useCallback(async (e: DirEntryS) => {
     const s = sidRef.current;
     if (!s || !sftpPath) return;
-    const full = `${sftpPath.replace(/\/+$/, "")}/${e.name}`;
+    const full = joinPath(sftpPath, e.name);
     try {
       const st = await invoke("sftp_stat", { sid: s, path: full });
       if (sidRef.current !== s) return;
@@ -7822,7 +7827,9 @@ export default function App() {
     sftpFirstSidRef.current = sid;
     void (async () => {
       if (brief.cwd) {
-        const ok = await loadDir(brief.cwd);
+        // 首载也走 resolve，避免把未经后端确认的 shell cwd 直接当成 SFTP 浏览面。
+        // Windows 本机会话会在这里得到 `\\?\C:\…` 的规范路径。
+        const ok = await navigateTo(brief.cwd);
         if (ok || sidRef.current !== sid) return;
       }
       try {
@@ -7833,14 +7840,16 @@ export default function App() {
         if (sidRef.current === sid) setSftpErr(friendlyError(e));
       }
     })();
-  }, [sid, brief, loadDir]);
+  }, [sid, brief, loadDir, navigateTo]);
 
   // R31 §350 显示列表：隐藏项过滤 + 名称筛选 + 排序（目录恒在前；
   // 未知大小/时间恒排后且不参与方向翻转——不以 0 冒充，§352）
   const sftpShown = useMemo(() => {
     if (!sftpEntries) return [] as DirEntryS[];
     const q = sftpFilter.trim().toLowerCase();
-    const rows = sftpEntries.filter((e) => (sftpShowHidden || !e.name.startsWith(".")) && (!q || e.name.toLowerCase().includes(q)));
+    const rows = sftpEntries.filter((e) =>
+      (sftpShowHidden || !(e.hidden || e.name.startsWith(".")))
+      && (!q || e.name.toLowerCase().includes(q)));
     const nameCmp = (a: DirEntryS, b: DirEntryS) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
     const dir = sftpSort.dir;
     const cmp = (a: DirEntryS, b: DirEntryS): number => {
@@ -7877,7 +7886,7 @@ export default function App() {
   }, [sftpShown]);
   const sftpActivate = useCallback((e: DirEntryS, at?: { x: number; y: number }) => {
     // Enter/双击激活：目录进入、链接探明（R30 语义）、文件弹可用动作（不直接执行 §350）
-    if (e.is_dir) void navigateTo(`${sftpPathRef.current.replace(/\/+$/, "")}/${e.name}`);
+    if (e.is_dir) void navigateTo(joinPath(sftpPathRef.current, e.name));
     else if (e.kind === "symlink") void openSymlink(e);
     else if (at) setSftpMenu({ name: e.name, x: at.x, y: at.y, isDir: e.is_dir, kind: e.kind });
   }, [navigateTo, openSymlink]);
@@ -7892,7 +7901,6 @@ export default function App() {
     const s = sidRef.current;
     if (!s || !sftpEntries || sftpSel.size === 0) return;
     const byName = new Map(sftpEntries.map((e) => [e.name, e]));
-    const base = sftpPathRef.current.replace(/\/+$/, "");
     let skippedDirs = 0, skippedOther = 0;
     const targets: string[] = [];
     for (const n of sftpSel) {
@@ -7900,7 +7908,7 @@ export default function App() {
       if (!e) continue;
       if (e.is_dir) skippedDirs++;
       else if (e.kind === "other") skippedOther++;
-      else targets.push(`${base}/${n}`);
+      else targets.push(joinPath(sftpPathRef.current, n));
     }
     // 0.10.0 轮：另存为模式下批量（>1 个文件）只弹**一次目录选择器**——用户反馈
     // 「每个文件都要选保存太繁」。取消=整批不发起；单文件仍走逐文件另存（可改名）。
@@ -7916,7 +7924,7 @@ export default function App() {
       if (!batchDir) return; // 用户取消——整批不发起
     }
     for (const t of targets) {
-      await downloadRemote(t, batchDir ? { local: `${batchDir.replace(/\/+$/, "")}/${pathBasename(t)}` } : undefined);
+      await downloadRemote(t, batchDir ? { local: joinPath(batchDir, pathBasename(t)) } : undefined);
     }
     if (skippedDirs > 0 || skippedOther > 0) {
       const parts: string[] = [];

@@ -74,14 +74,21 @@ module.exports = {
     const PROD = "ops@10.0.0.11:22";
     const STG = "ops@10.0.0.13:22";
 
-    // ── 解析器校准回归（node 域，不开浏览器）：npu.ts 现场打包后对「旧 ≤24.x
+    // ── 解析器校准回归（node 域，不开浏览器）：npu.ts 现场转译后对「旧 ≤24.x
     // 形态 + 真机 25.1rc2 样本（test/fixtures）」断言——CANN 表格再变时这里先红，
     // 不必等真机卡片亮「表头未识别」才发现 ──
     {
-      const esbuild = require("esbuild");
+      const ts = require("typescript");
       const fs = require("fs");
       const npuOut = path.join(__dirname, ".tmp-npu.cjs");
-      esbuild.buildSync({ entryPoints: [path.join(__dirname, "..", "..", "src", "npu.ts")], bundle: true, format: "cjs", outfile: npuOut });
+      const npuSource = fs.readFileSync(path.join(__dirname, "..", "..", "src", "npu.ts"), "utf8");
+      const npuCompiled = ts.transpileModule(npuSource, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2020,
+        },
+      });
+      fs.writeFileSync(npuOut, npuCompiled.outputText);
       try {
         const { parseNpuInfo } = require(npuOut);
         const real = "==NPU==\n" + fs.readFileSync(path.join(__dirname, "..", "fixtures", "npu-smi-25.1.txt"), "utf8");

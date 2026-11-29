@@ -476,6 +476,25 @@ fn tempfile_dir() -> std::path::PathBuf {
     d
 }
 
+/// 本机会话的隐藏项语义：所有平台认 POSIX 点前缀，Windows 同时认
+/// `FILE_ATTRIBUTE_HIDDEN`。元数据读取失败时仍保留点文件判定。
+fn local_entry_hidden(name: &str, metadata: Option<&std::fs::Metadata>) -> bool {
+    if name.starts_with('.') {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        metadata.is_some_and(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = metadata;
+        false
+    }
+}
+
 /// 判型是否可注入集成（与 plan_shell_spawn 同表；探测面用，不动启动路径）。
 pub fn shell_is_integrable(shell: &str) -> bool {
     let basename = shell
@@ -1181,12 +1200,15 @@ impl ChannelHandle for LocalPtyChannel {
                 }
                 None => (None, false, None, None),
             };
+            let name = e.file_name().to_string_lossy().into_owned();
+            let hidden = local_entry_hidden(&name, md.as_ref());
             out.push(session_api::DirEntryS {
-                name: e.file_name().to_string_lossy().into_owned(),
+                name,
                 is_dir,
                 kind,
                 size,
                 mtime,
+                hidden,
             });
         }
         out.sort_by(|a, b| {
@@ -1408,6 +1430,29 @@ mod plan_tests {
         // 单引号转义：PowerShell 翻倍、fish 加反斜杠
         assert_eq!(ps_quote("a'b"), "'a''b'");
         assert_eq!(fish_quote("a'\\b"), "'a\\'\\\\b'");
+    }
+
+    #[test]
+    fn local_entry_hidden_covers_dotfiles_and_windows_attribute() {
+        assert!(local_entry_hidden(".gitignore", None));
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+
+            let dir = tmp();
+            let file = dir.join("desktop.ini");
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .attributes(FILE_ATTRIBUTE_HIDDEN)
+                .open(&file)
+                .unwrap();
+            let md = std::fs::symlink_metadata(&file).unwrap();
+            assert!(local_entry_hidden("desktop.ini", Some(&md)));
+            std::fs::remove_file(file).unwrap();
+        }
     }
 
     fn kind_of(p: &ShellSpawn) -> &'static str {

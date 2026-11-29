@@ -1515,6 +1515,14 @@ pub struct DirEntryS {
     pub size: Option<u64>,
     /// Unix 秒；None = 未知
     pub mtime: Option<i64>,
+    /// 平台隐藏语义：Windows 的 Hidden 文件属性，或 POSIX 的 `.` 前缀。
+    /// 旧载荷缺省 false；false 不写线上，保持旧 wire 形态。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// C4（§546/§352）：路径解析结果——canonical path 由服务端 SFTP realpath 返回，
@@ -1522,6 +1530,37 @@ pub struct DirEntryS {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PathResolved {
     pub canonical: String,
+}
+
+/// 去掉路径尾部分隔符，同时兼容 POSIX `/` 与当前通路的分隔符。
+///
+/// 本机会话在 Windows 上会拿到 canonicalize 产生的 `\\?\C:\…`，这种路径只认
+/// `\`；远端 SFTP 始终使用 `/`。核心层拼“目录 + 基名”时必须先经过这里，不能
+/// 直接写死 `/`。
+pub fn trim_path_end(path: &str, sep: char) -> &str {
+    path.trim_end_matches(['/', sep])
+}
+
+/// 按通路分隔符拆出父目录与基名。父目录可为空（POSIX 根下的直接子项），
+/// 调用方用 [`join_path_segment`] 统一拼回。
+pub fn split_path_child(path: &str, sep: char) -> Option<(&str, &str)> {
+    let trimmed = trim_path_end(path, sep);
+    let idx = trimmed.rfind(sep)?;
+    let name = &trimmed[idx + sep.len_utf8()..];
+    if name.is_empty() {
+        return None;
+    }
+    Some((&trimmed[..idx], name))
+}
+
+/// 按通路分隔符把单个基名接到目录后。基名必须已由调用方校验为单段名称。
+pub fn join_path_segment(dir: &str, sep: char, name: &str) -> String {
+    let base = trim_path_end(dir, sep);
+    if base.is_empty() {
+        format!("{sep}{name}")
+    } else {
+        format!("{base}{sep}{name}")
+    }
 }
 
 /// C4（§546/§352）：单条目元数据。kind 取 lstat 语义（符号链接本身→Symlink）；
@@ -2903,7 +2942,8 @@ mod wire_format_tests {
             ("a.txt", false, Some(6), Some(1790956800))
         );
         assert_eq!(e.kind, None); // 旧载荷升级兼容
-                                  // 新载荷：symlink + 未知字段（§352 不伪造零值）
+        assert!(!e.hidden); // 旧载荷没有 hidden 字段，按可见处理
+                            // 新载荷：symlink + 未知字段（§352 不伪造零值）
         let s: DirEntryS = serde_json::from_value(serde_json::json!({
             "name": "link", "is_dir": false, "kind": "symlink", "size": null, "mtime": null,
         }))
@@ -2919,6 +2959,17 @@ mod wire_format_tests {
         }))
         .unwrap();
         assert_eq!(d.kind, Some(EntryKind::Dir));
+
+        let h: DirEntryS = serde_json::from_value(serde_json::json!({
+            "name": "desktop.ini", "is_dir": false, "kind": "file", "size": 12, "mtime": null,
+            "hidden": true,
+        }))
+        .unwrap();
+        assert!(h.hidden);
+        assert_eq!(
+            serde_json::to_value(&h).unwrap()["hidden"],
+            serde_json::json!(true)
+        );
     }
 
     /// C4（R30）：PathResolved / EntryStat 线上格式锁定。
@@ -2945,6 +2996,31 @@ mod wire_format_tests {
             serde_json::to_value(&st2).unwrap()["canonical"],
             serde_json::json!(null)
         );
+    }
+
+    #[test]
+    fn path_segment_helpers_follow_transport_separator() {
+        assert_eq!(
+            split_path_child("/root/file.log", '/'),
+            Some(("/root", "file.log"))
+        );
+        assert_eq!(
+            join_path_segment("/root/", '/', "file.log"),
+            "/root/file.log"
+        );
+        assert_eq!(join_path_segment("/", '/', "file.log"), "/file.log");
+
+        let verbatim = r"\\?\C:\Users\Administrator\TinyWorker\results";
+        assert_eq!(
+            split_path_child(verbatim, '\\'),
+            Some((r"\\?\C:\Users\Administrator\TinyWorker", "results"))
+        );
+        assert_eq!(
+            join_path_segment(r"\\?\C:\Users\Administrator\TinyWorker\", '\\', "results"),
+            verbatim
+        );
+        // 旧实现会在 verbatim 路径里拼 `/`，产生 os error 123。
+        assert!(!join_path_segment(r"\\?\C:\Users", '\\', "file.txt").contains('/'));
     }
 
     // T42 端口转发：ForwardSpec 外部标签三变体 + ForwardInfo 往返，锁 UI 的

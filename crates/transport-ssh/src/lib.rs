@@ -1586,12 +1586,14 @@ impl ChannelHandle for SshChannel {
             .filter(|e| !matches!(e.file_name().as_str(), "." | ".."))
             .map(|e| {
                 let m = e.metadata();
+                let name = e.file_name();
                 DirEntryS {
-                    name: e.file_name(),
+                    name,
                     is_dir: m.is_dir(),
                     kind: Some(kind_of(m.file_type())),
                     size: m.size,
                     mtime: m.mtime.map(|v| v as i64),
+                    hidden: e.file_name().starts_with('.'),
                 }
             })
             .collect();

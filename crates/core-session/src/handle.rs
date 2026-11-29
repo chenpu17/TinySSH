@@ -1484,14 +1484,8 @@ impl SessionHandle {
         // 卡片登记与代际捕获之间发生接管 → 登记后复查一次，即时作废返回
         // （否则该请求会空等到 120s 超时而非立即 VoidedByHandback）
         if self.generation.load(Ordering::SeqCst) != gen_at_entry {
-            self.mark_status(&item.id, ApprovalStatus::Voided);
+            let _ = self.void_pending_approval(&item.id, "takeover");
             self.forget_decision(&item.id);
-            let voided_item = self.center.items.lock().unwrap().get(&item.id).cloned();
-            if let Some(mut it) = voided_item {
-                it.status = ApprovalStatus::Voided;
-                let _ = self.center.vault.save_approval(&it);
-                let _ = self.center.approvals_tx.send(ApprovalEvent::Updated(it));
-            }
             return Err(Error::VoidedByHandback {
                 brief: self.gen_brief().await,
             });
@@ -1536,14 +1530,8 @@ impl SessionHandle {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
             } => {
-                self.mark_status(&item.id, ApprovalStatus::Voided);
+                let _ = self.void_pending_approval(&item.id, "takeover");
                 self.forget_decision(&item.id);
-                let voided_item = self.center.items.lock().unwrap().get(&item.id).cloned();
-                if let Some(mut it) = voided_item {
-                    it.status = ApprovalStatus::Voided;
-                    let _ = self.center.vault.save_approval(&it);
-                    let _ = self.center.approvals_tx.send(ApprovalEvent::Updated(it));
-                }
                 return Err(Error::VoidedByHandback { brief: self.gen_brief().await });
             }
         };
@@ -1628,6 +1616,36 @@ impl SessionHandle {
         // 变 ready（Err(Canceled)），随机选中即把本应 VoidedByHandback 的路径污染
         // 成 Storage 错。oneshot 的清理归 wait_approval 自己的出口（forget_decision）
         // 与显式 send(Voided) 的收口方（close_session）。
+    }
+
+    /// 原子作废一张仍为 Pending 的审批卡，并持久化 + 推送 + 审计。
+    ///
+    /// 接管循环与 wait_approval 的代际轮询臂会并发收尾同一张卡；状态迁移必须在
+    /// 同一把锁内完成且只允许一方拿到卡片，避免两边都以为对方会写审计而漏记。
+    /// 返回 false 表示卡片已被别处收尾，调用方只需继续清理自己的 oneshot。
+    fn void_pending_approval(&self, id: &str, reason: &str) -> bool {
+        let voided = {
+            let mut items = self.center.items.lock().unwrap();
+            match items.get_mut(id) {
+                Some(it) if it.status == ApprovalStatus::Pending => {
+                    it.status = ApprovalStatus::Voided;
+                    Some(it.clone())
+                }
+                _ => None,
+            }
+        };
+        let Some(it) = voided else { return false };
+        let _ = self.center.vault.save_approval(&it);
+        let _ = self.center.audit.append(
+            &Actor::Human,
+            "approval_voided",
+            Some(&self.id),
+            Some(&it.command),
+            serde_json::json!({"reason": reason, "agent": it.agent_id}),
+            Some(id),
+        );
+        let _ = self.center.approvals_tx.send(ApprovalEvent::Updated(it));
+        true
     }
 
     /// wait_approval 出口自清：摘除本卡仍挂着的 oneshot Sender（仅超时/取消/
@@ -1723,24 +1741,9 @@ impl SessionHandle {
                 .collect()
         };
         for id in &voided_ids {
-            self.mark_status(id, ApprovalStatus::Voided);
-            let it = self.center.items.lock().unwrap().get(id).cloned();
-            if let Some(mut it) = it {
-                it.status = ApprovalStatus::Voided;
-                let _ = self.center.vault.save_approval(&it);
-                // 作废留痕（五人走查·老周，与 close_session 同口径）：接管作废的卡
-                // 也要能事后核对「作废了什么」。takeover 仅人类可入（set_control
-                // 前置校验），此处 actor 固定 Human。
-                let _ = self.center.audit.append(
-                    &Actor::Human,
-                    "approval_voided",
-                    Some(&self.id),
-                    Some(&it.command),
-                    serde_json::json!({"reason": "takeover", "agent": it.agent_id}),
-                    Some(id),
-                );
-                let _ = self.center.approvals_tx.send(ApprovalEvent::Updated(it));
-            }
+            // 与 wait_approval 的代际轮询臂竞争同一张卡：由原子 helper 决定唯一
+            // 收尾方，保证“接管作废”审计不因调度顺序丢失。
+            let _ = self.void_pending_approval(id, "takeover");
         }
 
         // 3) 排队（未开始）exec 作废并列出

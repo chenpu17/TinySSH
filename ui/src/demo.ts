@@ -496,7 +496,10 @@ if (typeof location !== "undefined" && location.search.includes("failhosts")) {
 // 基树内容原样保留（既有 spec 依赖其精确条目）；叠加层只改「已删除/已改名」的
 // 可见面，与真实后端同语义：删除后重列不见、改名后旧名消失新名出现、目录改名
 // 子树随迁。每次调用重建基树，故叠加层是唯一持久态（不落盘，刷新页面即复位）。
-type DemoEnt = { name: string; is_dir: boolean; kind: "dir" | "file" | "symlink" | "other"; size: number | null; mtime: number | null };
+type DemoEnt = {
+  name: string; is_dir: boolean; kind: "dir" | "file" | "symlink" | "other";
+  size: number | null; mtime: number | null; hidden?: boolean;
+};
 function demoSftpBaseTree(): Record<string, DemoEnt[]> {
   const d = (name: string, mtime = 1790870400): DemoEnt => ({ name, is_dir: true, kind: "dir", size: null, mtime });
   const f = (name: string, size: number, mtime = 1790870400): DemoEnt => ({ name, is_dir: false, kind: "file", size, mtime });
@@ -509,6 +512,7 @@ function demoSftpBaseTree(): Record<string, DemoEnt[]> {
     { name: "php-fpm.sock", is_dir: false, kind: "other", size: null, mtime: null },
     // 隐藏项（R31 显示隐藏项判别：默认不显示，开启后可见）
     f(".rotate.state", 128, 1790784000),
+    { ...f("desktop.ini", 64, 1790784000), hidden: true },
     // 符号链接：latest → archive（目录，点击 stat 探明后进入）
     l("latest", 1790956800),
   ];

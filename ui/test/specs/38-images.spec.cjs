@@ -3,6 +3,9 @@
 // tileCount=占格数、渲染源 ImageBitmap 就绪）；声明 width/height 时 tileCount=4x2=8；
 // ASCII 文字流不被吞（IMG: 与 END 同行共存）。断言走 storage 内表面而非
 // getImageAtBufferCell——其坐标约定未见文档且实测不回图（如实登记，不赌）。
+const fs = require("fs");
+const path = require("path");
+
 const connect = async (page, name) => {
   const c = await page.$(`.host-card:has(.host-name:text-is("${name}"))`);
   await c.hover();
@@ -17,6 +20,20 @@ const PNG1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhf
 module.exports = {
   title: "图片协议：iTerm2 内嵌图解码入库 + 按声明尺寸占格 + 文字流不吞位",
   async run({ page, ck }) {
+    // ImageAddon 在 activate 时即初始化 sixel 的 WebAssembly 解码器。浏览器
+    // demo 没有生产 CSP，原生 WebView2 若只允许 'self' 会以未处理 rejection
+    // 报 CompileError；这里钉住两个原生 CSP 都只额外放行 WebAssembly，
+    // 不放宽成任意 JS eval。
+    const conf = JSON.parse(fs.readFileSync(
+      path.join(__dirname, "..", "..", "..", "src-tauri", "tauri.conf.json"),
+      "utf8",
+    ));
+    for (const key of ["csp", "devCsp"]) {
+      const csp = conf.app?.security?.[key] ?? "";
+      ck.check(`${key} 允许 sixel WebAssembly 且不放行 JS eval`,
+        csp.includes("'wasm-unsafe-eval'") && !csp.includes("'unsafe-eval'"), csp);
+    }
+
     await connect(page, "本机");
 
     const dumpImages = () => page.evaluate(() => {

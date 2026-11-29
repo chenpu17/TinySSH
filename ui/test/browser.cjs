@@ -6,7 +6,7 @@
 //
 //   1. 环境变量 `TINYSSH_UI_CHROME`（显式覆盖，CI/本机指定用）
 //   2. Playwright 浏览器缓存目录扫描（取版本号最大的一个）
-//   3. PATH 上的常见可执行名 / macOS 系统 Chrome 安装位置
+//   3. PATH 上的常见可执行名 / macOS、Windows 标准 Chrome、Edge 安装位置
 //
 // 注意：**不要**依赖 `playwright-core` 自带的默认解析。仓库里 vendored 的
 // playwright-core 版本与缓存里的浏览器 revision 未必一致（实测 alpha 版本找
@@ -22,9 +22,12 @@ function cacheRoots() {
   const home = os.homedir();
   const roots = [];
   if (process.platform === "darwin") roots.push(path.join(home, "Library", "Caches", "ms-playwright"));
-  else roots.push(path.join(home, ".cache", "ms-playwright"));
+  else if (process.platform === "win32") {
+    if (process.env.LOCALAPPDATA) roots.push(path.join(process.env.LOCALAPPDATA, "ms-playwright"));
+    roots.push(path.join(home, "AppData", "Local", "ms-playwright"));
+  } else roots.push(path.join(home, ".cache", "ms-playwright"));
   if (process.env.PLAYWRIGHT_BROWSERS_PATH) roots.unshift(process.env.PLAYWRIGHT_BROWSERS_PATH);
-  return roots;
+  return [...new Set(roots)];
 }
 
 /** `chromium-1243` → 1243；取不到给 -1。 */
@@ -43,7 +46,13 @@ function chromiumBinary(dir) {
           "chrome-mac-arm64/Chromium.app/Contents/MacOS/Chromium",
           "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
         ]
-      : [
+      : process.platform === "win32"
+        ? [
+            "chrome-win64/chrome.exe",
+            "chrome-win/chrome.exe",
+            "chrome-win32/chrome.exe",
+          ]
+        : [
           "chrome-linux/chrome",
           "chrome-linux64/chrome",
           "chrome-linux/headless_shell",
@@ -63,7 +72,13 @@ function headlessShellBinary(dir) {
           "chrome-headless-shell-mac-arm64/chrome-headless-shell",
           "chrome-headless-shell-mac-x64/chrome-headless-shell",
         ]
-      : ["chrome-headless-shell-linux64/chrome-headless-shell", "chrome-linux/headless_shell"];
+      : process.platform === "win32"
+        ? [
+            "chrome-headless-shell-win64/chrome-headless-shell.exe",
+            "chrome-headless-shell-win/chrome-headless-shell.exe",
+            "chrome-headless-shell-win32/chrome-headless-shell.exe",
+          ]
+        : ["chrome-headless-shell-linux64/chrome-headless-shell", "chrome-linux/headless_shell"];
   for (const c of cands) {
     const p = path.join(dir, c);
     if (fs.existsSync(p)) return p;
@@ -109,9 +124,11 @@ function scanCache() {
   return found;
 }
 
-/** PATH 上的常见名字 + macOS 系统安装位置。 */
+/** PATH 上的常见名字 + macOS / Windows 标准安装位置。 */
 function fromPath() {
-  const names = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"];
+  const names = process.platform === "win32"
+    ? ["chrome.exe", "msedge.exe"]
+    : ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"];
   const dirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
   for (const n of names) {
     for (const d of dirs) {
@@ -125,6 +142,22 @@ function fromPath() {
       "/Applications/Chromium.app/Contents/MacOS/Chromium",
     ]) {
       if (fs.existsSync(app)) return app;
+    }
+  }
+  if (process.platform === "win32") {
+    const roots = [
+      process.env["ProgramFiles(x86)"],
+      process.env.ProgramFiles,
+      process.env.LOCALAPPDATA,
+    ].filter(Boolean);
+    for (const root of roots) {
+      for (const rel of [
+        "Microsoft/Edge/Application/msedge.exe",
+        "Google/Chrome/Application/chrome.exe",
+      ]) {
+        const p = path.join(root, rel);
+        if (fs.existsSync(p)) return p;
+      }
     }
   }
   return null;
@@ -152,7 +185,7 @@ function resolveBrowser() {
       "找不到 Chromium 可执行文件。试过：",
       `  1. $TINYSSH_UI_CHROME（未设置）`,
       `  2. 缓存目录：${cacheRoots().join(" / ")}（无 chromium-* 或 chromium_headless_shell-*）`,
-      "  3. PATH 上的 google-chrome / chromium / chromium-browser，以及 macOS /Applications",
+      "  3. PATH 上的 Chrome/Edge，以及 macOS /Applications、Windows 标准安装目录",
       "补救：设置 TINYSSH_UI_CHROME=/path/to/chrome，或跑 `npx playwright install chromium`。",
     ].join("\n"),
   );

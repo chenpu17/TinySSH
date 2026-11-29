@@ -1104,7 +1104,7 @@ const EN: Record<string, string> = {
   "未浏览——点「定位到终端目录」或 ✎ 输入绝对路径": "Not browsing — use \"Go to terminal directory\" or type an absolute path with ✎",
   "筛选名称": "Filter names",
   "按名称筛选": "Filter by name",
-  "显示隐藏项（. 开头）": "Show hidden items (dot-prefixed)",
+  "显示隐藏项（Windows 隐藏属性或 . 开头）": "Show Windows-hidden or dot-prefixed items",
   "隐藏项": "Hidden",
   "另存为模式：下载时弹出对话框选位置（行内下载、路径下载、菜单「下载」逐文件弹；下载所选多选只弹一次目录选择器，全部落同一目录；右键「另存为…」不受影响）": "Save-as mode: pick a location per download (inline, by-path and menu \"Download\" ask per file; multi-select \"Download selected\" asks once and lands in one directory; right-click \"Save as…\" is unaffected)",
   "另存为": "Save-as",

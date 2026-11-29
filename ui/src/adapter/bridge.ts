@@ -13,6 +13,8 @@ export type { wire };
 
 /** 无 Tauri 环境（纯浏览器）= 演示模式 */
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+/** Windows 隐藏窗口在前端主题状态就绪后显示；main 与 App 共用，防字符串漂移。 */
+export const APP_READY_EVENT = "tinyssh:app-ready";
 
 export interface WireChannel {
   onmessage?: (msg: unknown) => void;

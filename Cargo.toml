@@ -83,8 +83,8 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-# 传输层（版本门限：russh >= 0.61，见 L0 §4）
-russh = "0.63"
+# 传输层（RUSTSEC-2026-0495：agent confirm 漏洞要求 >= 0.65）
+russh = "0.65"
 russh-sftp = "3"
 portable-pty = "0.9"
 
@@ -96,7 +96,7 @@ regex = "1"
 encoding_rs = "0.8"
 
 # 存储
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 # 加密与凭据
 keyring = "4"

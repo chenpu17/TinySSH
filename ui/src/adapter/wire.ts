@@ -526,6 +526,8 @@ export interface DirEntryS {
   name: string;
   is_dir: boolean;
   kind?: EntryKind | null;
+  /** Windows Hidden 属性；POSIX 点文件由名称前缀兼容识别 */
+  hidden?: boolean | null;
   /** 未知为 null/缺省（§352 不伪造零值，UI 显「—」） */
   size?: number | null;
   mtime?: number | null;
