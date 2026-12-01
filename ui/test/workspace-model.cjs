@@ -228,6 +228,23 @@ const anonTwins = planSceneRestore(buildWorkspaceTabs({
 }, NOW), [entry("local", { checkpoint: { tag: 1 } }), entry("local", { checkpoint: { tag: 2 } })]);
 eq("同主机两张未改名标签：两条快照各占一张（不挤成一张、不丢一张）",
   anonTwins.tabs.map((t) => t.panels[0].content?.checkpoint), [{ tag: 1 }, { tag: 2 }]);
+// 同主机分屏的两半签名可能全等（都是未改名的纯 shell）：一条快照只能认一个面板，
+// 否则一条会占掉两半、另一条被挤成额外标签——恢复出来的标签数比存档多
+const shellSplit = planSceneRestore(buildWorkspaceTabs({
+  tabs: [{ title: null, split: { dir: "lr", frac: 0.5, maximized: null, focus: null }, panels: [panel("local"), panel("local")] }],
+}, NOW), [entry("local", { checkpoint: { tag: "A" } }), entry("local", { checkpoint: { tag: "B" } })]);
+eq("同主机分屏两半签名全等：两条快照各占一半，结构仍是一张分屏标签",
+  [shellSplit.tabs.length, !!shellSplit.tabs[0].split, shellSplit.tabs[0].panels.map((p) => p.content?.checkpoint)],
+  [1, true, [{ tag: "A" }, { tag: "B" }]]);
+const twinSplits = planSceneRestore(buildWorkspaceTabs({
+  tabs: [
+    { title: null, split: { dir: "lr", frac: 0.5, maximized: null, focus: null }, panels: [panel("h1"), panel("h1")] },
+    { title: null, split: { dir: "lr", frac: 0.5, maximized: null, focus: null }, panels: [panel("h1"), panel("h1")] },
+  ],
+}, NOW), [1, 2, 3, 4].map((n) => entry("h1", { checkpoint: { tag: `T${n}` } })));
+eq("两张同主机同形状的分屏标签：四条快照各占一格，不增标签、不重复填",
+  twinSplits.tabs.map((t) => t.panels.map((p) => p.content?.checkpoint)),
+  [[{ tag: "T1" }, { tag: "T2" }], [{ tag: "T3" }, { tag: "T4" }]]);
 
 // 存档定不了的条目追加在后；没被认领的标签不恢复
 const partial = planSceneRestore(sameRun, [e1, e3]);

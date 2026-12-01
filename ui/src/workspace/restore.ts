@@ -128,15 +128,16 @@ export function planSceneRestore(arch: WorkspaceTabs | null, entries: RestoreEnt
   // 每张存档标签：面板下标 → 认领它的快照条目
   const claims: Array<Map<number, RestoreEntry>> = arch.tabs.map(() => new Map());
   const matched = new Set<RestoreEntry>();
+  // 一条快照只认一个面板：同主机的分屏两半可能签名全等（都是未改名的纯 shell），
+  // 若不在此停手，一条条目会占掉两个面板，另一半的条目被挤成额外标签——结构变多。
   const take = (e: RestoreEntry, strict: boolean) => {
     const want = sigOfEntry(e);
-    search: for (let ti = 0; ti < arch.tabs.length; ti++) {
-      arch.tabs[ti].panels.forEach((_, pi) => {
-        if (claims[ti].has(pi)) return;
+    for (let ti = 0; ti < arch.tabs.length; ti++) {
+      for (let pi = 0; pi < arch.tabs[ti].panels.length; pi++) {
+        if (claims[ti].has(pi)) continue;
         const hit = sigOfPanel(arch.tabs[ti], pi) === want || (!strict && loose(arch.tabs[ti].panels[pi], e));
-        if (hit) { claims[ti].set(pi, e); matched.add(e); }
-      });
-      if (matched.has(e)) break search;
+        if (hit) { claims[ti].set(pi, e); matched.add(e); return; }
+      }
     }
   };
   // 第一遍全等（两个同主机、同形状的标签各认各的条目）；第二遍才放宽
