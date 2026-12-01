@@ -256,6 +256,16 @@ impl TmuxPane {
         *self.tmux_session.lock().unwrap() = name;
     }
 
+    /// 该格子接着的会话（id 与来源纪元一并带上：同会话判定按 id 优先，见
+    /// `TmuxBinding::is_same`）。
+    pub fn binding(&self) -> crate::tmux_view::TmuxBinding {
+        crate::tmux_view::TmuxBinding {
+            name: self.name(),
+            id: self.tmux_sid.clone(),
+            server_pid: self.born_server_pid,
+        }
+    }
+
     /// 解码后输出推送（面板泵唯一写入口）：直播优先；订阅者消失回落积压；
     /// 积压超限淘汰最旧。
     pub fn push_decoded(&self, data: &[u8]) {
@@ -322,23 +332,14 @@ pub struct SessionHandle {
     /// 探测失败/超时**保留上次结果**——断线后 exec_fresh 必失败，而断线横幅
     /// 要展示的恰是断线前仍在运行的会话清单。
     pub tmux: StdMutex<session_api::TmuxStatus>,
-    /// tmux 联动：本会话内由我们注入 attach 的 tmux 会话名（重连清空）。
-    /// 已挂 tmux 的 shell 里再挂第二个会话须用 switch-client（attach 在
-    /// $TMUX 非空时被拒绝）；只跟踪自己的注入，用户手动 attach 不猜测。
-    pub tmux_attached: StdMutex<Option<String>>,
-    /// 上面名字对应的不可变 tmux 会话 id（attach 时经探针/解析落账）：改名后按
-    /// id 对账不清残留、名牌随探针刷新。空=老记录/拿不到 id，退化按名对账。
-    pub tmux_attached_id: StdMutex<Option<String>>,
-    /// 上面 id 的来源纪元（tmux server_pid，0=未知）：跨纪元的 id 不可信。
-    pub tmux_attached_server_pid: StdMutex<u32>,
-    /// 上次注入 attach/switch 的时刻：探针按客户端数校正残留记录前留足 client
-    /// 连上的时间，免得刚注入就被判残留。
-    pub tmux_attached_at: StdMutex<Option<std::time::Instant>>,
-    /// 零客户端双拍确认臂（找茬四轮 A5）：fresh 窗外第一拍看到 attached==0 只
-    /// 武装不清——client 注册在慢链路/高负载下可能晚于 fresh 窗（注入行悬在输入
-    /// 缓冲任意久），单拍误清后「已在主视图」防呆失效、可二次明文注入。第二拍
-    /// 仍零才清；中间任何一拍见到客户端即解除。
-    pub tmux_attached_zero_arm: StdMutex<bool>,
+    /// tmux 视图（主视图与 tmux 的关系，按事实管理；模型与三条不变量见
+    /// `tmux_view.rs`）：客户端身份（主 PTY 的 tty）、此刻接着的会话、在途预占、
+    /// 本视图的绑定。一个临界区读整份事实——此前五个字段各带一把锁，锁序靠纪律。
+    pub tmux_view: StdMutex<crate::tmux_view::TmuxView>,
+    /// 本视图 tmux 接入/分离流程的串行锁（流程含核验轮询，跨 await）：同视图两次
+    /// 接入并发时，后一次等前一次落定后按**事实**决策（已在目标=无事可做），不会
+    /// 对着刚接上的 tmux 再注入一行明文。
+    pub tmux_flow: AsyncMutex<()>,
     // ---- tmux 面板（一标签多 tmux 会话）：同连接附加交互 PTY 通道 ----
     /// 面板通道表（pane_id → 通道）。掉线死亡的条目保留（dead=true）直至重建
     /// 换装；用户结束（远端 exit）与显式关闭才移除。
@@ -500,11 +501,8 @@ impl SessionHandle {
                 version: None,
                 sessions: Vec::new(),
             }),
-            tmux_attached: StdMutex::new(None),
-            tmux_attached_id: StdMutex::new(None),
-            tmux_attached_server_pid: StdMutex::new(0),
-            tmux_attached_at: StdMutex::new(None),
-            tmux_attached_zero_arm: StdMutex::new(false),
+            tmux_view: StdMutex::new(crate::tmux_view::TmuxView::default()),
+            tmux_flow: AsyncMutex::new(()),
             panes: StdMutex::new(HashMap::new()),
             pane_wishlist: StdMutex::new(Vec::new()),
             pane_seq: AtomicU32::new(0),
@@ -1185,7 +1183,7 @@ impl SessionHandle {
         // 用户切过去可旁观、当前窗口零污染、断线命令不死（tmux 服务端托管）。
         // 仅 SSH 会话且确已 attach 才分流；未 attach 的世界一行行为不变。
         let tmux_target = if opts.mode == ExecMode::Shell && self.kind == "ssh" {
-            self.tmux_attached.lock().unwrap().clone()
+            self.tmux_view.lock().unwrap().session.clone()
         } else {
             None
         };
@@ -2069,8 +2067,14 @@ impl SessionHandle {
                 )));
             }
         }
-        if self.tmux_attached.lock().unwrap().as_deref() == Some(name) {
-            return Err(PaneOpenError::Fatal(Error::InvalidInput(format!(
+        // 在途预占也算占着：主视图即将展示的会话不同时开进面板
+        if self
+            .tmux_view
+            .lock()
+            .unwrap()
+            .holds(&crate::tmux_view::TmuxBinding::named(name))
+        {
+            return Err(PaneOpenError::Fatal(Error::ViewConflict(format!(
                 "会话 {name} 已在主视图（tmux attach）——同一会话不做两路视图"
             ))));
         }
@@ -2157,26 +2161,25 @@ impl SessionHandle {
             born: std::time::Instant::now(),
         });
         // 两次 await（解析、开通道）期间可能有人关格、关会话、并发开格或主视图
-        // attach 了同会话：核验与登记在同一临界区重做（锁序同 list_sessions：panes →
-        // wishlist，tmux_attached(_id) 最内层——tmux_attach 的「核验+预占」段同序），
-        // 不过即关掉刚开的通道——否则会突破去重/上限/两路视图防呆，或留下清单外、
-        // 界面看不见的孤儿通道。同会话判定按 id 优先（id 缺失退化按名）。
+        // attach 了同会话：核验与登记在同一临界区重做（锁序：panes → wishlist →
+        // tmux_view，tmux_attach 的「核验+预占」段同序），不过即关掉刚开的通道——
+        // 否则会突破去重/上限/两路视图防呆，或留下清单外、界面看不见的孤儿通道。
+        // 同会话判定按 id 优先（id 缺失退化按名）。
         let reject = {
             let mut panes = self.panes.lock().unwrap();
             let mut wish = self.pane_wishlist.lock().unwrap();
             let listed = wish.iter().any(|n| n == name);
-            let attached_conflict = {
-                // att_id 先于 att（与 tmux_reconcile_names 同序——两把叶锁不得反序）
-                let att_id = self.tmux_attached_id.lock().unwrap();
-                let att = self.tmux_attached.lock().unwrap();
-                att.is_some()
-                    && (att.as_deref() == Some(cur_name.as_str())
-                        || att_id
-                            .as_deref()
-                            .is_some_and(|i| !i.is_empty() && i == &tmux_sid))
-            };
+            let attached_conflict =
+                self.tmux_view
+                    .lock()
+                    .unwrap()
+                    .holds(&crate::tmux_view::TmuxBinding {
+                        name: cur_name.clone(),
+                        id: tmux_sid.clone(),
+                        server_pid: 0,
+                    });
             if attached_conflict {
-                Some(PaneOpenError::Fatal(Error::InvalidInput(format!(
+                Some(PaneOpenError::Fatal(Error::ViewConflict(format!(
                     "会话 {cur_name} 已在主视图（tmux attach）——同一会话不做两路视图"
                 ))))
             } else if rebuild {
@@ -2365,6 +2368,10 @@ impl SessionHandle {
     /// V2 旁路判型：监听注入批次输出，探针标记判出 Fish 才补写 fish 片段。
     /// 判型失败/超时/sh 族 → 静默退出（sh 片段已就位，行为与 V1 完全一致）。
     /// 用户刚敲过键（<2s）则放弃补写：避免补写文本插进用户正在输入的命令行。
+    ///
+    /// 探针行同时带回主 PTY 的 tty——tmux 视图模型的客户端身份（`tmux_view.rs`），
+    /// 在这里落账。判出家族即停等（Fish 补写不等超时）；家族是 sh 但 tty 已到手
+    /// 也停等；tty 段只到了一半（回包拆在包边界）则等到行结束再取。
     fn spawn_shell_family_probe(self: &Arc<Self>, mut rx: broadcast::Receiver<Vec<u8>>) {
         let h = self.clone();
         let jh = tokio::spawn(async move {
@@ -2387,10 +2394,12 @@ impl SessionHandle {
                                 windows_blocked = true;
                                 break;
                             }
-                            if crate::classify_shell_probe(&text)
-                                != crate::RemoteShellFamily::Sh
-                            {
-                                break;
+                            if let Some(p) = crate::parse_shell_probe(&text) {
+                                let family_settled =
+                                    p.family != crate::RemoteShellFamily::Sh && !p.tty_pending;
+                                if p.tty.is_some() || family_settled {
+                                    break;
+                                }
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(_)) => continue,
@@ -2399,6 +2408,7 @@ impl SessionHandle {
                     _ = tokio::time::sleep_until(deadline) => break,
                 }
             }
+            let probe = crate::parse_shell_probe(&String::from_utf8_lossy(&buf));
             if windows_blocked {
                 // 找茬轮 F1：cmd/PowerShell 没有 printf，注入批次（探针行+片段+
                 // 尾清屏）只会逐行报错且永不清除。发 cls 自愈清屏并置阻断旗标，
@@ -2407,9 +2417,14 @@ impl SessionHandle {
                 h.mark_remote_shell_blocked().await;
                 return;
             }
-            if crate::classify_shell_probe(&String::from_utf8_lossy(&buf))
-                != crate::RemoteShellFamily::Fish
-            {
+            let (family, tty) = probe
+                .as_ref()
+                .map(|p| (Some(p.family), p.tty.clone()))
+                .unwrap_or((None, None));
+            if let Some(tty) = tty {
+                h.tmux_view.lock().unwrap().tty = Some(tty);
+            }
+            if family != Some(crate::RemoteShellFamily::Fish) {
                 return;
             }
             // 刚敲过键不放补写文本（防插队进用户命令行）；本次放弃，重连重探。
@@ -2495,14 +2510,17 @@ impl SessionHandle {
             return;
         }
         let center = self.center.clone();
+        // 旧 shell 已死：本视图对 tmux 的「此刻」一并作废——旧 PTY 的 tty 不再是我们的
+        // 客户端身份，在途预占随旧连接作废；旧探针任务同样作废（先收掉，免得它把旧
+        // tty 落回来）。绑定去留见 `TmuxView::new_connection`：断线那一刻仍接着的会话
+        // 留作恢复现场的依据。必须先于新一轮注入：新探针带回的新 tty 要落在这次
+        // 清空之后。
+        self.abort_probe_task();
+        self.tmux_view.lock().unwrap().new_connection();
         let integrated = self.inject_integration().await;
         // tmux 联动：启动命令排在集成批次之后（PTY 行规程先进先出，清屏后于
-        // 提示符处执行）；旧 shell 已死，我们对「已挂 tmux」的认知一并作废。
+        // 提示符处执行）。
         self.inject_startup_command().await;
-        *self.tmux_attached_server_pid.lock().unwrap() = 0;
-        *self.tmux_attached_id.lock().unwrap() = None;
-        *self.tmux_attached.lock().unwrap() = None;
-        *self.tmux_attached_zero_arm.lock().unwrap() = false;
         if integrated {
             // 窗口 10s：冷容器 + 高负载下首个提示符可能很慢（实测 3s 不够）
             for _ in 0..200 {

@@ -29,8 +29,14 @@ fi"#;
 /// 尾清屏抹掉。tcsh 对未定义变量报错 → 输出无有效标记 → 如实回落 sh-only。
 /// 标记输出必须自带换行：交互 shell 的下一个输出（下一条命令的回显/解析报错）
 /// 会直接粘在 printf 输出之后，无换行则字段白名单判型必然失败（审查轮 P0）。
+///
+/// 第 4 字段是主 PTY 的 tty（tmux 视图模型的客户端身份，见 `tmux_view.rs`）：tmux
+/// 客户端按 tty 认，「本标签接着哪个会话」从此是服务器回包里的事实而不是本地记
+/// 录。反引号而非 `$(...)`：fish 3.4 之前不认双引号里的 `$(...)`，反引号各版本与
+/// sh/bash/zsh 通吃。`tty` 不存在或「not a tty」→ 第 4 段过不了形状闸 = 身份未知，
+/// 一切照旧。旧的三字段行（升级前发出的探针、测试夹具）仍然有效。
 pub const SSH_SHELL_PROBE: &str =
-    r#"printf '__T=%s|%s|%s\n' "$BASH_VERSION" "$ZSH_VERSION" "$FISH_VERSION""#;
+    r#"printf '__T=%s|%s|%s|%s\n' "$BASH_VERSION" "$ZSH_VERSION" "$FISH_VERSION" "\`tty\`""#;
 
 /// fish 登录 shell 集成片段（探针判型 Fish 后补写）。事件钩子制（fish_prompt /
 /// fish_preexec / fish_postexec），不覆盖用户自定义 prompt 函数；字段对应 sh 版：
@@ -79,10 +85,29 @@ pub enum RemoteShellFamily {
     Fish,
 }
 
-/// 探针输出判型：找 `__T=` 标记取三个 `|` 分隔字段。注入行的**回显**含 `%s`/
-/// 引号等，过不了字段字符白名单（版本号形态 `[0-9A-Za-z-.+_()]`），不会误判；
-/// 多次出现（回显+真输出）取首个有效者。
+/// 探针行解析结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellProbe {
+    pub family: RemoteShellFamily,
+    /// 主 PTY 的 tty（归一键，去掉 `/dev/`；None=未知）。
+    pub tty: Option<String>,
+    /// tty 段已开始到达但这一行还没结束（回包被拆在包边界）：此刻的 tty 不可信，
+    /// 等下一片到齐再取。
+    pub tty_pending: bool,
+}
+
+/// 探针输出判型：只取家族（兼容入口）。
 pub fn classify_shell_probe(out: &str) -> RemoteShellFamily {
+    parse_shell_probe(out)
+        .map(|p| p.family)
+        .unwrap_or(RemoteShellFamily::Sh)
+}
+
+/// 探针输出解析：找 `__T=` 标记取 `|` 分隔字段（前三个判家族，第四个是 tty）。
+/// 注入行的**回显**含 `%s`/引号等，过不了字段字符白名单（版本号形态
+/// `[0-9A-Za-z-.+_()]`），不会误判；多次出现（回显+真输出）取首个有效者。
+/// 整份输出里没有有效探针行 → None。
+pub fn parse_shell_probe(out: &str) -> Option<ShellProbe> {
     let ok = |s: &str| {
         !s.contains('%')
             && s.bytes()
@@ -94,26 +119,38 @@ pub fn classify_shell_probe(out: &str) -> RemoteShellFamily {
         let rest = &out[start..];
         // 80 字节窗口须落在 char 边界（输入来自 from_utf8_lossy，多字节 banner
         // 常见；截半切片会 panic 在探针任务里，静默丢判型——审查轮 P1）
-        let mut end = rest.find(['\r', '\n']).unwrap_or(rest.len()).min(80);
+        let line_end = rest.find(['\r', '\n']);
+        let mut end = line_end.unwrap_or(rest.len()).min(80);
         while end > 0 && !rest.is_char_boundary(end) {
             end -= 1;
         }
-        let mut it = rest[..end].splitn(3, '|');
+        let mut it = rest[..end].splitn(4, '|');
         let b = it.next().unwrap_or("");
         let z = it.next().unwrap_or("");
         let f = it.next().unwrap_or("");
         if ok(b) && ok(z) && ok(f) {
-            return if !b.is_empty() {
-                RemoteShellFamily::Bash
-            } else if !z.is_empty() {
-                RemoteShellFamily::Zsh
-            } else if !f.is_empty() {
-                RemoteShellFamily::Fish
-            } else {
-                RemoteShellFamily::Sh
-            };
+            // 行结束符落在窗口内才算完整：窗口被 80 字节截断时 tty 段可能缺尾
+            let complete = line_end.is_some_and(|e| e < 80);
+            let t = it.next().unwrap_or("");
+            return Some(ShellProbe {
+                family: if !b.is_empty() {
+                    RemoteShellFamily::Bash
+                } else if !z.is_empty() {
+                    RemoteShellFamily::Zsh
+                } else if !f.is_empty() {
+                    RemoteShellFamily::Fish
+                } else {
+                    RemoteShellFamily::Sh
+                },
+                tty: if complete {
+                    crate::tmux_view::probe_tty(t)
+                } else {
+                    None
+                },
+                tty_pending: !complete && !t.is_empty(),
+            });
         }
         from = start;
     }
-    RemoteShellFamily::Sh
+    None
 }

@@ -1851,6 +1851,17 @@ const EN: Record<string, string> = {
   "并入面板：在本标签里与主视图并排显示该会话（独立通道，主视图不受影响）": "Add to panel: show this session side by side with the main view in this tab (separate channel — the main view is untouched)",
   "该会话正显示在主视图": "This session is already in the main view",
   "该会话已在面板中": "This session is already in the panel",
+  // 同一主机的另一个标签正在看（跨标签标注；拦不拦由核心裁决）
+  "另一标签": "other tab",
+  "另一标签正在查看": "viewed in another tab",
+  "该会话正在同一主机的另一个标签里查看": "This session is being viewed in another tab of the same host",
+  "同一主机的另一个标签正在查看这个会话——同一会话不做两路视图；要在这里看，先在那个标签分离":
+    "Another tab of the same host is viewing this session — one session, one view; detach there first to view it here",
+  // 新建会话的接入回执（建成 ≠ 接入，文案跟着核心的结论走）
+  "已创建 tmux 会话「{0}」，但没有接进主视图——可在 tmux 菜单里点选接入":
+    "tmux session \"{0}\" was created but not attached to the main view — pick it from the tmux menu to attach",
+  "已创建 tmux 会话「{0}」——{1}": "tmux session \"{0}\" created — {1}",
+  "tmux 尚未确认本视图接入": "tmux has not confirmed this view attached",
   // —— 体验审计批次：最近连接 / 现场恢复 / 文件 / 审批 / 分屏菜单 ——
   "撤销": "Undo",
   "把它恢复到最近连接列表": "Put it back in the recent connections list",

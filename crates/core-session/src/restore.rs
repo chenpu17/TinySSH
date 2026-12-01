@@ -94,7 +94,7 @@ impl SessionManager {
             // 两个字段都是会话内内存态，采集时刻与屏幕快照同一拍。
             let (tmux_session, tmux_panes) = if h.kind == "ssh" {
                 (
-                    h.tmux_attached.lock().unwrap().clone(),
+                    h.tmux_view.lock().unwrap().session.clone(),
                     h.pane_wishlist.lock().unwrap().clone(),
                 )
             } else {

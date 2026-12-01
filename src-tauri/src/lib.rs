@@ -1079,6 +1079,11 @@ mod wire_error_tests {
             .kind,
             "approval_denied"
         );
+        // 规则拒绝（同一会话不做两路视图）：kind 与 mcp-server 的 error_kind、前端
+        // errors.ts 的 WIRE_ERROR_KINDS 三处对齐，文案原样带会话名
+        let vc = WireError::from(E::ViewConflict("会话 work 正由另一个标签查看".into()));
+        assert_eq!(vc.kind, "view_conflict");
+        assert!(vc.message.contains("work"));
         // 人话文案保留（friendlyError 依赖 message）
         let m = WireError::from(E::AuthFailed).message;
         assert!(!m.is_empty());

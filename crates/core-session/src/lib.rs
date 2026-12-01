@@ -13,13 +13,18 @@ mod local_metrics;
 pub mod restore;
 mod shell_probe;
 mod ssh_config;
+mod tmux_view;
 mod transfer_registry;
 pub mod triggers;
 
 pub use handle::{is_whitelisted, DecisionMsg, SessionHandle, SessionLogFile};
 pub use shell_probe::{
-    classify_shell_probe, ssh_fish_integration_snippet, ssh_integration_snippet,
-    windows_probe_error, RemoteShellFamily, SSH_SHELL_PROBE,
+    classify_shell_probe, parse_shell_probe, ssh_fish_integration_snippet, ssh_integration_snippet,
+    windows_probe_error, RemoteShellFamily, ShellProbe, SSH_SHELL_PROBE,
+};
+pub use tmux_view::{
+    list_clients_cmd, locate, parse_tmux_clients, plan_attach, probe_tty, AttachMove, Locate,
+    TmuxBinding, TmuxClient, TmuxView, TMUX_CLIENTS_FMT,
 };
 
 use session_api::transport::tokio_util_sync::CancellationToken;
@@ -150,6 +155,10 @@ pub struct SessionManager {
     /// 失败次数)。通道可用时（新传输启动前 / OutcomeUnknown 核实成功后）经
     /// `drain_pending_remote_temps` 补偿清理；连续失败 3 次作废并审计留痕。
     pending_remote_temps: StdMutex<HashMap<SessionId, Vec<(TransferTask, u8)>>>,
+    /// tmux 视图认领临界区：主视图接入（tmux_attach）的「跨标签防呆核验 + 预占」
+    /// 与开格的跨标签核验在此互斥（临界区内无 await）。同一 tmux 服务器上哪个标签
+    /// 看哪个会话，只能有一个裁决点——各句柄各查各的会留下两边都放行的窗口。
+    tmux_claims: StdMutex<()>,
     /// R35 §366 窗口全局并行传输闸（跨会话 4；每会话闸挂 SessionHandle.xfer_gate_session）。
     xfer_gate_global: std::sync::Arc<tokio::sync::Semaphore>,
     /// C5 事件通道（可丢 broadcast；漏收由 list_transfers 查询对账兜底——§547
@@ -215,13 +224,67 @@ fn record_outcome<T>(r: &Result<T>) -> (&'static str, Option<String>) {
 /// （传输管线 OutcomeUnknown 同款纪律）。
 pub(crate) enum TmuxExecOut {
     /// 完整走完（收尾标记在）：输出可用。
-    Done(Vec<u8>, Option<i32>),
+    Done(Vec<u8>, Option<i32>, Vec<u8>),
     /// exec 已写入远端但没等到收尾（deadline/cancel/通道中断）：**结果未知**，
     /// 命令可能已生效。输出不可用。
     Dispatched,
     /// 通道未建立/exec 写入失败：命令**未送达**。
     NotDispatched,
 }
+
+/// 全量客户端清单快照。两处「读不到」必须分家，否则会把不可用读成「零客户端」
+/// 而对着已在 tmux 里的主 PTY 再注入一次 attach：
+/// - `Listed(None)`：命令跑完，但清单不带 tty 段（tmux < 2.1 没有 `#{client_tty}`）
+///   → **身份不可用**（有客户端，只是认不出哪个是自己的）；
+/// - `Unavailable`：通道失败/超时/未完成 → 什么都不说明。
+/// `Listed(Some(..))` 里的空表是「确实没有客户端」（非零退出的「no server running」
+/// 也归这里）。
+#[derive(Debug, Clone)]
+pub(crate) enum TmuxClients {
+    Listed(Option<Vec<TmuxClient>>),
+    Unavailable,
+}
+
+impl TmuxClients {
+    /// 可用于身份判定的清单；None = 身份不可用或读不到。
+    fn list(&self) -> Option<&[TmuxClient]> {
+        match self {
+            TmuxClients::Listed(Some(list)) => Some(list),
+            _ => None,
+        }
+    }
+}
+
+/// 主视图接入在途的预占守卫：构造时预占已写入（`tmux_attach` 在 `tmux_claims`
+/// 临界区内完成检查与预占），析构时若预占仍是自己的就撤掉——流程以任何方式
+/// 离开（出错、未确认、任务被丢弃）都不会留下幽灵预占拦住别的标签。
+struct TmuxPending(Arc<SessionHandle>, TmuxBinding);
+
+impl Drop for TmuxPending {
+    fn drop(&mut self) {
+        let mut v = self.0.tmux_view.lock().unwrap();
+        if v.pending.as_ref().is_some_and(|p| p.is_same(&self.1)) {
+            v.pending = None;
+        }
+    }
+}
+
+/// 注入首次 attach 后等服务器把本视图的客户端登记进清单的核验窗口与节拍。
+/// 测试构建节拍缩短（假 exec 即时应答，不必真等 300ms 一拍）。
+#[cfg(not(test))]
+const TMUX_VERIFY_TICK: std::time::Duration = std::time::Duration::from_millis(300);
+#[cfg(test)]
+const TMUX_VERIFY_TICK: std::time::Duration = std::time::Duration::from_millis(20);
+/// 核验窗口上限：等不到就如实回报未确认（记录不动），不无限期占着流程锁。
+#[cfg(not(test))]
+const TMUX_VERIFY_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
+#[cfg(test)]
+const TMUX_VERIFY_WINDOW: std::time::Duration = std::time::Duration::from_millis(600);
+/// 身份未知时接入后的因果差分核验窗口（差分成立得越早越可信，不必久等）。
+#[cfg(not(test))]
+const TMUX_LEARN_WINDOW: std::time::Duration = std::time::Duration::from_millis(1500);
+#[cfg(test)]
+const TMUX_LEARN_WINDOW: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// 决策窗超时（决策窗原子化轮）：AwaitingDecision 最长钉住时长，超时按取消
 /// 语义收尾（journal 终态行即留痕，与 cancel 不发审计同约定）。在场人类裁决
@@ -354,6 +417,7 @@ impl SessionManager {
             transfers: StdMutex::new(HashMap::new()),
             target_locks: StdMutex::new(HashMap::new()),
             pending_remote_temps: StdMutex::new(HashMap::new()),
+            tmux_claims: StdMutex::new(()),
             xfer_gate_global: Arc::new(tokio::sync::Semaphore::new(handle::TRANSFER_GLOBAL)),
             transfer_tx,
         });
@@ -2592,6 +2656,12 @@ impl SessionApi for SessionManager {
         };
         let mut out = Vec::new();
         for h in handles {
+            let (tmux_attached, tmux_bound) = if h.kind == "ssh" {
+                let v = h.tmux_view.lock().unwrap();
+                (v.session.clone(), v.bound.as_ref().map(|b| b.name.clone()))
+            } else {
+                (None, None)
+            };
             out.push(SessionInfo {
                 id: h.id.clone(),
                 host_id: h.host.id.clone(),
@@ -2608,11 +2678,10 @@ impl SessionApi for SessionManager {
                 } else {
                     None
                 },
-                tmux_attached: if h.kind == "ssh" {
-                    h.tmux_attached.lock().unwrap().clone()
-                } else {
-                    None
-                },
+                // tmux_attached=此刻接着的会话（事实记录）；tmux_bound=本视图上一次接着的
+                // 会话（断线重连后恢复现场的依据，见 tmux_view.rs）。一次加锁取齐。
+                tmux_attached,
+                tmux_bound,
                 // tmux 面板：按愿望清单顺序产出（与重建顺序一致=前端堆叠序）。
                 // 清单里无条目（重建在途/已死）不产出格子；掉线死亡条目保留
                 // 但 alive=false（前端蒙灰，重建换装以新 pane_id 呈现）。
@@ -2981,7 +3050,7 @@ impl SessionApi for SessionManager {
         // 之后读屏可靠性的质变：不依赖窗格是否被渲染进 PTY。失败（通道/超时）退回
         // PTY 画面，行为不劣于联动前。
         if h.kind == "ssh" {
-            let attached = h.tmux_attached.lock().unwrap().clone();
+            let attached = h.tmux_view.lock().unwrap().session.clone();
             if let Some(sess) = attached {
                 let version = h.tmux.lock().unwrap().version.clone();
                 let sel = Self::tmux_selector(version.as_deref(), &sess);
@@ -3045,6 +3114,13 @@ impl SessionApi for SessionManager {
                 // 退出 Reconfirming（KI-002；此前只覆盖 exec/命令框路径）。
                 if r.is_ok() && SessionHandle::is_command_submit(keys) {
                     h.complete_reconfirm().await;
+                }
+                // tmux：带「待恢复的现场」重连回来、用户不等恢复自己开始敲键（写成功
+                // 才算——没发出去的按键不代表用户接管了视图）= 本轮连接不恢复，
+                // 绑定随之作废（`TmuxView::user_takes_over`）。只认人类键入：Agent
+                // 接管里敲的命令不代表用户对恢复现场表过态。
+                if r.is_ok() && h.kind == "ssh" {
+                    h.tmux_view.lock().unwrap().user_takes_over();
                 }
                 r
             }
@@ -4722,15 +4798,28 @@ impl SessionManager {
     /// 解析必须容忍（见 parse_tmux_probe：从右侧取数值段，版本行加形状闸）。
     /// 尾段是 `#{session_id}`（`$N`，改名不换）：改名跟随对账按它认会话（见
     /// tmux_reconcile_names）。极老 tmux 无此变量 → 空段 → id 留空，退化按名认。
-    const TMUX_PROBE_CMD: &str =
-        "tmux -V; tmux ls -F '#{session_name}|#{session_windows}|#{session_attached}|#{session_id}|#{pid}'";
+    ///
+    /// 第三段是全量客户端清单（`list-clients`，见 `tmux_view.rs`）：主视图接着哪个
+    /// 会话从此按「tty 等于主 PTY 的 tty 的那个客户端」认，是服务器回包里的事实。
+    /// 客户端行带 `client:` 标记，排在会话清单**之前**——输出被 64KB 帽截断时丢的
+    /// 是无界的会话清单，客户端清单（身份判定的依据）不会读成「零客户端」。
+    fn tmux_probe_cmd() -> String {
+        format!(
+            "tmux -V; {}; tmux ls -F '{}'",
+            list_clients_cmd(),
+            concat!(
+                "#{session_name}|#{session_windows}|#{session_attached}|",
+                "#{session_id}|#{pid}"
+            ),
+        )
+    }
 
     /// 解析探针输出：`tmux X.Y` 版本行（**无 `|` 且不以数值段结尾**——会话名叫
     /// `tmux 5` 产生的 `tmux 5|2|1|$4` 不得当版本）→ available+version；其余行
     /// `名|窗口|附着|id` **从右侧解析**（rsplitn）：id/窗口/附着恒为末三段且
     /// 窗口/附着为数值、id 合法形状是 `$数值`，会话名含 `|` 也不破。id 形状不
     /// 合（极老 tmux 的空段）留空串——对账退化按名认。解析失败=无 tmux
-    ///（available=false）。
+    ///（available=false）。客户端行（`client:` 打头）由 `parse_tmux_clients` 另解。
     fn parse_tmux_probe(out: &str) -> session_api::TmuxStatus {
         let mut status = session_api::TmuxStatus {
             available: false,
@@ -4739,6 +4828,9 @@ impl SessionManager {
         };
         for line in out.lines() {
             let line = line.trim_end_matches('\r');
+            if line.starts_with(tmux_view::TMUX_CLIENTS_MARK) {
+                continue;
+            }
             if status.version.is_none() {
                 if let Some(rest) = line.strip_prefix("tmux ") {
                     if !rest.is_empty() && !rest.contains('|') {
@@ -4792,7 +4884,30 @@ impl SessionManager {
         cap: usize,
     ) -> Option<(String, Option<i32>)> {
         match Self::tmux_exec_raw(h, cmd, cap).await {
-            TmuxExecOut::Done(raw, rc) => Some((String::from_utf8_lossy(&raw).into_owned(), rc)),
+            TmuxExecOut::Done(raw, rc, _) => Some((String::from_utf8_lossy(&raw).into_owned(), rc)),
+            _ => None,
+        }
+    }
+
+    /// 同 tmux_exec，但带回出错时的文本：tmux 把报错写在 stderr（「can't find
+    /// client …」「no such session」），只看 stdout 的包装永远只能报「未知错误」。
+    /// `(首行报错文本, 退出码)`；非零退出优先取 stderr、stdout 兜底。
+    pub(crate) async fn tmux_exec_diag(
+        h: &SessionHandle,
+        cmd: &str,
+        cap: usize,
+    ) -> Option<(String, Option<i32>)> {
+        match Self::tmux_exec_raw(h, cmd, cap).await {
+            TmuxExecOut::Done(out, rc, err) => {
+                let pick = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
+                let (stdout, stderr) = (pick(out), pick(err));
+                let text = if stderr.trim().is_empty() {
+                    stdout
+                } else {
+                    stderr
+                };
+                Some((text, rc))
+            }
             _ => None,
         }
     }
@@ -4824,7 +4939,7 @@ impl SessionManager {
         let out = h.channel.exec_fresh(cmd, &opts, deadline, &cancel).await;
         waker.abort();
         match out {
-            Ok(out) if out.completed => TmuxExecOut::Done(out.stdout, out.exit_code),
+            Ok(out) if out.completed => TmuxExecOut::Done(out.stdout, out.exit_code, out.stderr),
             Ok(_) => TmuxExecOut::Dispatched,
             Err(_) => TmuxExecOut::NotDispatched,
         }
@@ -4937,7 +5052,7 @@ impl SessionManager {
     /// 是当前屏）；display-message 失败/非数字落 0=前端退化按宽缩放，绝不拖累
     /// 本格快照。Windows cmd 跑不了这串（$()/case），但大屏入口只在探测到
     /// tmux 的主机出现=天然 POSIX 域；探针那种「全平台零复合」约束（见
-    /// TMUX_PROBE_CMD 注释）在此不适用。
+    /// tmux_probe_cmd 注释）在此不适用。
     fn tmux_wall_cmd(targets: &[session_api::TmuxWallTarget], version: Option<&str>) -> String {
         let mut sels: Vec<String> = Vec::new();
         for t in targets {
@@ -5033,13 +5148,14 @@ impl SessionManager {
         }
         // 探针发出时刻：校正按「快照请求时刻」判 attach 是否已稳定（见 tmux_reconcile_attached）
         let probe_start = std::time::Instant::now();
-        if let Some((out, _)) = Self::tmux_exec(&h, Self::TMUX_PROBE_CMD, 64 * 1024).await {
+        if let Some((out, _)) = Self::tmux_exec(&h, &Self::tmux_probe_cmd(), 64 * 1024).await {
             let status = Self::parse_tmux_probe(&out);
+            let clients = parse_tmux_clients(&out);
             *h.tmux.lock().unwrap() = status.clone();
             // 先按 id 对账改名（名牌/格子标题/清单跟着远端实况走），再校 attach 残留
             //（同一次快照里既有新名也有客户端数，顺序不能反——按名找旧记录会先误判）
             Self::tmux_reconcile_names(&h, &status);
-            Self::tmux_reconcile_attached(&h, &status, probe_start);
+            Self::tmux_reconcile_view(&h, &status, clients.as_deref(), probe_start);
             return Ok(status);
         }
         let last = h.tmux.lock().unwrap().clone();
@@ -5069,7 +5185,7 @@ impl SessionManager {
         let version = h.tmux.lock().unwrap().version.clone();
         let cmd = Self::tmux_wall_cmd(&targets, version.as_deref());
         match Self::tmux_exec_raw(&h, &cmd, 4 * 1024 * 1024).await {
-            TmuxExecOut::Done(out, _) => {
+            TmuxExecOut::Done(out, _, _) => {
                 Self::parse_tmux_wall(&out, targets.len()).map_err(Error::InvalidInput)
             }
             _ => Err(Error::InvalidInput("capture 通道未完成".into())),
@@ -5232,7 +5348,7 @@ impl SessionManager {
         let version = h.tmux.lock().unwrap().version.clone();
         let cmd = Self::tmux_wall_fit_cmd(&fits, version.as_deref());
         match Self::tmux_exec_raw(&h, &cmd, 64 * 1024).await {
-            TmuxExecOut::Done(out, _) => {
+            TmuxExecOut::Done(out, _, _) => {
                 Self::parse_tmux_wall_fit(&out, &fits).map_err(Error::InvalidInput)
             }
             // 歧义态（找茬四轮 A2 同族）：resize 可能已生效而回执丢失——原样
@@ -5309,7 +5425,7 @@ impl SessionManager {
         let version = h.tmux.lock().unwrap().version.clone();
         let cmd = Self::tmux_wall_restore_cmd(&items, version.as_deref());
         match Self::tmux_exec_raw(&h, &cmd, 16 * 1024).await {
-            TmuxExecOut::Done(_, _) => Ok(()),
+            TmuxExecOut::Done(_, _, _) => Ok(()),
             _ => Err(Error::InvalidInput("恢复通道未完成".into())),
         }
     }
@@ -5353,7 +5469,7 @@ impl SessionManager {
         let version = h.tmux.lock().unwrap().version.clone();
         let cmd = Self::tmux_wall_input_cmd(&target, &lit, &keys, version.as_deref());
         match Self::tmux_exec_raw(&h, &cmd, 4 * 1024 * 1024).await {
-            TmuxExecOut::Done(out, _) => {
+            TmuxExecOut::Done(out, _, _) => {
                 let mut cells = Self::parse_tmux_wall(&out, 1).map_err(Error::InvalidInput)?;
                 // 墙视图里人类回车提交命令，同样证明新连接可用（与主终端同口径）。
                 if SessionHandle::is_command_submit(&lit) || SessionHandle::is_tmux_submit(&keys) {
@@ -5499,18 +5615,16 @@ impl SessionManager {
         if !status.available {
             return;
         }
-        let by_id: std::collections::HashMap<&str, &session_api::TmuxSession> = status
+        let by_id: HashMap<&str, &session_api::TmuxSession> = status
             .sessions
             .iter()
             .filter(|s| !s.id.is_empty())
             .map(|s| (s.id.as_str(), s))
             .collect();
-        // 锁序同 list_sessions/pane_open_inner：panes → wishlist → tmux_attached_server_pid(_id) → tmux_attached
+        // 锁序同 list_sessions/pane_open_inner：panes → wishlist → tmux_view
         let panes = h.panes.lock().unwrap();
         let mut wish = h.pane_wishlist.lock().unwrap();
-        let mut att_pid = h.tmux_attached_server_pid.lock().unwrap();
-        let mut att_id = h.tmux_attached_id.lock().unwrap();
-        let mut att = h.tmux_attached.lock().unwrap();
+        let mut view = h.tmux_view.lock().unwrap();
         // 纪元闸：id 只在 tmux 服务器一生内唯一，服务器重启后从 $0 重排——快照的
         // server_pid 与记录落账时不同即跨纪元，同 id 是别的会话，一切按 id 的跟随
         // 都不可信（名字不动；摘除/重建按名另有人管）。任一侧 pid 未知（0）不拦。
@@ -5532,12 +5646,6 @@ impl SessionManager {
             let old = p.name();
             if old != fresh.name {
                 p.set_name(fresh.name.clone());
-                if att.as_deref() == Some(old.as_str())
-                    && att_id.as_deref().is_some_and(|i| i == &p.tmux_sid)
-                {
-                    // 主视图正看着这个会话：名牌换新名（id 对上才动，防误伤同名）
-                    *att = Some(fresh.name.clone());
-                }
             }
             renames.push((old, fresh.name.clone()));
         }
@@ -5556,24 +5664,108 @@ impl SessionManager {
                 }
             }
         }
-        // 主视图独占（不在任何格子里）的 attach 记录同样按 id 跟随改名——格子循环
-        // 只覆盖「格子也在看」的会话，纯主视图场景此前改名后 tmux_attached 停旧名，
-        // 名牌/快接钮面/切换逻辑全部跟着错。跨纪元不跟（同 id 已是别的会话）。
-        if let (Some(cur), Some(id)) = (att.clone(), att_id.clone()) {
-            if !id.is_empty() {
-                if let Some(fresh) = by_id.get(id.as_str()) {
-                    if fresh.name != cur && epoch_ok(*att_pid, fresh.server_pid) {
-                        *att = Some(fresh.name.clone());
-                    }
+        // 主视图记录按 id 跟随改名——格子独占与「格子也在看」同一条规则（此前格子
+        // 循环各改各的，纯主视图场景改名后名牌停在旧名，快接钮面/切换逻辑全部跟着
+        // 错）。绑定指向同一会话时一并换名（tmux_bound 下发的是当下名）。跨纪元不跟
+        // （同 id 已是别的会话）。身份已知时这一步与 tmux_reconcile_view 落事实重复，
+        // 留给身份未知。
+        if let Some(id) = view.session_id.clone().filter(|i| !i.is_empty()) {
+            if let Some(fresh) = by_id
+                .get(id.as_str())
+                .filter(|s| epoch_ok(view.server_pid, s.server_pid))
+            {
+                if view.session.as_deref() != Some(fresh.name.as_str()) {
+                    view.session = Some(fresh.name.clone());
+                }
+                if let Some(b) = view.bound.as_mut().filter(|b| b.id == id) {
+                    b.name = fresh.name.clone();
                 }
             }
         }
     }
 
-    /// 主视图在 tmux 里手动 detach / 切走后，「我们注入过 attach」的记录会残留
-    /// （此前只在重连时清）：残留会让「＋面板」被误拦「已在主视图」，快接切换也会
-    /// 走 switch-client 去找已不存在的客户端。探针显示该会话已不存在即判残留清掉；
-    /// 有任何客户端（可能是他机）时保守不动。
+    /// 会话在清单里的 tmux 服务器 pid（纪元）：id 在手按 id，否则按名；找不到=0（未知）。
+    fn tmux_session_pid(sessions: &[session_api::TmuxSession], id: &str, name: &str) -> u32 {
+        sessions
+            .iter()
+            .find(|s| {
+                (!id.is_empty() && s.id == id)
+                    || (id.is_empty() && !s.name.is_empty() && s.name == name)
+            })
+            .map(|s| s.server_pid)
+            .unwrap_or(0)
+    }
+
+    /// 客户端所接会话的绑定（名字取回包里的当下名，纪元取会话清单）。
+    fn tmux_client_fact(h: &SessionHandle, c: &TmuxClient) -> TmuxBinding {
+        let server_pid = Self::tmux_session_pid(
+            &h.tmux.lock().unwrap().sessions,
+            &c.session_id,
+            &c.session_name,
+        );
+        TmuxBinding {
+            name: c.session_name.clone(),
+            id: c.session_id.clone(),
+            server_pid,
+        }
+    }
+
+    /// 主视图记录对齐服务器事实（探针后调用）。身份已知（主 PTY 的 tty 在手、回包
+    /// 带 tty 段、恰好一个客户端命中）时，记录**就是**「tty 等于主 PTY 的 tty 的那个
+    /// 客户端所接的会话」：有就落账（含用户在 tmux 里 C-b s 切到的会话与改名），
+    /// 没有就清（用户 C-b d、会话结束、别处 detach）——不靠窗口、不靠双拍，陈旧
+    /// 记录当场消失。接入在途（`pending`）时不按「没有我的客户端」清：注入的 attach
+    /// 行还没被 shell 读到时客户端本来就不在。
+    /// 「回到 shell」对绑定的作用只有一条规则，在 `TmuxView::seen_in_shell`：绑定
+    /// 待恢复（重连后、接回去之前）时保留，否则随记录一起清。
+    /// 身份未知时退回启发式（tmux_reconcile_attached）。
+    fn tmux_reconcile_view(
+        h: &SessionHandle,
+        status: &session_api::TmuxStatus,
+        clients: Option<&[TmuxClient]>,
+        probe_start: std::time::Instant,
+    ) {
+        if !status.available {
+            return;
+        }
+        let tty = h.tmux_view.lock().unwrap().tty.clone();
+        // 清单不带 tty 段（None）= 身份不可用：读成「零客户端」会把记录当残留清掉
+        let located = clients
+            .map(|list| locate(list, tty.as_deref()))
+            .unwrap_or(Locate::Unknown);
+        match located {
+            Locate::Known(None) => {
+                let mut v = h.tmux_view.lock().unwrap();
+                if v.pending.is_none() {
+                    v.seen_in_shell();
+                }
+            }
+            Locate::Known(Some(c)) => {
+                let fact = TmuxBinding {
+                    name: c.session_name.clone(),
+                    id: c.session_id.clone(),
+                    server_pid: Self::tmux_session_pid(
+                        &status.sessions,
+                        &c.session_id,
+                        &c.session_name,
+                    ),
+                };
+                let mut v = h.tmux_view.lock().unwrap();
+                let settled = v.attached().is_some_and(|a| a.is_same(&fact))
+                    && v.session.as_deref() == Some(fact.name.as_str())
+                    && v.pending.is_none();
+                if !settled {
+                    v.set_attached(&fact);
+                }
+            }
+            Locate::Unknown => Self::tmux_reconcile_attached(h, status, probe_start),
+        }
+    }
+
+    /// 身份未知时的主视图记录校正（启发式，只在别无证据时使用）。记录是下发时
+    /// 按假设落下的，此后只做一件事：探针**证伪**它。会话已不存在即判残留清掉；
+    /// 有任何客户端（可能是他机）时保守不动——所以同一主机的别的标签正看着那个
+    /// 会话时，残留记录永远清不掉，这正是身份必须已知的理由（`tmux_view.rs`）。
     /// 快照只能证伪「探针发出前已稳定」的 attach：注入晚于探针发出（快照必然看不到
     /// 它的客户端）或发出前 5s 内刚注入（client 可能还没连上）都不校正——按**探针
     /// 发出时刻**比，不按返回时刻算年龄：exec 慢回（高负载 sshd 数秒）时年龄已过期，
@@ -5590,22 +5782,19 @@ impl SessionManager {
         if !status.available {
             return;
         }
-        let fresh = h
-            .tmux_attached_at
-            .lock()
-            .unwrap()
+        let mut v = h.tmux_view.lock().unwrap();
+        let fresh = v
+            .issued_at
             .is_some_and(|t| t + std::time::Duration::from_secs(5) > probe_start);
         if fresh {
             return;
         }
-        // att_pid → att_id 先于 att（与 tmux_reconcile_names 同序）。校正判「已不存在/
-        // 零客户端」：id 在手按 id 认（改名不当残留清——旧版按名找，改名即误清、主视图
-        // 前缀武装随之停用）；id 缺失退化按名。跨纪元（server_pid 对不上，tmux 服务器
-        // 重启=所有 client 已死）记录必失效，直接清。
-        let att_pid = *h.tmux_attached_server_pid.lock().unwrap();
-        let att_id = h.tmux_attached_id.lock().unwrap().clone();
-        let stale: Option<bool> = h.tmux_attached.lock().unwrap().as_deref().and_then(|cur| {
-            let found = att_id
+        // 校正判「已不存在/零客户端」：id 在手按 id 认（改名不当残留清）；id 缺失
+        // 退化按名。跨纪元（server_pid 对不上，tmux 服务器重启=所有 client 已死）
+        // 记录必失效，直接清。
+        let stale: Option<bool> = v.session.as_deref().and_then(|cur| {
+            let found = v
+                .session_id
                 .as_deref()
                 .filter(|i| !i.is_empty())
                 .and_then(|i| status.sessions.iter().find(|s| s.id == i))
@@ -5613,7 +5802,9 @@ impl SessionManager {
             match found {
                 // 会话没了：确定残留。
                 None => Some(true),
-                Some(s) if att_pid != 0 && s.server_pid != 0 && att_pid != s.server_pid => {
+                Some(s)
+                    if v.server_pid != 0 && s.server_pid != 0 && v.server_pid != s.server_pid =>
+                {
                     // 跨纪元：确定残留。
                     Some(true)
                 }
@@ -5623,34 +5814,48 @@ impl SessionManager {
         });
         match stale {
             // 确定残留（会话没了/跨纪元）：立即清 + 解除双拍臂。
-            Some(true) => {
-                *h.tmux_attached_server_pid.lock().unwrap() = 0;
-                *h.tmux_attached_id.lock().unwrap() = None;
-                *h.tmux_attached.lock().unwrap() = None;
-                *h.tmux_attached_zero_arm.lock().unwrap() = false;
-            }
+            Some(true) => v.seen_in_shell(),
             // 零客户端（歧义）：双拍确认——上一拍已武装才清，本拍只武装。
             Some(false) => {
-                let mut arm = h.tmux_attached_zero_arm.lock().unwrap();
-                if *arm {
-                    *arm = false;
-                    *h.tmux_attached_server_pid.lock().unwrap() = 0;
-                    *h.tmux_attached_id.lock().unwrap() = None;
-                    *h.tmux_attached.lock().unwrap() = None;
+                if v.zero_arm {
+                    v.seen_in_shell();
                 } else {
-                    *arm = true;
+                    v.zero_arm = true;
                 }
             }
             // 会话在且有客户端：解除武装，保守不动。
-            None => {
-                *h.tmux_attached_zero_arm.lock().unwrap() = false;
+            None => v.zero_arm = false,
+        }
+    }
+
+    /// 绑定在当下会话清单里的落点：id 在手按 id 认（改名不跟丢；纪元不同=服务器
+    /// 重启过，同号是别的会话，不认），对不上或没有 id 再按名。
+    fn tmux_binding_in<'a>(
+        status: &'a session_api::TmuxStatus,
+        b: &TmuxBinding,
+    ) -> Option<&'a session_api::TmuxSession> {
+        if !b.id.is_empty() {
+            let same_epoch = |pid: u32| b.server_pid == 0 || pid == 0 || b.server_pid == pid;
+            if let Some(s) = status
+                .sessions
+                .iter()
+                .find(|s| s.id == b.id && same_epoch(s.server_pid))
+            {
+                return Some(s);
             }
         }
+        status.sessions.iter().find(|s| s.name == b.name)
     }
 
     /// 恢复现场：断线会话先走既有手动重连全机器（状态事件照常推进），再探针
     /// 解析目标并 capture-pane 抓近史。attach 由前端经 tmux_attach 二段式下发
     /// （先写 history 进本地 scrollback 再挂 tmux 重绘——顺序在前端才成立）。
+    ///
+    /// 不给会话名（自动恢复）时**只恢复本视图接着过的会话**（绑定，`TmuxView::bound`），
+    /// 没有绑定就不接。此前是「服务器上恰好一个会话就接」：同一主机的两个标签共用
+    /// 一个 tmux 服务器，没接着 tmux 的那个标签在重连/重启恢复时抢先把唯一的会话
+    /// 认作「自己的现场」，真正接着它的标签随后被两路视图防呆拒之门外。想接哪个
+    /// 由用户在断线横幅上显式点（带名调用）。
     pub async fn tmux_restore(
         &self,
         sid: &str,
@@ -5669,14 +5874,60 @@ impl SessionManager {
             }
         }
         let status = self.tmux_probe(sid).await?;
-        let target = match session.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(name) => status.sessions.iter().find(|s| s.name == name).cloned(),
-            None if status.sessions.len() == 1 => status.sessions.first().cloned(),
-            None => None,
+        let (attached, bound) = {
+            let v = h.tmux_view.lock().unwrap();
+            (v.attached(), v.bound.clone())
         };
+        let requested = session.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let target = match requested {
+            Some(name) => status
+                .sessions
+                .iter()
+                .find(|s| s.name == name)
+                .cloned()
+                .or_else(|| {
+                    // 清单里没有这个名字，但它正是本视图记着/绑定着的会话：离开期间被
+                    // 改了名——按 id 找回（界面拿到的仍是当下规范名）
+                    [attached.as_ref(), bound.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .find(|b| b.name == name)
+                        .and_then(|b| Self::tmux_binding_in(&status, b))
+                        .cloned()
+                }),
+            None => bound
+                .as_ref()
+                .and_then(|b| Self::tmux_binding_in(&status, b))
+                .cloned(),
+        };
+        // 准入预检：这次接入下发后注定被拒的，在抓近史**之前**就拒。前端是先补史再
+        // 下发的——等到 tmux_attach 才拒，被拒会话的近史已经写进了本地 scrollback
+        //（没接上，却留下「像是接过」的痕迹）。预检通过不是放行凭证：tmux_attach
+        // 下发前仍按当下的清单复查一遍。拒绝是规则而不是失败（`ViewConflict`）：
+        // 待恢复标记与绑定原样保留——现场仍欠着，别的标签放手后下一次恢复照常。
+        if let Some(t) = &target {
+            let want = TmuxBinding {
+                name: t.name.clone(),
+                id: t.id.clone(),
+                server_pid: t.server_pid,
+            };
+            if let Some(why) = self.tmux_restore_admission(&h, &want).await {
+                return Err(Error::ViewConflict(why));
+            }
+        }
         let mut history = None;
         if let Some(t) = &target {
             history = Self::tmux_capture_history(&h, status.version.as_deref(), &t.name).await;
+        }
+        // 恢复这件事对本次连接有了结论：待恢复标记结束（视图落到会话上时绑定随之
+        // 同步）。自动恢复却发现绑定着的会话已不在 = 没有现场可恢复，绑定一并清，
+        // 此后不再自动尝试。
+        {
+            let mut v = h.tmux_view.lock().unwrap();
+            v.restore_due = false;
+            if requested.is_none() && target.is_none() {
+                v.bound = None;
+            }
         }
         let _ = self.center.audit.append(
             &Actor::Human,
@@ -5693,21 +5944,427 @@ impl SessionManager {
         })
     }
 
-    /// 注入 attach/switch 到 PTY（人类归属；与探针片段同一写通道，回显进命令块
-    /// 门控）。auto=true（断线自动恢复）时用户 2s 内刚敲过键则静默跳过——与
-    /// fish 补写同纪律，不插队进正在输入的命令行。行首空格：bash/zsh 默认
-    /// HISTCONTROL 忽略空格前缀命令、fish 同理——恢复动作不该进用户 history。
-    /// 已 attach 会话的切换：绝不注入（前台 vim/claude 会把文本当输入吃掉——真机
-    /// 实测 claude code 把注入的 switch-client 当成自己的待执行命令；命令提示符
-    /// 注入也被证伪：原子写入前缀不生效、分段写入提示符 ~400ms 内自灭）。改走
-    /// 独立 SSH 通道指挥服务器：`switch-client -c <client> -t <target>`（v12 真机
-    /// 证：cat 占前台时 client 照常切、零字节进 pane）。client 定位=list-clients
-    /// 只看已 attach 会话上的客户端，**唯一才动**——多客户端（可能含他机同会话）
-    /// 绝不代切，如实报错交还用户。
-    async fn tmux_switch_client(h: &SessionHandle, cur: &str, sel: &str) -> Result<()> {
+    /// 全量客户端清单快照：`list-clients`（不按会话过滤）。
+    async fn tmux_clients_snapshot(h: &SessionHandle) -> TmuxClients {
+        match Self::tmux_exec_raw(h, &list_clients_cmd(), 64 * 1024).await {
+            // 非零退出=没有 tmux 服务器：零客户端同样是事实
+            TmuxExecOut::Done(raw, _, _) => {
+                TmuxClients::Listed(parse_tmux_clients(&String::from_utf8_lossy(&raw)))
+            }
+            _ => TmuxClients::Unavailable,
+        }
+    }
+
+    /// 在快照里定位本视图的客户端。清单不可用于身份判定（读不到 / 不带 tty 段）时
+    /// 一律 `Locate::Unknown`——绝不能把「读不到」当成「零客户端」读成 Known(None)
+    /// （那会对着已在 tmux 里的主 PTY 再注入一行明文 attach）。
+    fn tmux_locate<'a>(snap: &'a TmuxClients, tty: Option<&str>) -> Locate<'a> {
+        match snap.list() {
+            Some(list) => locate(list, tty),
+            None => Locate::Unknown,
+        }
+    }
+
+    /// 读「本视图的客户端此刻接在哪」：Ok(Some)=接在这个会话上，Ok(None)=本视图没有
+    /// 客户端（主 PTY 在 shell 里），Err=读不到事实（清单不可用/身份不可用）。
+    async fn tmux_where_is_mine(
+        h: &SessionHandle,
+        tty: &str,
+    ) -> std::result::Result<Option<TmuxBinding>, ()> {
+        match Self::tmux_clients_snapshot(h).await.list() {
+            Some(list) => match locate(list, Some(tty)) {
+                Locate::Known(Some(c)) => Ok(Some(Self::tmux_client_fact(h, c))),
+                Locate::Known(None) => Ok(None),
+                Locate::Unknown => Err(()),
+            },
+            None => Err(()),
+        }
+    }
+
+    /// 同一主机上其它活着的 SSH 会话句柄——跨标签防呆的检查对象。断线的句柄不在
+    /// 其列：它们的记录是断线前的休眠快照，不代表此刻有客户端在会话上。
+    async fn tmux_siblings(&self, h: &SessionHandle) -> Vec<Arc<SessionHandle>> {
+        if h.kind != "ssh" {
+            return Vec::new();
+        }
+        let others: Vec<Arc<SessionHandle>> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|o| o.id != h.id && o.kind == "ssh" && o.host.id == h.host.id)
+            .cloned()
+            .collect();
+        let mut out = Vec::new();
+        for o in others {
+            if matches!(
+                *o.state.lock().await,
+                SessionState::Connected | SessionState::Reconfirming
+            ) {
+                out.push(o);
+            }
+        }
+        out
+    }
+
+    /// 本标签的面板格（活着的，或断线后待重建的愿望清单里）是不是已经在看 target。
+    /// 与 [`Self::tmux_attach`] 登记段里的判定是同一条——那里三把锁都握着做「核验 +
+    /// 预占」，不能再来锁一次，所以各写各的取值、共用 [`Self::tmux_admission_why`] 的规则。
+    fn tmux_in_own_pane(h: &SessionHandle, target: &TmuxBinding) -> bool {
+        let in_panes = h
+            .panes
+            .lock()
+            .unwrap()
+            .values()
+            .any(|p| !p.dead.load(AtomicOrdering::SeqCst) && p.binding().is_same(target));
+        in_panes
+            || h.pane_wishlist
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|n| n == &target.name)
+    }
+
+    /// 新认领的准入规则（恢复现场的规划期预检与 [`Self::tmux_attach`] 下发前的复查
+    /// 共用）：本标签的面板格里已有它，或同一主机的别的活着标签正看着它 → 返回给
+    /// 用户看的拒绝理由。`live` 是刚读到的全量客户端清单（读不到=None，只按记录判）。
+    fn tmux_admission_why(
+        own_pane: bool,
+        siblings: &[Arc<SessionHandle>],
+        target: &TmuxBinding,
+        live: Option<&[TmuxClient]>,
+    ) -> Option<String> {
+        if own_pane {
+            return Some(format!(
+                "会话 {} 已在面板窗格中——同一会话不做两路视图",
+                target.name
+            ));
+        }
+        Self::tmux_cross_tab_conflict(siblings, target, live)
+    }
+
+    /// 身份未知时旧式切换的拒绝理由：记录所在会话上「恰好一个客户端」视作本视图的，
+    /// 同一主机的另一个活着的标签也自称在该会话上时归属不明——绝不代切。
+    fn tmux_legacy_unclear_why(cur: &TmuxBinding) -> String {
+        format!(
+            "无法确认 tmux 会话 {} 的客户端属于本标签（同一主机的另一个标签也在查看它）——请在 tmux 内切换（C-b s）",
+            cur.name
+        )
+    }
+
+    /// 恢复现场的准入预检（规划期，抓近史之前）。返回拒绝理由，None = 放行到抓近史。
+    ///
+    /// - 与下发前复查同一份规则（[`Self::tmux_admission_why`]）；
+    /// - 身份未知且要切到别的会话、而记录所在的会话归属不明：旧式路径到时也只会
+    ///   拒（[`Self::tmux_attach_legacy`]），提前拒；
+    /// - 记录说别的标签正看着目标时，对方的记录可能已经陈旧（它刚在 tmux 里离开、
+    ///   探针还没校正）——读一次服务器清单再核，口径与复查一致。
+    ///
+    /// 只在拒绝路径上多一次往返。本视图的锁一律先取值后放手，再去碰别的标签的
+    ///（绝不握着自己的视图等别人的）。
+    async fn tmux_restore_admission(
+        &self,
+        h: &Arc<SessionHandle>,
+        target: &TmuxBinding,
+    ) -> Option<String> {
+        let siblings = self.tmux_siblings(h).await;
+        let legacy = {
+            let (tty_known, cur) = {
+                let v = h.tmux_view.lock().unwrap();
+                (v.tty.is_some(), v.attached())
+            };
+            match cur {
+                Some(cur)
+                    if !tty_known
+                        && !cur.is_same(target)
+                        && siblings
+                            .iter()
+                            .any(|o| o.tmux_view.lock().unwrap().holds(&cur)) =>
+                {
+                    Some(Self::tmux_legacy_unclear_why(&cur))
+                }
+                _ => None,
+            }
+        };
+        if legacy.is_some() {
+            return legacy;
+        }
+        let own_pane = Self::tmux_in_own_pane(h, target);
+        if Self::tmux_admission_why(own_pane, &siblings, target, None).is_none() {
+            return None;
+        }
+        let snap = Self::tmux_clients_snapshot(h).await;
+        Self::tmux_admission_why(own_pane, &siblings, target, snap.list())
+    }
+
+    /// 跨标签防呆：别的标签（同一 tmux 服务器上）此刻是否真的在看着 target。
+    /// 返回给用户看的拒绝理由。`live` 是刚读到的全量客户端清单（读不到=None）。
+    ///
+    /// - 别的标签的**面板格**是独立通道上的硬事实：活着就算。
+    /// - 别的标签的**主视图**：接入在途（pending）恒算；已落的记录只认身份已知的
+    ///   （`TmuxView::occupies`），并拿 `live` 再核一遍它的客户端此刻确实接在目标上
+    ///   ——对方刚在 tmux 里离开、还没来得及探针时不误拦。
+    fn tmux_cross_tab_conflict(
+        siblings: &[Arc<SessionHandle>],
+        target: &TmuxBinding,
+        live: Option<&[TmuxClient]>,
+    ) -> Option<String> {
+        let why = |where_: &str| format!("会话 {} {where_}——同一会话不做两路视图", target.name);
+        for o in siblings {
+            let pane_hit = {
+                let panes = o.panes.lock().unwrap();
+                panes
+                    .values()
+                    .find(|p| !p.dead.load(AtomicOrdering::SeqCst) && p.binding().is_same(target))
+                    .map(|p| p.name())
+            };
+            if pane_hit.is_some() {
+                return Some(why("已在同一主机的另一个标签的面板窗格中"));
+            }
+            let v = o.tmux_view.lock().unwrap();
+            if v.pending.as_ref().is_some_and(|p| p.is_same(target)) {
+                return Some(why("正由同一主机的另一个标签接入"));
+            }
+            if let (Some(their), Some(att)) = (v.tty.clone(), v.attached()) {
+                if att.is_same(target) {
+                    let still_there = live.is_none_or(|list| {
+                        list.iter()
+                            .any(|c| c.tty == their && c.binding().is_same(target))
+                    });
+                    if still_there {
+                        return Some(why("正由同一主机的另一个标签的主视图查看"));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 服务器已确认本视图落在 `fact` 上：落记录与绑定。
+    fn tmux_landed(h: &SessionHandle, fact: &TmuxBinding) -> session_api::TmuxAttachOutcome {
+        h.tmux_view.lock().unwrap().set_attached(fact);
+        session_api::TmuxAttachOutcome {
+            confirmed: true,
+            session: fact.name.clone(),
+            note: None,
+        }
+    }
+
+    fn tmux_unconfirmed(session: &str, note: &str) -> session_api::TmuxAttachOutcome {
+        session_api::TmuxAttachOutcome {
+            confirmed: false,
+            session: session.to_string(),
+            note: Some(note.to_string()),
+        }
+    }
+
+    /// 向主 PTY 注入首次 attach（人类归属；与探针片段同一写通道，回显进命令块门控）。
+    /// 行首空格：bash/zsh 默认 HISTCONTROL 忽略空格前缀命令、fish 同理——恢复动作
+    /// 不该进用户 history。只有「主 PTY 在 shell 里」才允许注入：已 attach 的 shell 里
+    /// 再注入会被拒绝，前台 vim/claude 会把文本当输入吃掉（真机实测 claude code 把
+    /// 注入的 switch-client 当成自己的待执行命令）。前台是交互程序的首次 attach 场景
+    /// 立案未修（台账坑 84 段）。
+    async fn tmux_inject_attach(h: &Arc<SessionHandle>, sel_t: &str) -> Result<()> {
+        let text = format!(" tmux attach -t {}\r", Self::tmux_sq(sel_t));
+        {
+            let mut s = h.screen.lock().await;
+            s.register_outgoing(text.as_bytes(), term_core::BlockSource::Human);
+        }
+        h.channel
+            .write(&charset::encode(h.host.charset, &text))
+            .await
+    }
+
+    /// 身份已知 · 我的客户端在别的会话上：指挥**它**切到目标（独立 SSH 通道，服务器
+    /// 同步执行，零字节进窗格——cat 占前台时 client 照常切）。客户端名来自 tmux 回包，
+    /// 是精确寻址键；本地记录写了什么不参与。rc=0 是服务器回执，再读一次清单把记录
+    /// 落到**事实**上（目标改名、瞬时移动都以回包为准）；读「我的客户端已不在」
+    /// （切换瞬间客户端退场）= 主 PTY 已回到 shell，转首次接入。
+    async fn tmux_attach_switch(
+        h: &Arc<SessionHandle>,
+        tty: &str,
+        mine: &TmuxClient,
+        target: &TmuxBinding,
+        sel_t: &str,
+    ) -> Result<session_api::TmuxAttachOutcome> {
+        let sw = format!(
+            "tmux switch-client -c {} -t {}",
+            Self::tmux_sq(&mine.name),
+            Self::tmux_sq(sel_t)
+        );
+        match Self::tmux_exec_diag(h, &sw, 4096).await {
+            Some((_, Some(0))) => {}
+            Some((err, _)) => {
+                return Err(Error::InvalidInput(format!(
+                    "tmux 切换失败：{}",
+                    err.trim().lines().next().unwrap_or("未知错误")
+                )))
+            }
+            None => return Err(Error::InvalidInput("切换命令未送达（连接不稳）".into())),
+        }
+        match Self::tmux_where_is_mine(h, tty).await {
+            Ok(Some(fact)) => Ok(Self::tmux_landed(h, &fact)),
+            Ok(None) => Self::tmux_attach_inject(h, tty, target, sel_t).await,
+            Err(()) => Ok(Self::tmux_landed(h, target)),
+        }
+    }
+
+    /// 身份已知 · 我没有客户端（主 PTY 在 shell 里）：注入首次 attach，然后等服务器
+    /// 把我的客户端登记到清单上。窗口内等不到 = 如实回报未确认，记录不动（身份已知
+    /// 的视图记录只写事实；迟到的接入由下一次探针对齐）。
+    async fn tmux_attach_inject(
+        h: &Arc<SessionHandle>,
+        tty: &str,
+        target: &TmuxBinding,
+        sel_t: &str,
+    ) -> Result<session_api::TmuxAttachOutcome> {
+        Self::tmux_inject_attach(h, sel_t).await?;
+        let deadline = std::time::Instant::now() + TMUX_VERIFY_WINDOW;
+        loop {
+            tokio::time::sleep(TMUX_VERIFY_TICK).await;
+            let expired = std::time::Instant::now() >= deadline;
+            match Self::tmux_where_is_mine(h, tty).await {
+                Ok(Some(fact)) => return Ok(Self::tmux_landed(h, &fact)),
+                Ok(None) if !expired => continue,
+                Ok(None) => {
+                    return Ok(Self::tmux_unconfirmed(
+                        &target.name,
+                        "接入命令已发出，tmux 尚未确认本视图接入（前台有程序占着提示符时，退出后才会接入）",
+                    ))
+                }
+                Err(()) if !expired => continue,
+                Err(()) => {
+                    return Ok(Self::tmux_unconfirmed(
+                        &target.name,
+                        "接入命令已发出，但读不到 tmux 的客户端清单，暂未确认",
+                    ))
+                }
+            }
+        }
+    }
+
+    /// 因果差分学习（身份未知 → 已知）：本视图的接入/切换让清单多出的那个客户端，
+    /// tty 就是主 PTY 的 tty——对主 PTY 只有我们注入过 attach。别的活着的标签已经
+    /// 以同一个 tty 为身份时不学（那是它的）；已有身份与学到的不同也不覆盖。
+    fn tmux_learn_tty(
+        &self,
+        h: &SessionHandle,
+        siblings: &[Arc<SessionHandle>],
+        tty: &str,
+    ) -> bool {
+        if tty.is_empty()
+            || siblings
+                .iter()
+                .any(|o| o.tmux_view.lock().unwrap().tty.as_deref() == Some(tty))
+        {
+            return false;
+        }
+        let mut v = h.tmux_view.lock().unwrap();
+        if v.tty.as_deref().is_some_and(|t| t != tty) {
+            return false;
+        }
+        v.tty = Some(tty.to_string());
+        true
+    }
+
+    /// 身份未知时的接入（启发式，只在别无证据时使用）：按记录判主 PTY 在不在 tmux
+    /// 里、数会话上的客户端。记录照旧按假设落（启发式的世界没有更好的依据，残留由
+    /// tmux_reconcile_attached 证伪）；但回给前端的「是否确认」只认证据：目标会话上
+    /// 接入前后恰好多出一个客户端 = 确认，并经因果差分把 tty 学出来（此后身份已知）；
+    /// 读不到可用的清单 = 无从核验，维持旧口径按已下发论。
+    async fn tmux_attach_legacy(
+        &self,
+        h: &Arc<SessionHandle>,
+        target: &TmuxBinding,
+        sel_t: &str,
+        siblings: &[Arc<SessionHandle>],
+        live: Option<&[TmuxClient]>,
+    ) -> Result<session_api::TmuxAttachOutcome> {
+        let on_target = |list: &[TmuxClient]| -> Vec<TmuxClient> {
+            list.iter()
+                .filter(|c| c.binding().is_same(target))
+                .cloned()
+                .collect()
+        };
+        // 记录先拷出来再进 await：`if let Some(cur) = h.tmux_view.lock()….attached()` 会
+        // 让 std 锁守卫活到整个 if 体——体内有 await（命令往返可达数秒），期间同一
+        // 句柄上任何读视图的调用（清单、探针对账、跨标签防呆）都会卡住所在线程，
+        // future 也不再是 Send（Tauri 命令层直接编译失败）。
+        let cur = h.tmux_view.lock().unwrap().attached();
+        if let Some(cur) = cur {
+            if cur.is_same(target) {
+                return Ok(Self::tmux_landed(h, &cur));
+            }
+            // 旧式切换：记录所在会话上的**唯一**客户端视作本视图的。同一主机的另一个
+            // 活着的标签也自称在该会话上时归属不明——绝不代切（切错就是把别人的标签
+            // 切走，正是本轮重构要消灭的现象），交还用户在 tmux 内切。
+            if siblings
+                .iter()
+                .any(|o| o.tmux_view.lock().unwrap().holds(&cur))
+            {
+                return Err(Error::ViewConflict(Self::tmux_legacy_unclear_why(&cur)));
+            }
+            let client = Self::tmux_switch_client(h, &cur.name, sel_t).await?;
+            if let Some(list) = Self::tmux_clients_snapshot(h).await.list() {
+                if let Some(tty) = list
+                    .iter()
+                    .find(|c| c.name == client && !c.tty.is_empty())
+                    .map(|c| c.tty.clone())
+                {
+                    self.tmux_learn_tty(h, siblings, &tty);
+                }
+            }
+            return Ok(Self::tmux_landed(h, target));
+        }
+        // 首次接入：明文注入
+        let before = live.map(on_target).unwrap_or_default();
+        Self::tmux_inject_attach(h, sel_t).await?;
+        let deadline = std::time::Instant::now() + TMUX_LEARN_WINDOW;
+        let mut seen = false; // 是否拿得到证据
+        let mut arrived = false;
+        loop {
+            tokio::time::sleep(TMUX_VERIFY_TICK).await;
+            let listed = match Self::tmux_clients_snapshot(h).await.list() {
+                // 清单不带 tty 段（tmux < 2.1）或读不到：无从核验，也不必空等
+                None => break,
+                Some(list) => on_target(list),
+            };
+            seen = true;
+            if listed.len() > before.len() {
+                arrived = true;
+                if listed.len() == before.len() + 1 {
+                    if let Some(tty) = listed
+                        .iter()
+                        .find(|c| !before.iter().any(|b| b.tty == c.tty && b.name == c.name))
+                        .filter(|c| !c.tty.is_empty())
+                        .map(|c| c.tty.clone())
+                    {
+                        self.tmux_learn_tty(h, siblings, &tty);
+                    }
+                }
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+        }
+        if seen && !arrived {
+            return Ok(Self::tmux_unconfirmed(
+                &target.name,
+                "接入命令已发出，但 tmux 会话上没有出现新的客户端（前台有程序占着提示符时，退出后才会接入）",
+            ));
+        }
+        Ok(Self::tmux_landed(h, target))
+    }
+
+    /// 旧式切换（身份未知专用）：`cur` 会话上**恰好一个**客户端时指挥它切到 `sel`，
+    /// 返回所用的客户端名。多客户端（可能含他机同会话、别的标签）绝不代切，如实
+    /// 报错交还用户——这是旧实现出错的地方（此前只数个数不认归属，现在归属由
+    /// 调用方的身份判定与跨标签防呆保证，这里只保留「唯一才动」的闸）。
+    async fn tmux_switch_client(h: &SessionHandle, cur: &str, sel: &str) -> Result<String> {
         let cur_sel = Self::tmux_selector(h.tmux.lock().unwrap().version.as_deref(), cur);
-        // cur 来自 tmux_attached（改名跟随会把**远端可控**的新名写进来）、client
-        // 名来自 tmux 回包——两侧都是显示数据，进命令一律单引号转义（审查轮 P0）
+        // cur 来自记录（改名跟随会把**远端可控**的新名写进来）、client 名来自 tmux
+        // 回包——两侧都是显示数据，进命令一律单引号转义（审查轮 P0）
         let list_cmd = format!(
             "tmux list-clients -t {} -F '#{{client_name}}'",
             Self::tmux_sq(&cur_sel)
@@ -5734,13 +6391,14 @@ impl SessionManager {
                 clients.len()
             )));
         }
+        let client = clients[0].clone();
         let sw = format!(
             "tmux switch-client -c {} -t {}",
-            Self::tmux_sq(&clients[0]),
+            Self::tmux_sq(&client),
             Self::tmux_sq(sel)
         );
-        match Self::tmux_exec(h, &sw, 4096).await {
-            Some((_, Some(0))) => Ok(()),
+        match Self::tmux_exec_diag(h, &sw, 4096).await {
+            Some((_, Some(0))) => Ok(client),
             Some((err, _)) => Err(Error::InvalidInput(format!(
                 "tmux 切换失败：{}",
                 err.trim().lines().next().unwrap_or("未知错误")
@@ -5749,7 +6407,32 @@ impl SessionManager {
         }
     }
 
-    pub async fn tmux_attach(&self, sid: &str, session: &str, auto: bool) -> Result<()> {
+    /// 主视图接入 tmux 会话（GUI 专用）。三条不变量的落点（模型见 `tmux_view.rs`）：
+    ///
+    /// 1. **只指挥自己的客户端**。身份已知（主 PTY 的 tty 在手）时，怎么接入只看
+    ///    「tty 等于它的那个客户端此刻在哪」：已在目标=无事可做；在别的会话=
+    ///    `switch-client -c <它>`；没有=主 PTY 在 shell 里，注入首次 attach。本地记录
+    ///    写了什么不参与决策（陈旧记录当场被事实覆盖），别的标签、别处终端的客户端
+    ///    绝不被碰。
+    /// 2. **记录跟随事实**。身份已知时记录只在服务器清单确认后才落，下发与确认之间
+    ///    只占 `pending`（供其它标签防呆）；确认不到如实回报 `confirmed=false`。
+    /// 3. **新认领不跨标签撞车**。同一 tmux 服务器上，别的活着标签的面板格、接入
+    ///    在途、或（身份已知的）主视图正看着目标 → 拒绝并说明（面板重建是恢复既有
+    ///    视图，不经此路）。
+    ///
+    /// 身份未知（主机关了 Shell 集成、远端没有 `tty`、tmux < 2.1 不提供
+    /// `#{client_tty}`）退回旧启发式（tmux_attach_legacy），并在首次成功接入后经因果
+    /// 差分把身份学出来。
+    ///
+    /// auto=true（断线自动恢复）时用户 2s 内刚敲过键则静默跳过——与 fish 补写同纪律，
+    /// 不插队进正在输入的命令行。同一视图的接入/分离经 `tmux_flow` 串行：后一次等
+    /// 前一次落定后按事实决策，不会对着刚接上的 tmux 再注入一行明文。
+    pub async fn tmux_attach(
+        &self,
+        sid: &str,
+        session: &str,
+        auto: bool,
+    ) -> Result<session_api::TmuxAttachOutcome> {
         let h = self.get(sid)?;
         if h.kind != "ssh" {
             return Err(Error::InvalidInput("tmux attach 仅支持 SSH 会话".into()));
@@ -5760,9 +6443,11 @@ impl SessionManager {
         if name.is_empty() || name.chars().any(|c| c.is_control()) {
             return Err(Error::InvalidInput("非法的 tmux 会话名".into()));
         }
-        if let Some(t) = *h.last_human_input.lock().await {
-            if auto && t.elapsed() < std::time::Duration::from_secs(2) {
-                return Ok(()); // 用户正在输入：本次放弃，下次断线重连再试
+        if auto {
+            if let Some(t) = *h.last_human_input.lock().await {
+                if t.elapsed() < std::time::Duration::from_secs(2) {
+                    return Ok(Self::tmux_unconfirmed(name, "正在输入，本次未接入"));
+                }
             }
         }
         {
@@ -5771,145 +6456,199 @@ impl SessionManager {
                 return Err(Error::InvalidInput("会话未连接：请先重连再挂 tmux".into()));
             }
         }
-        // tmux 面板反向防呆：已在面板格里的会话不再挂进主视图（同一会话不做
-        // 两路视图——tmux 多客户端共享当前窗口，两格同步翻页让人看不懂）。
-        // 核验与预占 tmux_attached 在同一临界区（锁序 wishlist → tmux_attached_id →
-        // tmux_attached，与 pane_open_inner 登记段 panes → wishlist → 同序一致）：
-        // 并发开格与主视图 attach 谁先进临界区谁赢、另一方必见对方——此前核验在
-        // await 之前、置位在写入之后，两道防呆可被同时穿过（审查轮二 P2）。写入
-        // 失败回滚预占。
-        // 先把 id 落账（改名跟随/防呆按 id 认）：探针缓存里有就用，缺了现解一次
-        //（探测数据过期/从未探测）；拿不到留 None——退化按名对账，attach 照常。
+        let _flow = h.tmux_flow.lock().await;
+        {
+            let st = *h.state.lock().await;
+            if matches!(st, SessionState::Disconnected | SessionState::Closed) {
+                return Err(Error::InvalidInput("会话未连接：请先重连再挂 tmux".into()));
+            }
+        }
+        // 目标：探针缓存里有就取 id 与纪元（id 只在服务器一生内唯一，重启后重排——
+        // 之后一切按 id 的对账先比 pid）；id 缺失现解一次，解析回的名字即当下规范名。
         let version = h.tmux.lock().unwrap().version.clone();
         let sel = Self::tmux_selector(version.as_deref(), name);
-        // id + 来源纪元（server_pid）一并落账：id 只在服务器一生内唯一，重启后重排——
-        // 之后一切按 id 的对账/校正先比 pid，跨纪元不可信
-        let mut att_pid = 0u32;
-        let mut att_id = h
+        let mut target = h
             .tmux
             .lock()
             .unwrap()
             .sessions
             .iter()
             .find(|s| s.name == name)
-            .and_then(|s| {
-                att_pid = s.server_pid;
-                (!s.id.is_empty()).then(|| s.id.clone())
-            });
-        if att_id.is_none() {
-            if let Some(Some((id, _, pid))) = h.tmux_session_resolve(&sel).await {
-                att_pid = pid;
-                att_id = (!id.is_empty()).then_some(id);
-            }
-        }
-        let (prev, prev_id, prev_at, prev_pid) = {
-            // 锁序 panes → wishlist → …（同 list_sessions）；名字差可穿过（改名到下一次
-            // 探针之间），id 交叉查兜住同会话两路视图
-            let sid_hit = att_id.as_deref().filter(|i| !i.is_empty()).and_then(|i| {
-                h.panes
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .find(|p| p.tmux_sid == *i && !p.dead.load(std::sync::atomic::Ordering::SeqCst))
-                    .map(|p| p.name())
-            });
-            if let Some(pname) = sid_hit {
-                return Err(Error::InvalidInput(format!(
-                    "会话 {pname} 已在面板窗格中——同一会话不做两路视图"
-                )));
-            }
-            let wish = h.pane_wishlist.lock().unwrap();
-            if wish.iter().any(|n| n == name) {
-                return Err(Error::InvalidInput(format!(
-                    "会话 {name} 已在面板窗格中——同一会话不做两路视图"
-                )));
-            }
-            let prev_pid =
-                std::mem::replace(&mut *h.tmux_attached_server_pid.lock().unwrap(), att_pid);
-            let prev_id =
-                std::mem::replace(&mut *h.tmux_attached_id.lock().unwrap(), att_id.clone());
-            let prev = h.tmux_attached.lock().unwrap().replace(name.to_string());
-            let prev_at = h
-                .tmux_attached_at
-                .lock()
-                .unwrap()
-                .replace(std::time::Instant::now());
-            (prev, prev_id, prev_at, prev_pid)
-        };
-        // 已挂 tmux 的 shell 里 attach 会被拒绝（$TMUX 非空），须 switch-client；
-        // 只信我们自己注入过的记录（用户手动 attach 不猜测——误判方向都会报错）。
-        // 切换走 tmux_switch_client（零注入指挥服务器）；只有首次 attach 走明文
-        // 注入——此时 PTY 在 shell 提示符（断线重连后必在提示符），行首空格不进
-        // history；前台是交互程序的首次 attach 场景立案未修（台账坑 84 段）。
-        // 目标选择器 id 在手用 id（改名与 attach 竞态也不切错对象）。
-        let sel_t: &str = att_id.as_deref().filter(|i| !i.is_empty()).unwrap_or(&sel);
-        let sent: Result<()> = match prev.as_deref() {
-            Some(cur) => Self::tmux_switch_client(&h, cur, sel_t).await,
-            None => {
-                let text = format!(" tmux attach -t {}\r", Self::tmux_sq(sel_t));
-                {
-                    let mut s = h.screen.lock().await;
-                    s.register_outgoing(text.as_bytes(), term_core::BlockSource::Human);
+            .map(|s| TmuxBinding {
+                name: s.name.clone(),
+                id: s.id.clone(),
+                server_pid: s.server_pid,
+            })
+            .unwrap_or_else(|| TmuxBinding::named(name));
+        if target.id.is_empty() {
+            match h.tmux_session_resolve(&sel).await {
+                Some(Some((id, cur_name, pid))) => {
+                    target = TmuxBinding {
+                        name: cur_name,
+                        id,
+                        server_pid: pid,
+                    };
                 }
-                h.channel
-                    .write(&charset::encode(h.host.charset, &text))
-                    .await
-                    .map(|_| ())
+                Some(None) => {
+                    return Err(Error::InvalidInput(format!("tmux 会话不存在：{name}")));
+                }
+                // 无法判定（连接不稳）：带着按名的目标继续，下发后核验
+                None => {}
+            }
+        }
+        // 目标选择器 id 在手用 id（改名与接入竞态也不切错对象）
+        let sel_t = if target.id.is_empty() {
+            Self::tmux_selector(version.as_deref(), &target.name)
+        } else {
+            target.id.clone()
+        };
+        // 事实：服务器此刻的全量客户端清单，与我在其中的位置
+        let snap = Self::tmux_clients_snapshot(&h).await;
+        let tty = h.tmux_view.lock().unwrap().tty.clone();
+        let located = Self::tmux_locate(&snap, tty.as_deref());
+        if let Locate::Known(Some(c)) = located {
+            if c.binding().is_same(&target) {
+                // 已在目标上（含用户在 tmux 里自己切过来的）：记录对齐事实即无事可做
+                let fact = Self::tmux_client_fact(&h, c);
+                let out = Self::tmux_landed(&h, &fact);
+                self.tmux_audit_attach(sid, &out, auto);
+                return Ok(out);
+            }
+        }
+        // 防呆 + 预占同一临界区（无 await）：并发开格/并发接入/另一标签的认领互斥
+        let siblings = self.tmux_siblings(&h).await;
+        let claim = {
+            let _claims = self.tmux_claims.lock().unwrap();
+            // 锁序同 pane_open_inner 的登记段：panes → wishlist → tmux_view。三把都拿着
+            // 做「核验 + 预占」，开格的登记段就插不进这两步之间（它也按同一临界区
+            // 重查 holds）。同一会话不做两路视图——tmux 多客户端共享当前窗口，两格
+            // 同步翻页让人看不懂。
+            let panes = h.panes.lock().unwrap();
+            let wish = h.pane_wishlist.lock().unwrap();
+            let mut view = h.tmux_view.lock().unwrap();
+            let own_pane = panes
+                .values()
+                .any(|p| !p.dead.load(AtomicOrdering::SeqCst) && p.binding().is_same(&target))
+                || wish.iter().any(|n| n == &target.name);
+            let why = Self::tmux_admission_why(own_pane, &siblings, &target, snap.list());
+            if why.is_none() {
+                view.pending = Some(target.clone());
+            }
+            why
+        };
+        if let Some(why) = claim {
+            return Err(Error::ViewConflict(why));
+        }
+        // 流程以任何方式离开（出错、未确认、任务被丢弃）都撤掉自己的预占
+        let _pending = TmuxPending(h.clone(), target.clone());
+        let out = match located {
+            Locate::Known(Some(c)) => {
+                Self::tmux_attach_switch(&h, tty.as_deref().unwrap_or(""), c, &target, &sel_t)
+                    .await?
+            }
+            Locate::Known(None) => {
+                Self::tmux_attach_inject(&h, tty.as_deref().unwrap_or(""), &target, &sel_t).await?
+            }
+            Locate::Unknown => {
+                self.tmux_attach_legacy(&h, &target, &sel_t, &siblings, snap.list())
+                    .await?
             }
         };
-        if let Err(e) = sent {
-            // 回滚与预占同形状的临界区（pid → id → att → at），身份守卫含 id/pid 双比对：
-            // 并发第二次 attach 已换记录时不动它的（否则回滚会用 A 的旧值覆盖 B 的成功预占）
-            let mut att_pid_g = h.tmux_attached_server_pid.lock().unwrap();
-            let mut att_id_g = h.tmux_attached_id.lock().unwrap();
-            let mut att_g = h.tmux_attached.lock().unwrap();
-            if att_g.as_deref() == Some(name) && *att_id_g == att_id && *att_pid_g == att_pid {
-                *att_pid_g = prev_pid;
-                *att_id_g = prev_id;
-                *att_g = prev;
-                *h.tmux_attached_at.lock().unwrap() = prev_at;
-            }
-            return Err(e);
-        }
+        self.tmux_audit_attach(sid, &out, auto);
+        Ok(out)
+    }
+
+    fn tmux_audit_attach(&self, sid: &str, out: &session_api::TmuxAttachOutcome, auto: bool) {
         let _ = self.center.audit.append(
             &Actor::Human,
             "tmux_attach",
             Some(sid),
-            Some(name),
-            serde_json::json!({ "auto": auto }),
+            Some(out.session.as_str()),
+            serde_json::json!({ "auto": auto, "confirmed": out.confirmed }),
             None,
         );
-        // 注入/切换成功即解除零客户端双拍臂（找茬四轮 A5）：fresh 窗会挡住紧随的
-        // 校正，但臂若残留，窗后的第一拍零 sighting 会直接清——必须两拍从头起算。
-        *h.tmux_attached_zero_arm.lock().unwrap() = false;
-        Ok(())
+    }
+
+    /// 只拆一个客户端（按名精确寻址——`detach-client -t` 的目标是客户端本身；
+    /// 不用 `-s`：`-s` 是会话目标，找不到同名会话时 tmux 会退化成按客户端查找，
+    /// 命中后拆的是**那个会话上的全部客户端**，且找不到时静默成功）。返回 false=
+    /// 读不到命令结果。
+    async fn tmux_detach_client(h: &SessionHandle, client: &str) -> Result<bool> {
+        let cmd = format!("tmux detach-client -t {}", Self::tmux_sq(client));
+        match Self::tmux_exec_diag(h, &cmd, 4096).await {
+            Some((_, Some(0))) => Ok(true),
+            Some((err, _)) => Err(Error::InvalidInput(format!(
+                "tmux 分离失败：{}",
+                err.trim().lines().next().unwrap_or("未知错误")
+            ))),
+            None => Err(Error::InvalidInput("分离命令未送达（连接不稳）".into())),
+        }
     }
 
     /// 主视图从 tmux 分离（统一视图语义：× 只关闭当前视图，不关闭标签）。
     /// 只拆主 PTY 上的 tmux 客户端回到 shell；tmux 会话与面板格子都不受影响。
-    /// 客户端定位=list-clients：唯一客户端按 client 名精确 detach（用户改过前缀
-    /// 也成立）；多客户端（可能含用户在别处开的终端）退回向主 PTY 发前缀 d
-    /// （tmux 默认 C-b，与主视图输入法前缀同口径）——只拆本视图、不碰别人的客户端。
+    /// 身份已知：拆 `tty` 等于主 PTY 的那个客户端，别的客户端（别处终端、别的标签）
+    /// 一概不碰；清单里已经没有它（用户已在 tmux 里 detach）= 只收记录。
+    /// 身份未知退回旧启发式：记录所在会话上唯一客户端按名精确 detach；多客户端
+    /// （可能含用户在别处开的终端）退回向主 PTY 发前缀 d（tmux 默认 C-b，与主视图
+    /// 输入法前缀同口径）——只拆本视图、不碰别人的客户端。
+    /// 显式分离同时清绑定：这个视图是用户关掉的，断线重连后不该再自动接回去。
     pub async fn tmux_detach(&self, sid: &str) -> Result<()> {
         let h = self.get(sid)?;
         if h.kind != "ssh" {
             return Err(Error::InvalidInput("tmux detach 仅支持 SSH 会话".into()));
         }
-        let cur = h.tmux_attached.lock().unwrap().clone();
-        let Some(cur) = cur else { return Ok(()) }; // 已分离：幂等
+        let _flow = h.tmux_flow.lock().await;
+        let (tty, cur) = {
+            let v = h.tmux_view.lock().unwrap();
+            (v.tty.clone(), v.session.clone())
+        };
+        let Some(cur) = cur else {
+            // 没有记录=没有客户端可拆。「显式分离」的语义照样成立：绑定与待恢复标记
+            // 一并清——用户说这个视图不再是 tmux 视图，重连后不该再自动接回去。
+            h.tmux_view.lock().unwrap().detach();
+            return Ok(());
+        };
         {
             let st = *h.state.lock().await;
             if matches!(st, SessionState::Disconnected | SessionState::Closed) {
                 return Err(Error::InvalidInput("会话未连接：无法分离 tmux".into()));
             }
         }
+        let snap = Self::tmux_clients_snapshot(&h).await;
+        let result = match Self::tmux_locate(&snap, tty.as_deref()) {
+            Locate::Known(None) => Ok(true), // 本视图的客户端已不在：只收记录
+            Locate::Known(Some(c)) => Self::tmux_detach_client(&h, &c.name).await,
+            Locate::Unknown => Self::tmux_detach_legacy(&h, &cur).await,
+        };
+        if let Err(e) = result {
+            // 读不到事实（通道失败）时不留下半截状态：清单不可用时记录保持原样，
+            // 由调用方如实报错；这里只需把错误交回去。
+            return Err(e);
+        }
+        // 成功即清记录与绑定（不等下一拍探针）：名牌立即回主机名、× 收起、快接菜单
+        // 解除「当前」
+        h.tmux_view.lock().unwrap().detach();
+        let _ = self.center.audit.append(
+            &Actor::Human,
+            "tmux_detach",
+            Some(sid),
+            Some(cur.as_str()),
+            serde_json::json!({}),
+            None,
+        );
+        Ok(())
+    }
+
+    /// 身份未知的分离（旧启发式）：`list-clients -t <记录所在会话>`。
+    async fn tmux_detach_legacy(h: &Arc<SessionHandle>, cur: &str) -> Result<bool> {
         let version = h.tmux.lock().unwrap().version.clone();
-        let sel = Self::tmux_selector(version.as_deref(), &cur);
+        let sel = Self::tmux_selector(version.as_deref(), cur);
         let list_cmd = format!(
             "tmux list-clients -t {} -F '#{{client_name}}'",
             Self::tmux_sq(&sel)
         );
-        let clients: Vec<String> = match Self::tmux_exec(&h, &list_cmd, 4096).await {
+        let clients: Vec<String> = match Self::tmux_exec(h, &list_cmd, 4096).await {
             Some((o, Some(0))) => o
                 .lines()
                 .map(str::trim)
@@ -5924,43 +6663,10 @@ impl SessionManager {
             Some((_, _)) => Vec::new(), // 会话不在/无客户端：状态清理即可
         };
         match clients.as_slice() {
-            [] => {}
-            [client] => {
-                let cmd = format!("tmux detach-client -s {}", Self::tmux_sq(client));
-                match Self::tmux_exec(&h, &cmd, 4096).await {
-                    Some((_, Some(0))) => {}
-                    Some((err, _)) => {
-                        return Err(Error::InvalidInput(format!(
-                            "tmux 分离失败：{}",
-                            err.trim().lines().next().unwrap_or("未知错误")
-                        )));
-                    }
-                    None => {
-                        return Err(Error::InvalidInput("分离命令未送达（连接不稳）".into()));
-                    }
-                }
-            }
-            _ => {
-                h.channel
-                    .write(b"\x02d")
-                    .await
-                    .map_err(|e| Error::Io(e.to_string()))?;
-            }
+            [] => Ok(true),
+            [client] => Self::tmux_detach_client(h, client).await,
+            _ => h.channel.write(b"\x02d").await.map(|_| true),
         }
-        // 成功即清记录（不等下一拍探针）：名牌立即回主机名、× 收起、快接菜单解除「当前」
-        *h.tmux_attached_server_pid.lock().unwrap() = 0;
-        *h.tmux_attached_id.lock().unwrap() = None;
-        *h.tmux_attached.lock().unwrap() = None;
-        *h.tmux_attached_zero_arm.lock().unwrap() = false;
-        let _ = self.center.audit.append(
-            &Actor::Human,
-            "tmux_detach",
-            Some(sid),
-            Some(cur.as_str()),
-            serde_json::json!({}),
-            None,
-        );
-        Ok(())
     }
 
     // ---- tmux 面板（一标签多 tmux 会话）：同连接附加交互 PTY 通道 ----
@@ -5970,6 +6676,13 @@ impl SessionManager {
     /// 打开面板格：同连接开一路附加交互 PTY 通道跑 `tmux attach -t '<会话>'`。
     /// 防呆（同会话两路视图/同名格去重/会话存在性核验）与审计都在
     /// pane_open_inner。cols/rows 为格子的初始 PTY 尺寸（前端开格后立即 fit 微调）。
+    ///
+    /// 跨标签防呆在此（pane_open_inner 只看得见本句柄）：同一 tmux 服务器上别的
+    /// 活着的标签正看着这个会话（面板格/接入在途/身份已知的主视图）就不开第二路
+    /// 视图。开格要 await（远端核验 + 起通道），另一个标签的接入可能恰好插在中间
+    /// ——所以开格前核一次，登记后在 `tmux_claims` 临界区里**再核一次**，不过即撤掉
+    /// 刚开的格子；与 tmux_attach 的「核验 + 预占」同一把锁，谁先落定谁赢。
+    /// 重连后的面板重建（rebuild）不经此路：恢复的是用户已有的布局。
     pub async fn tmux_pane_open(
         &self,
         sid: &str,
@@ -5982,21 +6695,44 @@ impl SessionManager {
             return Err(Error::InvalidInput("tmux 面板仅支持 SSH 会话".into()));
         }
         let name = session.trim();
+        let siblings = self.tmux_siblings(&h).await;
+        if !siblings.is_empty() {
+            let snap = Self::tmux_clients_snapshot(&h).await;
+            let why = {
+                let _claims = self.tmux_claims.lock().unwrap();
+                Self::tmux_cross_tab_conflict(&siblings, &TmuxBinding::named(name), snap.list())
+            };
+            if let Some(why) = why {
+                return Err(Error::ViewConflict(why));
+            }
+        }
         let pane_id = h
             .pane_open_inner(name, cols, rows, false)
             .await
             .map_err(|e| e.into_error())?;
         // 回报登记后的**当下**名（解析期间被改名时与清单/格子标题一致）
-        let canonical = h
+        let registered = h
             .panes
             .lock()
             .unwrap()
             .get(&pane_id)
-            .map(|p| p.name())
-            .unwrap_or_else(|| name.to_string());
+            .map(|p| p.binding())
+            .unwrap_or_else(|| TmuxBinding::named(name));
+        if !siblings.is_empty() {
+            let snap = Self::tmux_clients_snapshot(&h).await;
+            let why = {
+                let _claims = self.tmux_claims.lock().unwrap();
+                Self::tmux_cross_tab_conflict(&siblings, &registered, snap.list())
+            };
+            if let Some(why) = why {
+                // 撤掉刚开的格子（关格走既有路径：只拆这一路客户端通道）
+                let _ = self.tmux_pane_close(sid, pane_id).await;
+                return Err(Error::ViewConflict(why));
+            }
+        }
         Ok(session_api::PaneInfo {
             pane_id,
-            tmux_session: canonical,
+            tmux_session: registered.name,
             alive: true,
         })
     }
@@ -7495,6 +8231,53 @@ mod t44_tests {
         assert_eq!(
             legacy.sessions[0].server_pid, 0,
             "pid 空段=未知（0），纪元闸不拦"
+        );
+    }
+
+    /// 探针三段输出：客户端行（身份判定的依据）排在会话清单之前——会话解析跳过
+    /// 它，客户端解析只认它。会话名不许含 `:`，`client:` 打头的行只可能是客户端行；
+    /// 两侧的名字都可以含 `|`，各按各的切法完整保留。
+    #[test]
+    fn tmux_probe_three_parts_split_cleanly() {
+        let cmd = SessionManager::tmux_probe_cmd();
+        assert!(
+            cmd.starts_with("tmux -V; tmux list-clients -F 'client:|"),
+            "客户端清单在前：64KB 帽截断时丢的是无界的会话清单，不是身份依据：{cmd}"
+        );
+        let out = concat!(
+            "tmux 3.4\n",
+            "client:|/dev/pts/3|/dev/pts/3|$1|work\n",
+            "client:|/dev/pts/9|/dev/pts/9|$2|a|b\n",
+            "work|2|1|$1|4242\n",
+            "a|b|1|1|$2|4242\n",
+        );
+        let st = SessionManager::parse_tmux_probe(out);
+        assert_eq!(st.version.as_deref(), Some("3.4"));
+        assert_eq!(
+            st.sessions
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["work", "a|b"],
+            "客户端行不得混进会话清单"
+        );
+        let clients = parse_tmux_clients(out).unwrap();
+        assert_eq!(
+            clients
+                .iter()
+                .map(|c| (c.tty.as_str(), c.name.as_str(), c.session_name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("pts/3", "/dev/pts/3", "work"),
+                ("pts/9", "/dev/pts/9", "a|b"),
+            ],
+            "tty 归一（去 /dev/）、会话名含 | 完整保留"
+        );
+        // 老 tmux 把不认识的变量展开为空：有客户端却全无 tty 段 → 整份清单不可用于
+        // 身份判定（绝不能读成「零客户端」）
+        assert_eq!(
+            parse_tmux_clients("tmux 2.0\nclient:||/dev/pts/3|$1|work\n"),
+            None
         );
     }
 

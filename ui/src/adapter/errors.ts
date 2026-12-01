@@ -43,6 +43,9 @@ export const WIRE_ERROR_KINDS = [
   "sftp_permission_denied",
   // R40（§6.6/D02）转发监听失败——field 定位到表单字段（"listen"/"target"）
   "forward_listen_failed",
+  // 视图占用冲突：「同一会话不做两路视图」被拒（同一主机的另一个标签正看着它，或
+  // 本标签的面板格里已有它）。规则拒绝而不是操作失败——提示方式不同（见 isViewConflict）
+  "view_conflict",
 ] as const;
 
 export type WireErrorKind = (typeof WIRE_ERROR_KINDS)[number] | (string & {});
@@ -69,6 +72,13 @@ export function parseWireError(raw: unknown): ApiError {
 /** 取人话文案（term.write / connError.detail 等只要 message 的位点用）。 */
 export function errMsg(raw: unknown): string {
   return parseWireError(raw).message;
+}
+
+/** 规则拒绝（不是操作失败）：要接入的视图此刻由同一主机的另一个标签占着，或本标签
+ *  的面板格里已有它——「同一会话不做两路视图」。命令没出错，是这件事不允许：手动
+ *  操作按错误提示；自动恢复被拒也如实说一句（info），不像失败那样静默。 */
+export function isViewConflict(raw: unknown): boolean {
+  return parseWireError(raw).kind === "view_conflict";
 }
 
 /** demo 后端构造与 wire 同形的错误（demo 不绕过错误契约）。 */

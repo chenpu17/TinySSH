@@ -101,8 +101,14 @@ export interface SessionInfo {
   logging?: boolean;
   /** tmux 联动：远端 tmux 状态（仅 SSH 会话下发；缺省 = 非 SSH/未探测/旧后端）。 */
   tmux?: TmuxStatus | null;
-  /** tmux 联动二：PTY 已 attach 的 tmux 会话名（恢复现场/手动 attach 后非空；缺省=未 attach/旧后端）。 */
+  /** tmux 联动二：主视图此刻接着的 tmux 会话名（事实记录：tmux 服务器的客户端清单里
+   * tty 等于本视图主 PTY 的那个客户端所接的会话；缺省=在 shell 里/旧后端）。 */
   tmux_attached?: string | null;
+  /** tmux 联动二·绑定：本视图上一次接着的 tmux 会话名——属于**这个视图**（不是主机），
+   * 跨重连存活，是「恢复现场」自动接回的唯一依据；重连成功后 tmux_attached 清空而它
+   * 还在 = 有现场待恢复（用户不等恢复自己开始敲键即作废）。用户显式分离后为空
+   * （缺省=从未接着/旧后端）。 */
+  tmux_bound?: string | null;
   /** tmux 面板（一标签多 tmux 会话）：会话内附加交互通道格子，顺序=格子顺序（缺省=无/旧后端）。 */
   panes?: PaneInfo[];
 }
@@ -137,12 +143,31 @@ export interface TmuxStatus {
   sessions: TmuxSession[];
 }
 
-/** 恢复现场计划：target=null 且 sessions>1 表示需用户挑选（断线横幅内联列表）；
- * history 为目标窗格近史（带 ANSI）——前端先写入本地 scrollback 再触发 attach。 */
+/**
+ * 恢复现场计划。target = 这次要接回去的会话：
+ * - 调用方传了会话名：按名解析（离开期间被改名时核心按 id 找回，给的是当下名）；
+ * - 没传（自动恢复）：只认**本视图绑定过的**会话（SessionInfo.tmux_bound）。没有绑定
+ *   或绑定的会话已不在 → target=null：没有现场可恢复，按普通会话呈现（sessions 仍
+ *   是服务器上的清单，用户可在横幅里显式点一个接上）。此前「服务器上恰好一个会话
+ *   就接」会让同一主机的另一个没接 tmux 的标签把别人的现场认作自己的。
+ * history 为目标窗格近史（带 ANSI）——前端先写入本地 scrollback 再触发 attach。
+ */
 export interface TmuxRestorePlan {
   sessions: TmuxSession[];
   target: TmuxSession | null;
   history: string | null;
+}
+
+/**
+ * 主视图接入 tmux 会话的回执（tmux_attach）。confirmed = tmux 服务器已在客户端清单里
+ * 登记本视图落在 session 上（是事实，不是「命令发出去了」）；confirmed=false 时 note
+ * 说明原因（前台有程序占着提示符、读不到清单、正在输入本次未接入）——界面的成功
+ * 反馈只能跟在 confirmed=true 之后，session 字段此时是服务器回包里的当下名。
+ */
+export interface TmuxAttachOutcome {
+  confirmed: boolean;
+  session: string;
+  note?: string | null;
 }
 
 
@@ -730,6 +755,61 @@ export interface Workspace {
   transfers?: TransferPrefs | null;
   /** 会话域（十五轮）：上次运行打开的主机清单（去重有序）；null = 尚未写入 */
   sessions?: SessionPrefs | null;
+  /** 标签结构域：标签、分屏、面板按结构存档，两个恢复入口共用同一个恢复事务照它
+   * 重建（sessions 域按主机记，表达不了同主机多标签与分屏，降级兼容期由它派生）；
+   * null = 尚未写入 */
+  tabs?: WorkspaceTabs | null;
+}
+
+/** 标签结构域的形状版本（Rust `WORKSPACE_TABS_V`）：不认识的版本核心整域读成 null */
+export const WORKSPACE_TABS_V = 1;
+
+export interface WorkspaceTabs {
+  v: number;
+  /** 有序标签；空 = 上次全部关闭 */
+  tabs: WorkspaceTab[];
+  /** 上次的活动标签下标；null = 不记得 */
+  active?: number | null;
+  /** 写入时刻（Unix 毫秒） */
+  saved_at?: number;
+}
+
+/** 一个标签：单面板（普通标签）或两面板（分屏标签）。单面板标签的自定名记在
+ * `title`、面板 `title` 为空；分屏标签的 `title` 是组名，成员自定名在各自面板。 */
+export interface WorkspaceTab {
+  title?: string | null;
+  /** null = 单面板 */
+  split?: WorkspaceSplit | null;
+  /** 恢复按此序建连：第一个面板是分屏的主格 */
+  panels: WorkspacePanel[];
+}
+
+export interface WorkspaceSplit {
+  /** 左右 / 上下 */
+  dir: "lr" | "tb";
+  /** 主格占比 */
+  frac: number;
+  /** 最大化中的面板："main" | "second"；null = 无 */
+  maximized?: "main" | "second" | null;
+  /** 上次落焦的面板："main" | "second"；null = 不记得 */
+  focus?: "main" | "second" | null;
+}
+
+/** 一个面板 = 一条连接上的视图集合：主视图（接着 shell 或某个 tmux 会话）加若干
+ * tmux 面板窗格。`layout` 叶子键是 `:main` / tmux 会话名（同 `HostPaneCombo`）。 */
+export interface WorkspacePanel {
+  host_id: string;
+  /** 成员自定名（同 `RestoreEntry.tab_name`） */
+  title?: string | null;
+  /** 主视图接着的 tmux 会话名；null = 主视图是普通 shell */
+  tmux?: string | null;
+  /** tmux 面板窗格的会话名，顺序 = 格子顺序 */
+  panes: string[];
+  layout?: PaneLayoutNode | null;
+  /** 最大化中的叶子键（`:main` 或 tmux 会话名）；整个工作空间同时至多一格 */
+  zoom?: string | null;
+  /** 上次落焦的叶子键；null = 主视图 */
+  focus?: string | null;
 }
 
 export interface HostbarPrefs {

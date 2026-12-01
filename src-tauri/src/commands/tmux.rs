@@ -109,15 +109,20 @@ pub(crate) async fn tmux_restore(
         .map_err(WireError::from)
 }
 
-/// tmux 联动：注入 attach/switch 到 PTY（人类归属）。auto=true（断线自动恢复）
-/// 时用户 2s 内刚敲过键则静默跳过。已挂 tmux 的会话自动改走 switch-client。
+/// tmux 联动：主视图接入 tmux 会话（GUI 专用）。怎么接入只看本视图自己的客户端
+/// 此刻在哪（tty 等于主 PTY 的那个）：已在目标=无事可做；在别的会话=只指挥它
+/// switch-client；没有=向主 PTY 注入首次 attach（人类归属）。auto=true（断线自动
+/// 恢复）时用户 2s 内刚敲过键则静默跳过。
+/// 回执 `confirmed` = tmux 服务器已在客户端清单里登记本视图落在目标上；未确认
+/// 时 `note` 说明原因（前台有程序占着提示符、读不到清单、正在输入）——界面文案
+/// 以回执为准，不能在命令发出时就先报成功。
 #[tauri::command]
 pub(crate) async fn tmux_attach(
     state: ApiState<'_>,
     sid: String,
     session: String,
     auto: Option<bool>,
-) -> CmdResult<()> {
+) -> CmdResult<session_api::TmuxAttachOutcome> {
     state
         .api
         .tmux_attach(&sid, &session, auto.unwrap_or(false))
@@ -126,7 +131,8 @@ pub(crate) async fn tmux_attach(
 }
 
 /// 主视图从 tmux 分离（统一视图语义：× 只关闭当前视图）：回到 shell，tmux
-/// 会话与面板格子继续运行。
+/// 会话与面板格子继续运行。只拆主 PTY 上的那个客户端；显式分离同时清本视图的
+/// 绑定——重连后不再自动接回去。
 #[tauri::command]
 pub(crate) async fn tmux_detach(state: ApiState<'_>, sid: String) -> CmdResult<()> {
     state.api.tmux_detach(&sid).await.map_err(WireError::from)

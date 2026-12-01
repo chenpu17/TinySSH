@@ -385,6 +385,10 @@ export const friendlyError = (e: unknown): string => {
       ? t("凭据仍被 {0} 台主机使用（{1}）——请先为这些主机改绑凭据或删除主机", names.length, names.join(t("、")))
       : t("凭据仍被主机使用——请先解除引用后再删除");
   }
+  // 规则拒绝（同一会话不做两路视图）的文案核心已经写给用户看，且带着会话名——不过
+  // 下面的英文片段启发式：会话名里带 master / dns / timeout（k8s-master、dnsmasq、
+  // my-timeout）会被改写成凭据库 / 解析 / 超时的风马牛不相及的一句
+  if (pe.kind === "view_conflict") return errMsg(e);
   const raw = errMsg(e);
   const r = raw.toLowerCase();
   if (r.includes("authfailed") || r.includes("authentication")) return t("认证失败：用户名或密码/密钥不正确");

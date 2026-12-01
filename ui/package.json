@@ -11,7 +11,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "capture:readme": "node test/capture-readme.cjs",
-    "test": "node test/path-utils.cjs && node test/wcag-themes.mjs && node test/run.cjs"
+    "test": "node test/path-utils.cjs && node test/wcag-themes.mjs && node test/workspace-model.cjs && node test/run.cjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

@@ -218,7 +218,7 @@ interface CmdRet {
   stop_auto_reconnect: void;
   tmux_probe: wire.TmuxStatus;
   tmux_restore: wire.TmuxRestorePlan;
-  tmux_attach: void;
+  tmux_attach: wire.TmuxAttachOutcome;
   tmux_detach: void;
   tmux_session_create: void;
   tmux_wall_snapshot: wire.TmuxWallCell[];

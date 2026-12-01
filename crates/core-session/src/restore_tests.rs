@@ -23,7 +23,7 @@ async fn capture_roundtrip_contains_scene() {
         .await
         .feed(b"echo scene-line-42\r\nscene-line-42\r\n");
     // #26：tmux 现场（主视图 attach + 面板格子）随屏幕快照同拍入库
-    *h.tmux_attached.lock().unwrap() = Some("work".into());
+    h.tmux_view.lock().unwrap().session = Some("work".into());
     h.pane_wishlist
         .lock()
         .unwrap()
@@ -54,14 +54,14 @@ async fn capture_orders_entries_by_creation_time() {
     // 每个进程都可能不同（守卫超限丢的「最旧」也是随机的）。条目必须按会话
     // 创建时刻排定；这里用 tmux_session 给三条同主机条目打标以便断言顺序。
     let (m, h) = harness().await;
-    *h.tmux_attached.lock().unwrap() = Some("base".into());
+    h.tmux_view.lock().unwrap().session = Some("base".into());
     let base = h.created_at;
     let early =
         super::triggers_tests::add_handle(&m, "s-early", base - chrono::Duration::seconds(30));
-    *early.tmux_attached.lock().unwrap() = Some("early".into());
+    early.tmux_view.lock().unwrap().session = Some("early".into());
     let late =
         super::triggers_tests::add_handle(&m, "s-late", base + chrono::Duration::seconds(30));
-    *late.tmux_attached.lock().unwrap() = Some("late".into());
+    late.tmux_view.lock().unwrap().session = Some("late".into());
     // KI-103 审核轮补：多会话各异名——capture 逐句柄取名不得张冠李戴，
     // tab_name 序列必须与 tmux_session 序列（同一条目序）一一对应。
     m.set_tab_name("s-early", Some("早".into()));

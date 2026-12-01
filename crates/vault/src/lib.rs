@@ -2126,6 +2126,44 @@ mod tests {
         );
     }
 
+    /// 标签结构域（分屏标签 + 单面板标签）经真实 SQLite KV 往返不变形，且与升级前的
+    /// 旧行互不连坐：旧行读回 tabs=None；新行的坏 tabs 域（绕过结构体直写）只让
+    /// 本域落空，sessions 域照常读回——恢复事务的两个入口都靠这一行落盘链。
+    #[test]
+    fn workspace_tabs_roundtrip_through_sqlite() {
+        let (_dir, v) = vault();
+        let ws_in: Workspace = serde_json::from_str(
+            r#"{"schema_version":1,"chrome":"dark","hostbar":null,"terminal":null,"transfers":null,"sessions":{"last":["h-a","local"],"panes":[]},"tabs":{"v":1,"saved_at":1700000000000,"active":0,"tabs":[{"title":"生产组","split":{"dir":"lr","frac":0.5,"maximized":null,"focus":"main"},"panels":[{"host_id":"h-a","title":"主","tmux":"work","panes":["logs"],"layout":{"dir":"row","w":1,"kids":[{"key":":main","w":3},{"key":"logs","w":1}]},"zoom":null,"focus":":main"},{"host_id":"local","panes":[]}]},{"title":"我的本机","panels":[{"host_id":"local","panes":[]}]}]}}"#,
+        )
+        .unwrap();
+        v.set_workspace(&ws_in).unwrap();
+        assert_eq!(v.workspace().unwrap(), ws_in);
+
+        v.set_setting(
+            "ui.v2.workspace",
+            r#"{"schema_version":1,"chrome":"dark","sessions":{"last":["h-a"]},"tabs":{"v":1,"tabs":"nope"}}"#,
+        )
+        .unwrap();
+        let dirty = v.workspace().unwrap();
+        assert!(dirty.tabs.is_none());
+        assert_eq!(
+            dirty.sessions.as_ref().unwrap().last,
+            vec!["h-a".to_string()]
+        );
+
+        v.set_setting(
+            "ui.v2.workspace",
+            r#"{"schema_version":1,"chrome":"dark","sessions":{"last":["h-b"]}}"#,
+        )
+        .unwrap();
+        let legacy = v.workspace().unwrap();
+        assert!(legacy.tabs.is_none());
+        assert_eq!(
+            legacy.sessions.as_ref().unwrap().last,
+            vec!["h-b".to_string()]
+        );
+    }
+
     #[test]
     fn agent_token_lifecycle() {
         let (_dir, v) = vault();

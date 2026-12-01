@@ -741,6 +741,20 @@ pub struct TmuxRestorePlan {
     pub history: Option<String>,
 }
 
+/// tmux 主视图接入的回执（GUI tmux_attach 返回）。`confirmed` = tmux 服务器的客户端
+/// 清单证实**本视图自己的客户端**此刻接在 `session` 上（记录已落）；false = 命令
+/// 已发出但核验窗口内没等到证实（记录不动，`note` 说明原因）。界面文案必须跟着
+/// `confirmed` 走——接入成功与否是服务器回包里的事实，不是「命令发出去了」。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TmuxAttachOutcome {
+    pub confirmed: bool,
+    /// 目标会话的当下规范名（解析期间被改名以服务器为准）。
+    pub session: String,
+    /// 未确认的原因（confirmed=false 时给用户看的一句话）。
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
 /// tmux 会话大屏（监控墙）：前端下发的抓取目标。id 在手用 id 选择器（`$N`，
 /// 改名不跟丢），否则退化按名（`tmux_selector`：tmux ≥3.1 精确 `=名`）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -844,6 +858,12 @@ pub struct SessionInfo {
     /// None=未 attach/非 SSH/旧后端。serde default 防旧载荷。
     #[serde(default)]
     pub tmux_attached: Option<String>,
+    /// 本视图上一次接着的 tmux 会话名（跨断线重连存活，改名跟随）。恢复现场只恢复
+    /// 绑定过的会话——没有绑定的视图不会被自动接到任何会话上（同一主机的两个标签
+    /// 共用一个 tmux 服务器，「服务器上只有一个会话」不等于「是这个标签的现场」）。
+    /// None=从没接着/已显式分离/非 SSH/旧后端。serde default 防旧载荷。
+    #[serde(default)]
+    pub tmux_bound: Option<String>,
     /// tmux 面板（一标签多 tmux 会话）：会话内附加交互 PTY 通道快照。
     /// 顺序=前端自上而下堆叠序（core 按面板愿望清单产出）。serde default 防旧载荷。
     #[serde(default)]
@@ -1769,6 +1789,12 @@ pub enum Error {
     /// **明确报错而非静默降级**：静默降级会让「功能怎么没了」变成无从归因的玄学。
     #[error("当前平台不支持该功能：{0}")]
     Unsupported(String),
+    /// 视图占用冲突：要接入的视图此刻由同一主机的另一个标签占着（面板格 / 主视图 /
+    /// 接入在途），或归属无法确认——「同一会话不做两路视图」。这是**规则拒绝**而不是
+    /// 操作失败：命令没出错，是这件事不允许。前端据此区分提示方式（手动操作按错误
+    /// 提示；自动恢复被拒也如实说一句，不像失败那样静默）。
+    #[error("{0}")]
+    ViewConflict(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1864,6 +1890,7 @@ impl Error {
             ),
             E::CollabDisabled => ("collab_disabled", None),
             E::Unsupported(r) => ("unsupported", Some(serde_json::json!({ "reason": r }))),
+            E::ViewConflict(_) => ("view_conflict", None),
         }
     }
 
@@ -1916,6 +1943,100 @@ pub struct Workspace {
     /// 会话域（十五轮）：「重连上次会话」主机清单；None = 尚未写入
     #[serde(default)]
     pub sessions: Option<SessionPrefs>,
+    /// 标签结构域：工作空间的标签、分屏、面板按结构存档，「重连上次会话」与
+    /// 「恢复上次现场」共用同一个恢复事务照它重建（sessions 域按主机记，同主机
+    /// 多标签与分屏表达不了，降级兼容期照旧由它派生）。None = 尚未写入。
+    /// 读入宽容：本域形状不合法整域按 None 读，不让一个坏域报废整个 blob
+    #[serde(
+        default,
+        deserialize_with = "de_lenient_tabs",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tabs: Option<WorkspaceTabs>,
+}
+
+/// 标签结构域的宽容读入（见 `Workspace::tabs`）：缺席、null、形状不合法、版本不认识
+/// 一律读成 None——坏一个域不连坐其余域。
+fn de_lenient_tabs<'de, D>(d: D) -> std::result::Result<Option<WorkspaceTabs>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match Option::<WorkspaceTabs>::deserialize(d) {
+        Ok(Some(t)) if t.v == WORKSPACE_TABS_V => Ok(Some(t)),
+        _ => Ok(None),
+    }
+}
+
+/// 标签结构域当前形状版本（`WorkspaceTabs::v`）；不认识的版本整域按 None 读入。
+pub const WORKSPACE_TABS_V: u32 = 1;
+
+/// 标签结构域：`v` 是本域自己的形状版本（与 blob 的 `schema_version` 分开演进）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceTabs {
+    #[serde(default)]
+    pub v: u32,
+    /// 有序标签；空 = 上次全部关闭
+    #[serde(default)]
+    pub tabs: Vec<WorkspaceTab>,
+    /// 上次的活动标签下标；None = 不记得
+    #[serde(default)]
+    pub active: Option<usize>,
+    /// 写入时刻（Unix 毫秒）
+    #[serde(default)]
+    pub saved_at: u64,
+}
+
+/// 一个标签：单面板标签（普通标签）或两面板标签（分屏标签）。单面板标签的自定名
+/// 记在 `title`、面板 `title` 为空；分屏标签的 `title` 是组名，成员自定名在各自面板。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceTab {
+    #[serde(default)]
+    pub title: Option<String>,
+    /// None = 单面板
+    #[serde(default)]
+    pub split: Option<WorkspaceSplit>,
+    /// 恢复按此序建连：第一个面板是分屏的主格
+    #[serde(default)]
+    pub panels: Vec<WorkspacePanel>,
+}
+
+/// 分屏几何与状态。`maximized` / `focus` 取 `"main"` / `"second"`（指 `panels` 下标）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceSplit {
+    /// `"lr"`（左右）或 `"tb"`（上下）
+    #[serde(default)]
+    pub dir: String,
+    /// 主格占比；容忍 null/缺席读成 0（同 `PaneLayoutNode::w`）
+    #[serde(default, deserialize_with = "de_lenient_f64")]
+    pub frac: f64,
+    #[serde(default)]
+    pub maximized: Option<String>,
+    #[serde(default)]
+    pub focus: Option<String>,
+}
+
+/// 一个面板 = 一条连接上的视图集合：主视图（接着 shell 或某个 tmux 会话）加若干
+/// tmux 面板窗格。`layout` 的叶子键是 `:main` / tmux 会话名（同 `HostPaneCombo`）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspacePanel {
+    pub host_id: String,
+    /// 成员自定名（同 `RestoreEntry::tab_name`）
+    #[serde(default)]
+    pub title: Option<String>,
+    /// 主视图接着的 tmux 会话名；None = 主视图是普通 shell
+    #[serde(default)]
+    pub tmux: Option<String>,
+    /// tmux 面板窗格的会话名，顺序 = 格子顺序
+    #[serde(default)]
+    pub panes: Vec<String>,
+    #[serde(default)]
+    pub layout: Option<PaneLayoutNode>,
+    /// 最大化中的叶子键（`:main` 或 tmux 会话名）；整个工作空间同时至多一格
+    #[serde(default)]
+    pub zoom: Option<String>,
+    /// 上次落焦的叶子键；None = 主视图
+    #[serde(default)]
+    pub focus: Option<String>,
 }
 
 /// 终端偏好（§318）：粘贴保护默认开；选中即复制/响铃通知默认关（十五/十六轮）；
@@ -2018,6 +2139,7 @@ impl Default for Workspace {
             terminal: None,
             transfers: None,
             sessions: None,
+            tabs: None,
         }
     }
 }
@@ -2720,12 +2842,26 @@ mod wire_format_tests {
         }))
         .unwrap();
         assert!(!s.ever_agent_owned);
+        // tmux 视图绑定（Stage B）：旧载荷没有该字段 → None（无从恢复，不编造）
+        assert_eq!(s.tmux_bound, None);
         let v = serde_json::to_value(SessionInfo {
             ever_agent_owned: true,
+            tmux_bound: Some("work".into()),
             ..s
         })
         .unwrap();
         assert_eq!(v["ever_agent_owned"], true);
+        assert_eq!(v["tmux_bound"], "work");
+        // tmux 接入回执：note 可缺省；confirmed 是必填的事实位（旧载荷没有它 =
+        // 语义不同，宁可反序列化失败也不默认成 true）
+        let out: TmuxAttachOutcome =
+            serde_json::from_value(serde_json::json!({ "confirmed": false, "session": "work" }))
+                .unwrap();
+        assert_eq!(out.note, None);
+        assert!(serde_json::from_value::<TmuxAttachOutcome>(
+            serde_json::json!({ "session": "work" })
+        )
+        .is_err());
     }
 
     /// 锁定 Workspace.transfers 域的兼容行为（R33 §355）：旧 blob（R25/R27/R31
@@ -2751,9 +2887,12 @@ mod wire_format_tests {
                 download_dir: Some("/Users/demo/Downloads".into()),
             }),
             sessions: None,
+            tabs: None,
         };
         let v = serde_json::to_value(&ws).unwrap();
         assert_eq!(v["transfers"]["download_dir"], "/Users/demo/Downloads");
+        // tabs 为 None 时不写键（旧载荷形状不变）
+        assert!(v.get("tabs").is_none());
         let back: Workspace = serde_json::from_value(v).unwrap();
         assert_eq!(back, ws);
         // 十五轮：sessions 域 round-trip（未知主机容忍，Vec 原样保序）
@@ -3228,6 +3367,14 @@ mod wire_format_tests {
         .wire_parts();
         assert_eq!(k, "forward_listen_failed");
         assert_eq!(d.unwrap()["field"], "listen");
+        // 规则拒绝与操作失败分开：前端对「视图占用冲突」按规则拒绝提示（自动恢复
+        // 里被拒也说一句），不并入失败
+        assert_eq!(
+            Error::ViewConflict("会话 work 正由同一主机的另一个标签的主视图查看".into())
+                .wire_parts()
+                .0,
+            "view_conflict"
+        );
     }
 
     /// R41（§6.6/S09）锁定连接详情的线上形态：字段名、枚举串、时间格式与「旧载荷兼容」。
@@ -3344,5 +3491,68 @@ mod wire_format_tests {
                 .w,
             1.0
         );
+    }
+
+    /// 标签结构域：往返不变形（分屏标签 + 单面板标签）、缺席读成 None、旧载荷形状
+    /// 不因新增字段而变；域内形状不合法或版本不认识时整域按 None 读入，
+    /// blob 其余域照常——坏一个域不能报废全部偏好（vault 整存整取的前置条件）。
+    #[test]
+    fn workspace_tabs_roundtrip_and_lenient() {
+        let new = r#"{"schema_version":1,"chrome":"dark","tabs":{"v":1,"saved_at":1700000000000,"active":1,"tabs":[{"title":"生产组","split":{"dir":"tb","frac":0.35,"maximized":"second","focus":"main"},"panels":[{"host_id":"h-a","title":"主","tmux":"work","panes":["logs"],"zoom":"logs","focus":":main"},{"host_id":"local","title":null,"tmux":null,"panes":[],"layout":null,"zoom":null,"focus":null}]},{"title":"我的本机","panels":[{"host_id":"local"}]}]}}"#;
+        let ws: Workspace = serde_json::from_str(new).unwrap();
+        let tabs = ws.tabs.as_ref().unwrap();
+        assert_eq!(tabs.v, WORKSPACE_TABS_V);
+        assert_eq!(tabs.active, Some(1));
+        let split = &tabs.tabs[0];
+        let sp = split.split.as_ref().unwrap();
+        assert_eq!((sp.dir.as_str(), sp.frac), ("tb", 0.35));
+        assert_eq!(
+            (sp.maximized.as_deref(), sp.focus.as_deref()),
+            (Some("second"), Some("main"))
+        );
+        assert_eq!(split.panels[0].panes, vec!["logs".to_string()]);
+        assert_eq!(
+            (
+                split.panels[0].zoom.as_deref(),
+                split.panels[0].focus.as_deref()
+            ),
+            (Some("logs"), Some(":main"))
+        );
+        // 缺席字段按缺省读入（单面板标签：无 split、面板无 tmux）
+        let plain = &tabs.tabs[1];
+        assert!(
+            plain.split.is_none()
+                && plain.panels[0].tmux.is_none()
+                && plain.panels[0].panes.is_empty()
+        );
+        // 往返不变形
+        let txt = serde_json::to_string(&ws).unwrap();
+        let back: Workspace = serde_json::from_str(&txt).unwrap();
+        assert_eq!(back, ws);
+
+        // 旧载荷（无 tabs 键）→ None；写回时不带 tabs 键
+        let old = r#"{"schema_version":1,"chrome":"dark","sessions":{"last":["h-a"]}}"#;
+        let ws_old: Workspace = serde_json::from_str(old).unwrap();
+        assert!(ws_old.tabs.is_none());
+        let v = serde_json::to_value(&ws_old).unwrap();
+        assert!(v.get("tabs").is_none());
+
+        // 域内坏值：形状不合法 / 版本不认识 → 整域 None，sessions 域不受连坐
+        for bad in [
+            r#"{"schema_version":1,"chrome":"dark","sessions":{"last":["h-a"]},"tabs":{"v":1,"tabs":"nope"}}"#,
+            r#"{"schema_version":1,"chrome":"dark","sessions":{"last":["h-a"]},"tabs":{"v":2,"tabs":[]}}"#,
+            r#"{"schema_version":1,"chrome":"dark","sessions":{"last":["h-a"]},"tabs":42}"#,
+        ] {
+            let ws_bad: Workspace = serde_json::from_str(bad).unwrap();
+            assert!(ws_bad.tabs.is_none(), "坏域应读成 None：{bad}");
+            assert_eq!(
+                ws_bad.sessions.as_ref().unwrap().last,
+                vec!["h-a".to_string()]
+            );
+        }
+        // 显式 null（前端合并写时的空值）→ None
+        let ws_null: Workspace =
+            serde_json::from_str(r#"{"schema_version":1,"chrome":"dark","tabs":null}"#).unwrap();
+        assert!(ws_null.tabs.is_none());
     }
 }

@@ -32,6 +32,10 @@ export interface TmuxQuickProps {
   paneNames: string[];
   paneCapReached: boolean;
   splitActive: boolean;
+  /** 同一主机的另一个标签正在看这个会话（主视图或面板格）。只用来标注与预判「＋
+   *  面板」的禁用原因——拦不拦由核心按服务器清单裁决（这里是轮询快照，可能滞后），
+   *  点选照样下发，被拒时核心的文案说得出在哪个标签。 */
+  isViewedElsewhere?: (name: string) => boolean;
   /** 专注模式标签条只显示图标；常规会话工具栏仍显示 tmux 名称与折叠箭头。 */
   compact?: boolean;
 }
@@ -42,7 +46,7 @@ export function TmuxQuick({
   tmuxCreateOpen, tmuxCreateName, tmuxCreateErr, tmuxCreateBusy,
   tmuxCreateTarget, onTmuxCreateTarget,
   onTmuxCreateOpen, onTmuxCreateCancel, onTmuxCreateName, onTmuxCreateSubmit,
-  paneNames, paneCapReached, splitActive, compact = false,
+  paneNames, paneCapReached, splitActive, isViewedElsewhere, compact = false,
 }: TmuxQuickProps) {
   if (!sid || current.kind !== "ssh" || !current.tmux?.available) return null;
   // 作曲行「开进面板」的禁用原因：与「＋面板」同一套口径（分屏互斥/格数到顶），
@@ -171,21 +175,31 @@ export function TmuxQuick({
           {(current.tmux?.sessions ?? []).map((ms) => {
             const isMain = current.tmux_attached === ms.name;
             const inPane = paneNames.includes(ms.name);
-            // 「＋面板」：同一会话不做两路视图（主视图在看/已在格子里），分屏与
-            // 面板互斥，格数到顶禁用——禁用原因写进 title，不让人猜
+            // 同一主机的另一个标签正在看它：标注出来（不禁用点选——核心才是权威）；
+            // 标注优先级 当前 > 面板中 > 另一标签（快照滞后时本标签的事实优先）
+            const elsewhere = !isMain && !inPane && !!isViewedElsewhere?.(ms.name);
+            // 「＋面板」：同一会话不做两路视图（本标签在看/已在格子里/另一标签在看），
+            // 分屏与面板互斥，格数到顶禁用——禁用原因写进 title，不让人猜
             const addWhy = isMain ? t("该会话正显示在主视图")
               : inPane ? t("该会话已在面板中")
+              : elsewhere ? t("该会话正在同一主机的另一个标签里查看")
               : splitActive ? t("分屏模式下不可并入面板——请先退出分屏")
               : paneCapReached ? t("面板最多 {0} 个窗格", "5")
               : null;
+            const pickWhy = inPane
+              ? t("从面板收格并切到主视图（只断开面板视图，tmux 会话继续运行）")
+              : elsewhere
+                ? t("同一主机的另一个标签正在查看这个会话——同一会话不做两路视图；要在这里看，先在那个标签分离")
+                : undefined;
             return (
               <div className="tmux-quick-row" key={ms.name}>
                 <button
                   role="menuitem"
                   data-testid={"tmux-quick-item-" + ms.name}
-                  title={inPane ? t("从面板收格并切到主视图（只断开面板视图，tmux 会话继续运行）") : undefined}
+                  data-elsewhere={elsewhere || undefined}
+                  title={pickWhy}
                   onClick={() => (inPane ? onPromotePaneToMain(ms.name) : onPickTmux(ms.name))}
-                >{t("{0}（{1} 窗口）", ms.name, String(ms.windows))}{isMain ? ` · ${t("当前")}` : inPane ? ` · ${t("面板中")}` : ""}</button>
+                >{t("{0}（{1} 窗口）", ms.name, String(ms.windows))}{isMain ? ` · ${t("当前")}` : inPane ? ` · ${t("面板中")}` : elsewhere ? ` · ${t("另一标签")}` : ""}</button>
                 <button
                   role="menuitem"
                   className="tmux-pane-add"

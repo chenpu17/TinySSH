@@ -79,6 +79,8 @@ export interface SessionToolbarProps {
   paneCapReached: boolean;
   /** 分屏中：「＋面板」禁用（面板与分屏互斥，先退出分屏） */
   splitActive: boolean;
+  /** 同一主机的另一个标签正在看这个会话（快接菜单标「另一标签」；核心才是权威） */
+  isViewedElsewhere?: (name: string) => boolean;
   /** 专注模式里工具栏整条隐藏，快接钮移到标签条渲染——此时这里不再重复挂载 */
   renderTmuxQuick?: boolean;
 }
@@ -95,7 +97,7 @@ export function SessionToolbar({
   tmuxCreateOpen, tmuxCreateName, tmuxCreateErr, tmuxCreateBusy,
   tmuxCreateTarget, onTmuxCreateTarget,
   onTmuxCreateOpen, onTmuxCreateCancel, onTmuxCreateName, onTmuxCreateSubmit,
-  paneNames, paneCapReached, splitActive, renderTmuxQuick = true,
+  paneNames, paneCapReached, splitActive, isViewedElsewhere, renderTmuxQuick = true,
 }: SessionToolbarProps) {
   // 工具菜单开合的收口（原内联 setToolsOpen(false) 同款）
   const closeTools = () => setToolsOpen(false);
@@ -166,6 +168,7 @@ export function SessionToolbar({
           onTmuxCreateOpen={onTmuxCreateOpen} onTmuxCreateCancel={onTmuxCreateCancel}
           onTmuxCreateName={onTmuxCreateName} onTmuxCreateSubmit={onTmuxCreateSubmit}
           paneNames={paneNames} paneCapReached={paneCapReached} splitActive={splitActive}
+          isViewedElsewhere={isViewedElsewhere}
         />
       )}
       {/* 协作/文件按钮下线（用户反馈：入口重复——右缘 rb-rail 的 rb-collab/rb-files

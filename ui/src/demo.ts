@@ -123,6 +123,72 @@ function demoRebuildPanes(s: DemoSession) {
   s.panes = next;
 }
 
+/** 连接更替（重连成功，新 shell 已起）：镜像核心 `TmuxView::new_connection`——新
+ * shell 里没有本视图的 tmux 客户端，「此刻接着什么」的记录作废；断线那一刻仍接着
+ * 的会话留作恢复现场的依据（绑定）并标记待恢复。三个重连成功点（手动重连 / 自动
+ * 重连成功 / tmux_restore 内部的重连）都走这里。 */
+function demoTmuxNewConnection(s: DemoSession) {
+  if (s.kind !== "ssh") return;
+  s.tmux_restore_due = !!s.tmux_bound;
+  s.tmux_attached = null;
+}
+
+/** 跨标签防呆（镜像核心 `tmux_cross_tab_conflict`）：同一主机的另一个活着的标签此刻
+ * 是否正在看这个会话（主视图，或面板格）。返回占用处所（给拒绝文案用），没人为 null。 */
+function demoTmuxViewedElsewhere(s: DemoSession, name: string): "main" | "pane" | null {
+  for (const o of demoState.sessions) {
+    if (o.id === s.id || o.kind !== "ssh" || o.host_id !== s.host_id) continue;
+    if (o.state !== "Connected" && o.state !== "Reconfirming") continue;
+    if (o.tmux_attached === name) return "main";
+    if ((o.panes ?? []).some((p) => p.alive && p.tmux_session === name)) return "pane";
+  }
+  return null;
+}
+
+const DEMO_TMUX_CROSS_TAB_WHERE: Record<"main" | "pane", string> = {
+  main: "正由同一主机的另一个标签的主视图查看",
+  pane: "已在同一主机的另一个标签的面板窗格中",
+};
+
+/** 新认领的准入（镜像核心 `tmux_admission_why`）：本标签的面板格里已有它，或同一主机
+ *  的别的活着标签正看着它 → 给用户看的拒绝文案；null = 放行。恢复现场的规划期预检
+ *  （tmux_restore）与接入下发前的复查（tmux_attach）共用同一份规则。 */
+function demoTmuxAdmission(s: DemoSession, name: string): string | null {
+  if ((s.panes ?? []).some((p) => p.tmux_session === name)) {
+    return `会话 ${name} 已在面板窗格中——同一会话不做两路视图（演示）`;
+  }
+  const elsewhere = demoTmuxViewedElsewhere(s, name);
+  return elsewhere ? `会话 ${name} ${DEMO_TMUX_CROSS_TAB_WHERE[elsewhere]}——同一会话不做两路视图（演示）` : null;
+}
+
+/** 同一主机的标签共用一个 tmux 服务器（镜像真实：`list-sessions` 是服务器级清单，不是
+ *  「本标签的会话」——谁建的会话、谁改的名，别的标签下一次探测就看得到；同一会话也
+ *  只有一份）。demo 的清单对象挂在会话上（预置 fixture 与 demo_tmux_fixture 都按会话
+ *  给），这里让同主机活着的会话引用**同一份对象**：自己有就用自己的，别的标签有就
+ *  共用它的（此时 fresh 不用），都没有才按 fresh 建。只在同主机的标签共存期间共享
+ *  ——最后一个标签关掉后服务器状态不留（demo 不模拟「会话在服务器上继续跑」，与
+ *  既有 fixture 口径一致）。 */
+function demoTmuxServer(s: DemoSession, fresh: () => DemoTmux): DemoTmux {
+  if (s.tmux) return s.tmux;
+  const shared = demoState.sessions.find((o) => o !== s && o.host_id === s.host_id && o.tmux)?.tmux;
+  return (s.tmux = shared ?? fresh());
+}
+/** demo 主机出厂的 tmux 服务器形状：tmux 3.2a，work + logs 两个会话（真实侧开格按名
+ *  现场解析服务器会话，不依赖探针清单——首次探测拿到双会话，恢复开格多格不至于错判 Gone）。 */
+const demoTmuxFactory = (): DemoTmux => ({
+  available: true, version: "3.2a",
+  sessions: [{ name: "work", windows: 1, attached: 0, id: "$1" }, { name: "logs", windows: 1, attached: 0, id: "$2" }],
+});
+
+/** 重连后用户在本视图里敲键而恢复还没轮到：镜像核心 `TmuxView::user_takes_over`——
+ * 这一轮连接不恢复，绑定作废（否则「仅重连」之后用户一直在 shell 里干活，这条绑定
+ * 会带着待恢复标记活过整段连接，下次断线横幅照样把它当现场）。 */
+function demoTmuxUserTakesOver(s: DemoSession) {
+  if (s.kind !== "ssh" || !s.tmux_restore_due) return;
+  s.tmux_restore_due = false;
+  s.tmux_bound = null;
+}
+
 type DemoSession = {
   id: string; host_id: string; host_name: string; kind: string;
   state: string; control_owner: "Human" | "Agent";
@@ -142,8 +208,20 @@ type DemoSession = {
   /** tmux 联动：最近探测的远端 tmux 状态（SSH 会话下发；真实 SessionHandle.tmux 同语义——
    * 探测失败保留上次结果，断线横幅展示的是断线前仍在运行的清单）。 */
   tmux?: DemoTmux | null;
-  /** 本会话内由我们注入 attach 的 tmux 会话名（再挂自动改 switch-client）。 */
+  /** tmux 视图模型（镜像核心 TmuxView，见 crates/core-session/src/tmux_view.rs）——三个
+   * 字段是同一份事实的三个侧面，同一主机的多个标签各记各的（它们共用一个 tmux 服务器）：
+   *  - tmux_attached：主视图**此刻**接着的会话（事实记录：接入被服务器确认后才置位）。
+   *    断线期间保留作休眠快照，重连成功即清（新 shell 里没有本视图的客户端）。
+   *  - tmux_bound：本视图上一次接着的会话——属于**这个视图**而不是主机，跨重连存活，
+   *    是「恢复现场」自动接回的唯一依据；用户显式分离、或重连后不等恢复自己开始敲键
+   *    即作废。
+   *  - tmux_restore_due：绑定待恢复（重连成功时置位；恢复有了结论 / 用户敲键 / 显式
+   *    分离时清除）。
+   * 此前只有 tmux_attached 且再挂一律 switch-client；「上次接入」另由前端按主机记
+   * 一条——同主机两个标签共用一份，是串标签的源头。 */
   tmux_attached?: string | null;
+  tmux_bound?: string | null;
+  tmux_restore_due?: boolean;
   /** tmux 面板（一标签多 tmux 会话）：附加交互通道格子镜像（真实核心 SessionHandle.panes
    * + pane_wishlist 同语义：掉线保留 alive=false，重连按清单原位换新 pane_id）。 */
   panes?: DemoPane[];
@@ -984,8 +1062,11 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         logging: !!s.logging,
         // tmux 联动：SSH 会话下发最近探测状态（None=local/未探测，同真实口径）
         tmux: s.kind === "ssh" ? (s.tmux ?? null) : null,
-        // tmux 联动二：已 attach 的 tmux 会话名（恢复现场后非空；Agent 分窗提示行据它显示）
+        // tmux 联动二：此刻接着的会话名（事实记录；Agent 分窗提示行据它显示）
         tmux_attached: s.kind === "ssh" ? (s.tmux_attached ?? null) : null,
+        // tmux 绑定：本视图上一次接着的会话——属于这个视图（不是主机），跨重连存活，
+        // 「恢复现场」自动接回的唯一依据（断线横幅据它区分「有现场」与「教学」）
+        tmux_bound: s.kind === "ssh" ? (s.tmux_bound ?? null) : null,
         // tmux 面板：格子快照（顺序=格子顺序；alive=false=掉线待重建）
         panes: s.kind === "ssh"
           ? (s.panes ?? []).map((p) => ({ pane_id: p.pane_id, tmux_session: p.tmux_session, alive: p.alive }))
@@ -1241,7 +1322,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const sc = h.startup_command?.trim();
       if (sc) sess.out += `\r\n[演示] ${sc}\r\n`;
       if (h.address !== "local") {
-        sess.tmux = { available: true, version: "3.2a", sessions: [{ name: "work", windows: 1, attached: 0, id: "$1" }, { name: "logs", windows: 1, attached: 0, id: "$2" }] };
+        sess.tmux = demoTmuxServer(sess, demoTmuxFactory);
       }
       return sid;
     }
@@ -1277,6 +1358,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       demoEmitState(sid, "Reconnecting", 1, 3, null);
       s.state = "Reconnecting";
       await new Promise((r) => setTimeout(r, 800));
+      demoTmuxNewConnection(s);
       s.state = "Reconfirming";
       demoEmitState(sid, "Reconfirming", null, null, null);
       pushTo(sid, "\r\n[演示] 重连成功，进入重确认（仅内置只读白名单可用）\r\n");
@@ -1320,6 +1402,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
           chain.timers.push(window.setTimeout(() => {
             const c2 = dropChains.get(sid);
             if (!c2 || c2.stop) return;
+            demoTmuxNewConnection(s);
             s.state = "Reconfirming";
             demoEmitState(sid, "Reconfirming", null, null, null);
             s.transitions.push({ ts: new Date().toISOString(), what: "重连成功，进入重确认（仅内置只读白名单可用）" });
@@ -1354,12 +1437,10 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const s = demoState.sessions.find((x) => x.id === sid);
       if (!s) throw apiError("session_not_found", "会话不存在（演示）");
       if (s.kind !== "ssh") throw apiError("invalid_input", "tmux 探测仅支持 SSH 会话（演示）");
-      // 懒建 fixture（工作空间轮）：与 tmux_pane_open 同形（work+logs）——首连静默
-      // 探针先于恢复开格跑，单 work 清单会把恢复的第二格错判成 Gone。
-      // 预置会话自带 tmux 字段，此路径只踩恢复/新建会话（spec 61 断言不受影响）。
-      if (!s.tmux) s.tmux = { available: true, version: "3.2a", sessions: [{ name: "work", windows: 1, attached: 0, id: "$1" }, { name: "logs", windows: 1, attached: 0, id: "$2" }] };
-      return s.tmux;
-
+      // 没有清单的会话（恢复/新建）懒建 fixture（工作空间轮）：与 tmux_pane_open 同形
+      // （work+logs）——首连静默探针先于恢复开格跑，单 work 清单会把恢复的第二格错判
+      // 成 Gone。同一主机的别的标签已有清单则共用（见 demoTmuxServer）。
+      return demoTmuxServer(s, demoTmuxFactory);
     }
     case "tmux_restore": {
       const sid = args?.sid as string;
@@ -1372,6 +1453,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         demoEmitState(sid, "Reconnecting", 1, 3, null);
         s.state = "Reconnecting";
         await new Promise((r) => setTimeout(r, 800));
+        demoTmuxNewConnection(s);
         s.state = "Reconfirming";
         demoEmitState(sid, "Reconfirming", null, null, null);
         pushTo(sid, "\r\n[演示] 重连成功，进入重确认（仅内置只读白名单可用）\r\n");
@@ -1380,12 +1462,31 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       } else if (s.state !== "Connected" && s.state !== "Reconfirming") {
         throw apiError("invalid_input", "会话状态不支持恢复现场（演示）");
       }
-      if (!s.tmux) s.tmux = { available: true, version: "3.2a", sessions: [{ name: "work", windows: 1, attached: 0, id: "$1" }] };
-      const sessions = s.tmux.sessions;
-      const target = want ? (sessions.find((x) => x.name === want) ?? null) : sessions.length === 1 ? sessions[0] : null;
+      const sessions = demoTmuxServer(s, () => ({ available: true, version: "3.2a", sessions: [{ name: "work", windows: 1, attached: 0, id: "$1" }] })).sessions;
+      // 镜像核心 tmux_restore：点名 = 按名解析；不点名（自动恢复）= 只认**本视图绑定
+      // 过的**会话，没有绑定就不接——「服务器上恰好一个会话就接」是把别人的现场认作
+      // 自己的（同主机另一个标签正看着它时，真正接着它的标签随后还被两路视图防呆
+      // 拒之门外）。想接哪个由用户在断线横幅上显式点（带名调用）。
+      const target = want
+        ? (sessions.find((x) => x.name === want) ?? null)
+        : s.tmux_bound ? (sessions.find((x) => x.name === s.tmux_bound) ?? null) : null;
+      // 准入预检（镜像核心 tmux_restore_admission）：下发后注定被拒的，在「抓近史」之前
+      // 就拒——前端先补史再下发，等 tmux_attach 才拒，被拒会话的近史已经写进了本地
+      // scrollback。与 tmux_attach 下发前的复查同一份规则（demoTmuxAdmission）。拒绝
+      // 是规则而不是失败（kind=view_conflict，镜像核心 Error::ViewConflict）；被拒不
+      // 算「恢复有了结论」——待恢复标记与绑定原样保留（下方收尾不执行）。
+      if (target) {
+        const why = demoTmuxAdmission(s, target.name);
+        if (why) throw apiError("view_conflict", why);
+      }
       const history = target
         ? "[演示] ops@host:~$ tail -f app.log\r\n11:02:14 WARN disk usage 93%\r\n11:02:20 INFO build finished\r\n（capture-pane 近史 · demo）\r\n"
         : null;
+      // 恢复对本次连接有了结论：待恢复结束。自动恢复却发现绑定着的会话已不在 = 没有
+      // 现场可恢复，绑定一并清（点名未命中不动绑定：那是用户点的一个名字，不是本视图
+      // 的现场）。
+      s.tmux_restore_due = false;
+      if (!want && !target) s.tmux_bound = null;
       audit("human", "tmux_restore", target?.name ?? null, null, sid ?? null, { sessions: sessions.length });
       return { sessions, target, history };
     }
@@ -1401,28 +1502,40 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       if (s.state === "Disconnected" || s.state === "Closed") {
         throw apiError("invalid_input", "会话未连接：请先重连再挂 tmux（演示）");
       }
-      // tmux 面板反向防呆（真实核心同语义）：已在格子里的会话不再挂进主视图
-      if ((s.panes ?? []).some((p) => p.tmux_session === name)) {
-        throw apiError("invalid_input", `会话 ${name} 已在面板窗格中——同一会话不做两路视图（演示）`);
+      // 准入（下发前的复查；恢复现场的规划期预检与之同一份规则——demoTmuxAdmission）
+      const why = demoTmuxAdmission(s, name);
+      if (why) throw apiError("view_conflict", why);
+      // 回执跟事实走（镜像核心 TmuxAttachOutcome）：已在目标上 = 无事可做、不回显；
+      // 本视图的客户端在别的会话上 = switch-client；在 shell 里（含重连之后的新
+      // shell）= 首次 attach。接入成功才落记录与绑定。
+      if (s.tmux_attached !== name) {
+        const verb = s.tmux_attached ? "tmux switch-client" : "tmux attach";
+        pushTo(sid, `\r\n[演示] ${verb} -t '=${name}'\r\n`);
       }
-      // 已挂 tmux 的会话再挂自动改 switch-client（真实核心 $TMUX 守卫同语义）
-      const verb = s.tmux_attached ? "tmux switch-client" : "tmux attach";
-      pushTo(sid, `\r\n[演示] ${verb} -t '=${name}'\r\n`);
       s.tmux_attached = name;
+      s.tmux_bound = name;
+      s.tmux_restore_due = false;
       audit("human", "tmux_attach", name, null, sid ?? null, { auto });
-      return null;
+      return { confirmed: true, session: name, note: null };
     }
-    // 主视图 × = 只分离当前 tmux 视图（统一视图语义）：回 shell，tmux 会话继续跑
+    // 主视图 × = 只分离当前 tmux 视图（统一视图语义）：回 shell，tmux 会话继续跑。
+    // 显式分离同时清本视图的绑定（没有记录也清）——留着会把用户已经关掉的视图在
+    // 下次重连时又接回去。
     case "tmux_detach": {
       const sid = args?.sid as string;
       const s = demoState.sessions.find((x) => x.id === sid);
       if (!s) throw apiError("session_not_found", "会话不存在（演示）");
       if (s.kind !== "ssh") throw apiError("invalid_input", "tmux detach 仅支持 SSH 会话（演示）");
       const cur = s.tmux_attached;
-      if (!cur) return null; // 已分离：幂等
-      pushTo(sid, `\r\n[detached (from session ${cur})]\r\n`);
+      // 没有记录 = 没有客户端可拆（不出回显、不留痕）；「显式分离」的语义照样成立：
+      // 绑定与待恢复标记一并清——用户说这个视图不再是 tmux 视图，重连后不该再自动接回
+      if (cur) {
+        pushTo(sid, `\r\n[detached (from session ${cur})]\r\n`);
+        audit("human", "tmux_detach", cur, null, sid ?? null, {});
+      }
       s.tmux_attached = null;
-      audit("human", "tmux_detach", cur, null, sid ?? null, {});
+      s.tmux_bound = null;
+      s.tmux_restore_due = false;
       return null;
     }
     // ---- tmux 新建会话：远端 new-session -d 的演示——名字白名单/同名预检口径与
@@ -1446,11 +1559,13 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       if (!nameOk) {
         throw apiError("invalid_input", "非法的 tmux 会话名：1–64 字节，首字符为字母/数字/中文/下划线，其余可含连字符；点号和冒号会转为下划线（演示）");
       }
-      if (!s.tmux) s.tmux = { available: true, version: "3.2a", sessions: [] };
-      if (s.tmux.sessions.some((x) => x.name === name)) {
+      // 没有清单的会话懒建空清单；同一主机的别的标签已有清单则共用（建出的会话进的是
+      // 服务器，别的标签下一次探测就看得到）
+      const srv = demoTmuxServer(s, () => ({ available: true, version: "3.2a", sessions: [] }));
+      if (srv.sessions.some((x) => x.name === name)) {
         throw apiError("invalid_input", `tmux 会话 ${name} 已存在（演示）`);
       }
-      s.tmux.sessions.push({ name, windows: 1, attached: 0, id: "$" + String(s.tmux.sessions.length + 1) });
+      srv.sessions.push({ name, windows: 1, attached: 0, id: "$" + String(srv.sessions.length + 1) });
       pushTo(sid, `\r\n[演示] tmux new-session -d -s '${name}'\r\n`);
       audit("human", "tmux_session_create", name, null, sid ?? null, {});
       return null;
@@ -1468,18 +1583,23 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         throw apiError("invalid_input", "会话未连接，无法打开面板窗格（演示）");
       }
       if (s.tmux_attached === name) {
-        throw apiError("invalid_input", `会话 ${name} 已在主视图（tmux attach）——同一会话不做两路视图（演示）`);
+        throw apiError("view_conflict", `会话 ${name} 已在主视图（tmux attach）——同一会话不做两路视图（演示）`);
       }
       const panes = (s.panes ??= []);
       if (panes.some((p) => p.tmux_session === name)) throw apiError("invalid_input", `面板已包含会话 ${name}（演示）`);
+      // 跨标签防呆（镜像核心 tmux_cross_tab_conflict）：同一主机的另一个标签正看着这个
+      // 会话 → 拒绝开格，文案说得出在哪一边
+      const elsewhere = demoTmuxViewedElsewhere(s, name);
+      if (elsewhere) {
+        throw apiError("view_conflict", `会话 ${name} ${DEMO_TMUX_CROSS_TAB_WHERE[elsewhere]}——同一会话不做两路视图（演示）`);
+      }
       if (panes.length >= DEMO_PANE_MAX) throw apiError("invalid_input", `面板最多 ${DEMO_PANE_MAX} 个窗格（演示）`);
-      // 懒建 fixture（工作空间轮）：真实侧开格按名现场解析服务器 tmux 会话，不依赖
-      // 探针清单；demo 对齐——恢复建连的新会话没有 tmux 字段时补默认清单（work+logs），
-      // 名字不在其中仍按不存在拒绝（Gone 演练）。预置会话自带 fixture 不受影响；
-      // tmux_restore 的懒建保持单 work 不动（恢复链按名直指目标会话，不依赖该清单
-      // ——既有行为不动）。
-      if (!s.tmux) s.tmux = { available: true, version: "3.2a", sessions: [{ name: "work", windows: 1, attached: 0, id: "$1" }, { name: "logs", windows: 1, attached: 0, id: "$2" }] };
-      if (!(s.tmux.sessions ?? []).some((x) => x.name === name)) {
+      // 没有清单的会话懒建 fixture（工作空间轮）：真实侧开格按名现场解析服务器 tmux
+      // 会话，不依赖探针清单；demo 对齐——恢复建连的新会话没有 tmux 字段时补默认清单
+      //（work+logs），名字不在其中仍按不存在拒绝（Gone 演练）。同一主机的别的标签已有
+      // 清单则共用（见 demoTmuxServer）。
+      const srv = demoTmuxServer(s, demoTmuxFactory);
+      if (!srv.sessions.some((x) => x.name === name)) {
         throw apiError("invalid_input", `tmux 会话不存在：${name}（演示）`);
       }
       s.pane_seq = (s.pane_seq ?? 0) + 1;
@@ -1635,6 +1755,8 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
               const ent = (s?.tmux?.sessions ?? []).find((x) => x.name === old);
               if (ent) ent.name = next;
               if (s?.tmux_attached === old) s.tmux_attached = next;
+              // 绑定跟着改名（镜像核心 tmux_reconcile_names）：横幅与自动恢复按当下名找它
+              if (s?.tmux_bound === old) s.tmux_bound = next;
               audit("human", "tmux_rename_session", old, null, s?.id ?? null, { to: next });
             }
             panePush(p, `\r\n${p.tmux_session}@demo:~$ `);
@@ -1725,8 +1847,12 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const s = demoState.sessions.find((x) => x.id === (args?.sid as string));
       if (!s) throw apiError("session_not_found", "会话不存在（演示）");
       const names = (args?.sessions as string[] | undefined) ?? [];
-      s.tmux = { available: true, version: "3.4", sessions: names.map((n, i) => ({ name: n, windows: 1, attached: 0, id: `$${i + 1}` })) };
-      return s.tmux;
+      // 就地改写这台主机的服务器清单：同主机的标签共用同一份对象，都看得到
+      const srv = demoTmuxServer(s, () => ({ available: true, version: "3.4", sessions: [] }));
+      srv.available = true;
+      srv.version = "3.4";
+      srv.sessions = names.map((n, i) => ({ name: n, windows: 1, attached: 0, id: `$${i + 1}` }));
+      return srv;
     }
     // 演示专用：格子在远端自行结束（用户 C-b d / exit——真实核心 exited 臂：摘格摘清单）
     case "demo_pane_exit": {
@@ -2302,10 +2428,13 @@ case "read_triggers": {
         demoPingStop(sid, true);
         return null;
       }
+      const s = demoState.sessions.find((x) => x.id === sid);
       pushTo(sid, keys);
       // 终端里回车提交命令 = 人类已在新连接上操作（KI-002）。
       if (keys.includes("\r") || keys.includes("\n")) demoCompleteReconfirm(sid);
-      const s = demoState.sessions.find((x) => x.id === sid);
+      // tmux：重连后带「待恢复的现场」、用户不等恢复自己开始敲键 = 本轮连接不恢复
+      //（镜像核心 TmuxView::user_takes_over）
+      if (s) demoTmuxUserTakesOver(s);
       const cmd = [...lines].reverse().find((l) => /^ping(\s|$)/.test(l.trim()));
       if (s && s.state === "Connected" && cmd !== undefined) demoPingStart(sid, cmd);
       return null;
@@ -2418,7 +2547,7 @@ case "read_triggers": {
           if (scNew) sessNew.out += `\r\n[演示] ${scNew}\r\n`;
           if (h.address !== "local") {
             // 工作空间轮：出厂 fixture 与 create_session 分支同形（work+logs 双会话）
-            sessNew.tmux = { available: true, version: "3.2a", sessions: [{ name: "work", windows: 1, attached: 0, id: "$1" }, { name: "logs", windows: 1, attached: 0, id: "$2" }] };
+            sessNew.tmux = demoTmuxServer(sessNew, demoTmuxFactory);
           }
           if (!h.id.startsWith("quick-")) {
             // 十七轮：快速主机不进元数据（真实核心 vault 侧 EXISTS 守卫同语义）

@@ -443,6 +443,7 @@ fn error_kind(e: &Error) -> &'static str {
         Error::ForwardListenFailed { .. } => "forward_listen_failed",
         Error::CollabDisabled => "collab_disabled",
         Error::Unsupported(_) => "unsupported",
+        Error::ViewConflict(_) => "view_conflict",
     }
 }
 

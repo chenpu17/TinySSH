@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   invoke, MkChannel, inTauri, listen, demoAgeOutput, APP_READY_EVENT,
 } from "./adapter/bridge";
-import { errMsg, parseWireError } from "./adapter/errors";
+import { errMsg, isViewConflict, parseWireError } from "./adapter/errors";
 import { MetricsBar } from "./metrics";
 import { resolveAction, isMacPlatform, isWindowsPlatform, FOCUS_KEY_LABEL } from "./actions";
 import type { AppAction } from "./actions";
@@ -48,8 +48,9 @@ import type {
   TransferTask, CollisionDecision, SessionDetail, ShellCapability, CollabStatus, DisableImpact,
   McpStatus, AutonomyGrant, ActionRecord, RecordsQuery, RecordsRange, PasteHit, BlockInfo, TriggerRule,
   RestoreEntry, LocalShell, UpdateCheck, UpdaterInfo,
-  HostPaneCombo, PaneLayoutNode,
+  PaneLayoutNode, WorkspaceTabs,
   TmuxStatus,
+  TmuxAttachOutcome,
   TmuxWallCell,
   TmuxWallFit,
   TmuxWallFitResult,
@@ -112,6 +113,15 @@ import {
   type Appearance, type SettingsCat, type SplitDir, type SplitGroup, type SplitPanes, type TermCursorStyle, type TermWheelRate,
 } from "./app-data";
 import { joinPath, parentPath } from "./path-utils";
+import {
+  buildWorkspaceTabs, legacySessionsOf, legacyTabs, sanitizeWorkspaceTabs,
+  type ArchiveInput, type ArchivePanelInput, type ArchiveTabInput,
+} from "./workspace/archive";
+import {
+  planPanelCount, planSceneRestore, planWorkspaceRestore,
+  type RestorePanelSpec, type RestorePlan, type RestoreTabSpec,
+} from "./workspace/restore";
+import { createViewState, type ViewState } from "./workspace/view-state";
 import { localeNow, resolveInitialLocale, setLocale, SETTING_LOCALE, t, type Locale } from "./i18n";
 import { WinControls } from "./components/window-controls";
 import { QuickConnectForm } from "./components/quick-connect";
@@ -169,6 +179,10 @@ const hostKeyGateTimedOut = (message: string | undefined): boolean =>
 
 // tmux 联动偏好键（恢复现场轮）：单键 JSON，见组件内 tmuxPrefs 注释。
 const SETTING_TMUX_PREFS = "tmux.v1.prefs";
+/** tmux 联动偏好：auto = 勾了「下次断线自动恢复现场」的主机集；declined = 点过
+ *  「不用了」的主机时间戳。只记按主机成立的偏好——「哪个标签接着哪个会话」是核心的
+ *  视图记录（SessionInfo.tmux_attached / tmux_bound），前端不另存一份。 */
+type TmuxPrefs = { auto: Set<string>; declined: Record<string, number> };
 
 /** 标签条条目（一组一标签，Termius 式）：独立会话=一个标签；分屏组=一个组标签，
  *  成员不再单独占位。组标签落在该组最早成员在 sessions 中的位置——拖拽重排后
@@ -195,6 +209,18 @@ function deriveTabEntries(sessions: SessionInfo[], groups: SplitGroup[]): TabEnt
   }
   return out;
 }
+
+/** 两份存档是否同一结构（只比标签与活动下标；写入时刻每次都变，不参与）。 */
+const sameTabs = (a: WorkspaceTabs | null, b: WorkspaceTabs): boolean =>
+  !!a && a.active === b.active && JSON.stringify(a.tabs) === JSON.stringify(b.tabs);
+
+/** 布局树的叶子键（先序）：`:main` 与各格的 tmux 会话名。 */
+const layoutLeafKeys = (n: PaneNode | null, acc: string[] = []): string[] => {
+  if (!n) return acc;
+  if (n.kids) { for (const k of n.kids) layoutLeafKeys(k, acc); return acc; }
+  acc.push(n.key);
+  return acc;
+};
 
 /** 组标签状态点聚合：显式按会话状态排序——err > 已断开 > warn > ok > dim。
  *  不能沿用 stateLabel().cls 的档位：Disconnected 也归 dim，和「正常但无色」
@@ -249,7 +275,7 @@ const PANE_MAX = 5;
 /** 布局树形状校验（工作空间轮）：持久化读回/写入前双向把关——叶键非空串、w 为正
  * 有限数、容器必须 dir ∈ {row,col} 且至少两个孩子（容器无键，运行树如此）；非法
  * 整树弃用（恢复落自动平铺，几何仍正确）。就地返回 PaneNode 形（w 缺失按 1），
- * 不让脏数据进 paneLayoutRef。 */
+ * 不让脏数据进 viewStateRef.current.layout。 */
 function sanitizeLayoutTree(n: unknown): PaneNode | null {
   if (!n || typeof n !== "object") return null;
   const x = n as { key?: unknown; w?: unknown; dir?: unknown; kids?: unknown };
@@ -341,38 +367,47 @@ function armTmuxPrefix(key: string | null) {
 }
 
 /** 终端 onData 出口：本目标已武装则一次性消费——输入法标点还原成物理键位的 ASCII
- *（terminal/ime-punct.mjs），其余原样；前缀后 5s 未按键不再追认。dollar=消费的
- * 是前缀后的「$」（C-b $ 改会话名）：调用方据此补探针，让格子标题/主视图名牌在
- * 改名提交后秒级跟上（tmux 改名对前端没有事件，探针按不可变 session_id 对账）。 */
-function takeTmuxPrefixKey(key: string, d: string): { keys: string; dollar: boolean } {
+ *（terminal/ime-punct.mjs），其余原样；前缀后 5s 未按键不再追认。回执里 chord=消费掉的
+ * 是前缀后的命令键，dollar=其中是「$」（C-b $ 改会话名）：调用方据此排补探针。 */
+function takeTmuxPrefixKey(key: string, d: string): { keys: string; chord: boolean; dollar: boolean } {
   const arm = tmuxPrefixArm;
-  if (!arm) return { keys: d, dollar: false };
+  if (!arm) return { keys: d, chord: false, dollar: false };
   // 一次性消费不看目标：前缀+命令键实践中紧邻，武装后改在别处打字=已离开，
   // 保留武装会让「回原目标打的第一键」被迟到还原
   tmuxPrefixArm = null;
-  if (arm.key !== key || performance.now() - arm.at > 5000) return { keys: d, dollar: false };
+  if (arm.key !== key || performance.now() - arm.at > 5000) return { keys: d, chord: false, dollar: false };
   const keys = imePunctToAscii(d) ?? d;
-  return { keys, dollar: keys === "$" };
+  return { keys, chord: true, dollar: keys === "$" };
 }
 
-/** C-b $ 之后的补探针时刻表：前缀 $ 只证明「改名框要弹」，提交（回车）时刻无从
- * 得知——按 2.5/7/20s 三连补，改名提交后最近一发命中即刷新，全程至多 3 次轻量
- * exec；同一目标重复按 $ 重排时刻表。 */
+/** 补探针时刻表（ms）：一次补探针 = 核心按服务器清单对账一遍（改名跟随、主视图此刻
+ * 接在哪个会话上、迟到的接入），所以各原因之间互相顶替不丢事——后到的原因按自己的
+ * 节奏重排即可。
+ *  - RENAME：前缀 $ 只证明「改名框要弹」，提交（回车）时刻无从得知——三连补，改名提交后
+ *    最近一发命中即刷新；
+ *  - CHORD：主视图里的前缀和弦（C-b s / ( / ) / L 换会话、C-b d 分离）之后——核心没有
+ *    「我的客户端换了会话」的事件，名牌只能靠探针跟随；连按只留最后一组的两发；
+ *  - UNCONFIRMED：接入命令已发出、窗口内 tmux 没登记本视图的客户端（前台有程序占着
+ *    提示符时，退出后才会接入）——拉长到 45s，把迟到的接入对账进记录。 */
+const TMUX_FOLLOW_RENAME = [2500, 7000, 20000];
+const TMUX_FOLLOW_CHORD = [1500, 6000];
+const TMUX_FOLLOW_UNCONFIRMED = [3000, 8000, 20000, 45000];
 const tmuxProbeFollowTimers = new Map<string, number[]>();
-function scheduleTmuxProbeFollow(sid: string) {
+function scheduleTmuxProbeFollow(sid: string, plan: readonly number[] = TMUX_FOLLOW_RENAME) {
   const prev = tmuxProbeFollowTimers.get(sid);
   if (prev) for (const id of prev) clearTimeout(id);
+  const last = plan.length - 1;
   tmuxProbeFollowTimers.set(
     sid,
-    [2500, 7000, 20000].map((ms, i) =>
+    plan.map((ms, i) =>
       window.setTimeout(() => {
         tmuxProbeFollowHook?.(sid);
-        if (i === 2) tmuxProbeFollowTimers.delete(sid); // 末发后清表（关会话后不再空开枪）
+        if (i === last) tmuxProbeFollowTimers.delete(sid); // 末发后清表（关会话后不再空开枪）
       }, ms),
     ),
   );
 }
-/** 组件侧挂钩（invoke tmux_probe + 刷新会话清单）；onData 闭包不追 stale 引用。 */
+/** 组件侧挂钩（invoke tmux_probe → 回包后刷新会话清单）；onData 闭包不追 stale 引用。 */
 let tmuxProbeFollowHook: ((sid: string) => void) | null = null;
 
 /** 格子缓冲尾部的 tmux 收尾提示（`[detached (from session x)]`、`[exited]`、
@@ -450,15 +485,18 @@ export default function App() {
   // 每个标签最后一次落焦的子窗口（键 = "main" 或 `${sid}:${paneId}`）：切走再切回时
   // 恢复用户当时选中的 tmux 格子，而不是永远落回主视图（用户反馈：上次选定的
   // 子窗口会丢失）。focusin 事件维护，切标签的 focusSession 消费。
-  const paneLastFocusRef = useRef<Map<string, string>>(new Map());
+  // 与窗格布局、最大化、分屏组落焦同放一处：workspace/view-state.ts。
+  const viewStateRef = useRef<ViewState>(createViewState());
   const panesSnapAtRef = useRef(0);
   // ---- tmux 联动（恢复现场轮）----
   // 恢复动作经 ref 供 applyStateEvent 调用（该回调定义在组件顶部、函数体晚于
   // 恢复函数声明执行——deps 不引用即无 TDZ；同 dispatchRef 惯例）。
-  const restoreTmuxRef = useRef<((s: SessionInfo, name?: string, auto?: boolean) => Promise<void>) | null>(null);
+  // name 省略 = 恢复**这个视图**绑定着的会话（自动恢复）；auto = 断线重连后的静默
+  // 恢复（失败不打扰）。
+  const restoreTmuxRef = useRef<((s: SessionInfo, name?: string, auto?: boolean) => Promise<TmuxAttachOutcome | null | undefined>) | null>(null);
   const tmuxRestoringRef = useRef<Set<string>>(new Set()); // 在飞恢复去重（事件+轮询双路防重）
   const tmuxProbedRef = useRef<Set<string>>(new Set());    // 每会话只静默探测一次
-  const tmuxPrefsRef = useRef<{ auto: Set<string>; last: Record<string, string>; declined: Record<string, number> }>({ auto: new Set(), last: {}, declined: {} });
+  const tmuxPrefsRef = useRef<TmuxPrefs>({ auto: new Set(), declined: {} });
   const [sid, setSid] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const sessionsRef = useRef<SessionInfo[]>([]);
@@ -528,6 +566,10 @@ export default function App() {
     }, 300);
     return () => clearInterval(t);
   }, [inTauri, applyStateEvent]);
+  // 标签结构存档的武装开关（写者定义在后文「标签结构存档」块，这里只放声明在前的
+  // ref 间接层）：建分屏/解散/改组/改名/拖拽排序是用户对结构的明确意图，一经发生
+  // 本运行即跟踪落盘。恢复事务照计划重建结构期间不武装（完整成功才武装）。
+  const wsArmRef = useRef<() => void>(() => {});
   // 分屏（T19；本轮起每标签独立分组）：一个 SplitGroup = 一次两格分屏，组内保存
   // 方向/占比/组名/最大化态；一个 session 至多属于一个组。A|B、C|D 可共存，切标签
   // 只切「当前显示哪一组」，不替换任何窗格。state 与 ref 并行（ref 供 fitTerminal/
@@ -536,7 +578,6 @@ export default function App() {
   const splitGroupsRef = useRef<SplitGroup[]>([]);
   const splitGroupSeqRef = useRef(0);
   // 组标签点击时恢复「上次焦点格」——focusSession 是唯一写点；组解散/剪除时随 gid 回收
-  const groupFocusRef = useRef<Map<string, string>>(new Map());
   const commitSplitGroups = useCallback((next: SplitGroup[]) => {
     splitGroupsRef.current = next;
     setSplitGroups(next);
@@ -551,11 +592,13 @@ export default function App() {
     g.main === sessionSid ? "main" : g.second === sessionSid ? "second" : null;
   const patchGroup = useCallback((gid: string, patch: Partial<Omit<SplitGroup, "id">>) => {
     if (!splitGroupsRef.current.some((g) => g.id === gid)) return;
+    wsArmRef.current();
     commitSplitGroups(splitGroupsRef.current.map((g) => (g.id === gid ? { ...g, ...patch } : g)));
   }, [commitSplitGroups]);
   // 建组前先把两个成员从各自旧组移出（跨组移动=旧组解散，其伴侣回单窗格）
   const createGroup = useCallback((main: string, second: string, dir: SplitDir, frac = 0.5): SplitGroup | null => {
     if (!main || !second || main === second) return null;
+    wsArmRef.current();
     const rest = splitGroupsRef.current.filter(
       (g) => !(g.main === main || g.second === main || g.main === second || g.second === second),
     );
@@ -565,13 +608,13 @@ export default function App() {
   }, [commitSplitGroups]);
   const dissolveGroup = useCallback((gid: string) => {
     if (!splitGroupsRef.current.some((g) => g.id === gid)) return;
-    groupFocusRef.current.delete(gid);
+    viewStateRef.current.groupFocus.delete(gid);
     commitSplitGroups(splitGroupsRef.current.filter((g) => g.id !== gid));
   }, [commitSplitGroups]);
   const detachFromAllGroups = useCallback((sessionSid: string): SplitGroup | null => {
     const g = groupOf(sessionSid);
     if (!g) return null;
-    groupFocusRef.current.delete(g.id);
+    viewStateRef.current.groupFocus.delete(g.id);
     commitSplitGroups(splitGroupsRef.current.filter((x) => x.id !== g.id));
     return g;
   }, [commitSplitGroups, groupOf]);
@@ -579,7 +622,7 @@ export default function App() {
     const next = splitGroupsRef.current.filter((g) => !dead.has(g.main) && !dead.has(g.second));
     if (next.length !== splitGroupsRef.current.length) {
       const alive = new Set(next.map((g) => g.id));
-      for (const gid of groupFocusRef.current.keys()) if (!alive.has(gid)) groupFocusRef.current.delete(gid);
+      for (const gid of viewStateRef.current.groupFocus.keys()) if (!alive.has(gid)) viewStateRef.current.groupFocus.delete(gid);
       commitSplitGroups(next);
     }
   }, [commitSplitGroups]);
@@ -1118,6 +1161,10 @@ export default function App() {
   // （十一轮 §6.3 修订：对象先存在、操作跟上来——新建会话先落标签，右键标签进分屏）
   const [splitMenu, setSplitMenu] = useState(false);
   const [tmuxMenu, setTmuxMenu] = useState(false);
+  // 快接菜单换标签即关：作曲行（会话名/目标/报错）是全局 state，提交对象跟着「当前
+  // 标签」走——菜单开着切标签，上个标签敲到一半的「新建会话」会提交给新标签。
+  // 关菜单即触发作曲行复位 effect。
+  useEffect(() => { setTmuxMenu(false); }, [sid]);
   // tmux 会话大屏（监控墙）：绑定打开它的标签——换标签即关（快照拍的是那台
   // 主机，跨标签续放会拍错机器）。「进格子」复用 openTmuxPane 后收屏。
   const [tmuxWallSid, setTmuxWallSid] = useState<string | null>(null);
@@ -1146,6 +1193,9 @@ export default function App() {
   // 会话句柄，随退出快照（RestoreEntry.tab_name）带走、恢复现场后回填——名字不再因重建
   // 新 sid 而丢失（不入 vault 独立键，与快照条目同生同灭）。
   const [tabNames, setTabNames] = useState<Record<string, string>>({});
+  // 镜像（渲染期同步）：存档采集在写链里读最新自定名，不经渲染闭包
+  const tabNamesRef = useRef<Record<string, string>>({});
+  tabNamesRef.current = tabNames;
   // 会话增减不改 tabbar 盒子（RO 不触发）——单独补测一次，不再为此拆掉重建 observer。
   // 重命名（tabNames）同样只改标签宽高、不动容器盒子，必须并进依赖：否则「还有 N 个」
   // 箭头与边缘遮罩要等滚动或改窗宽才追上。
@@ -1154,6 +1204,7 @@ export default function App() {
   // 提交重命名：空串/纯空白 = 清除自定名回退 host_name（双击重命名与右键菜单共用）
   const commitTabRename = (sid: string, value: string) => {
     const v = value.trim();
+    wsArmRef.current(); // 改名是结构：跨重启要原样回来
     setTabNames((m) => {
       const next = { ...m };
       if (v) next[sid] = v; else delete next[sid];
@@ -1298,6 +1349,7 @@ export default function App() {
     const from = entries.findIndex((e) => e.key === fromKey);
     const to = entries.findIndex((e) => e.key === toKey);
     if (from < 0 || to < 0 || from === to) return;
+    wsArmRef.current(); // 标签序是结构
     const [moved] = entries.splice(from, 1);
     let to2 = entries.findIndex((e) => e.key === toKey);
     if (!before) to2 += 1;
@@ -2679,12 +2731,14 @@ export default function App() {
   // tmux 面板拖拽布局（2026-11-02）：按标签记的用户布局树——未拖过无条目（沿用自动平铺，
   // 与 paneGrid 同几何）；拖过之后新开的格子从最大格分一半、关掉的格子空间还给邻居。
   // 前端内存态：重连不丢（同 sid），格子全关/关标签即弃（格子本身也不跨重启）。
-  const paneLayoutRef = useRef<Map<string, PaneNode>>(new Map());
-  // C-b $ 补探针挂钩：探针回包后刷新会话清单（格子标题/主视图名牌随对账换新名）
+  // 补探针挂钩：先探针、回包后再拉清单——主视图此刻接在哪个会话上（tmux_attached）、
+  // 绑定跟到的新名（tmux_bound）由核心在探针里对账，随 list_sessions 下发；两发并发
+  // 时清单可能先于探针返回，读到的是旧世界
   useEffect(() => {
     tmuxProbeFollowHook = (sid) => {
-      void invoke("tmux_probe", { sid }).catch(() => { /* 探测失败保留旧清单 */ });
-      void refreshListsRef.current();
+      void invoke("tmux_probe", { sid })
+        .catch(() => { /* 探测失败保留旧清单 */ })
+        .finally(() => { void refreshListsRef.current(); });
     };
     return () => { tmuxProbeFollowHook = null; };
   }, []);
@@ -2694,14 +2748,13 @@ export default function App() {
   // 窗格最大化（保留格子外框）：{ sid, name } 单值——一次只放大一格；换标签不套用
   // （别的标签照常网格），切回自动恢复；格被关/掉线重建后不在清单即自然还原。
   // name=MAIN_KEY 表示主视图；tmux 会话名不允许 ":"，不会与 MAIN_KEY 冲突。
-  const paneZoomRef = useRef<{ sid: string; name: string } | null>(null);
   // 建格监听里触发的重排走 ref（layoutTmuxPanes 定义在建格之后）
   const paneRelayoutRef = useRef<() => void>(() => {});
   // 最大化/还原只改 CSS 盒尺寸，xterm 不会自己跟——布局后必须显式 fit（主视图
   // resize PTY；格子 tmux_pane_resize），否则放大后留白、远端 TUI 仍按旧尺寸绘制。
   const paneFitRef = useRef<() => void>(() => {});
-  // 工作空间落盘补写走 ref（writeWorkspaceSessions 定义在组件更后；排版/拖拽路径经此
-  // 触发 1.5s 防抖写——布局树是 ref 态，不触发 sessions state，轮询回流盖不住拖拽）
+  // 标签结构存档的补写走 ref（写者 persistWorkspace 定义在组件更后；排版/拖拽/缩放/
+  // 落焦路径经此触发 1.5s 防抖写——布局树、缩放、落焦是 ref 态，不触发 sessions state）
   const wsSaveKickRef = useRef<() => void>(() => {});
   // 拖拽控制器走 ref：命令式 DOM 的监听在建格时挂一次，实现随渲染更新（读的全是 ref）。
   // 收尾一律带 pointerId：第二根指针（触摸/笔）的抬起不得结束第一根的拖动
@@ -2761,9 +2814,10 @@ export default function App() {
     zoomBtn.innerHTML = PANE_ZOOM_OFF_SVG;
     zoomBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      const cur = paneZoomRef.current;
+      const cur = viewStateRef.current.zoom;
       const same = cur && cur.sid === sessionSid && cur.name === MAIN_KEY;
-      paneZoomRef.current = same ? null : { sid: sessionSid, name: MAIN_KEY };
+      viewStateRef.current.zoom = same ? null : { sid: sessionSid, name: MAIN_KEY };
+      wsSaveKickRef.current(); // 缩放态是 ref，随存档走：补一次防抖写
       paneRelayoutRef.current();
       paneFitRef.current();
       // 缩放会隐藏/显示格子并卸掉原落焦元素：布局后把焦点还给当前可见终端
@@ -3234,9 +3288,12 @@ export default function App() {
       }
       deadWarned = false;
       // 主视图 attach 了 tmux 时 C-b 同样武装（见 tmuxPrefixArm）：前缀后一键的输入法标点还原；
-      // 消费的是 C-b $ → 改名框要弹，排补探针让名牌在改名提交后跟上
-      const { keys, dollar } = takeTmuxPrefixKey(sessionSid, data);
-      if (dollar) scheduleTmuxProbeFollow(sessionSid);
+      // 消费的是 C-b $ → 改名框要弹，排补探针让名牌在改名提交后跟上；别的前缀和弦
+      //（C-b s / ( / ) / L 换会话、C-b d 分离）之后也补——名牌显示的是「本视图的
+      // 客户端接在哪个会话上」，核心只能靠探针读清单对账，不补就要等下次开菜单
+      const { keys, chord, dollar } = takeTmuxPrefixKey(sessionSid, data);
+      if (dollar) scheduleTmuxProbeFollow(sessionSid, TMUX_FOLLOW_RENAME);
+      else if (chord) scheduleTmuxProbeFollow(sessionSid, TMUX_FOLLOW_CHORD);
       if (keys) activityRef.current.keyed(sessionSid); // 标签活跃度：本地输入的回显不算输出
       invoke("send_keys", { sid: sessionSid, keys }).catch((e) => {
         term.write(`\r\n\x1b[31m✕ ${errMsg(e)}\x1b[0m\r\n`);
@@ -3287,9 +3344,10 @@ export default function App() {
     zoomBtn.innerHTML = PANE_ZOOM_OFF_SVG;
     zoomBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      const cur = paneZoomRef.current;
+      const cur = viewStateRef.current.zoom;
       const same = cur && cur.sid === sid && cur.name === entry.name;
-      paneZoomRef.current = same ? null : { sid, name: entry.name };
+      viewStateRef.current.zoom = same ? null : { sid, name: entry.name };
+      wsSaveKickRef.current(); // 同主视图缩放
       paneRelayoutRef.current();
       paneFitRef.current();
       // 同主视图缩放：还原后焦点回到该格（仍可见），放大时落在被放大的格上。
@@ -3473,7 +3531,7 @@ export default function App() {
       entry.deadWarned = false;
       // 消费的是 C-b $ → 格子里改名框要弹：排补探针（标题随对账跟上）
       const { keys, dollar } = takeTmuxPrefixKey(key, data);
-      if (dollar) scheduleTmuxProbeFollow(sid);
+      if (dollar) scheduleTmuxProbeFollow(sid, TMUX_FOLLOW_RENAME);
       if (keys) activityRef.current.keyed(sid); // 格子的输出记在所属会话名下，输入同口径
       invoke("tmux_pane_input", { sid, paneId, keys }).catch((e) => {
         term.write(`\r\n\x1b[31m✕ ${errMsg(e)}\x1b[0m\r\n`);
@@ -3496,7 +3554,7 @@ export default function App() {
     const w = window as unknown as { __t_pane_terms?: Map<string, Terminal>; __t_pane_layout?: Map<string, PaneNode> };
     w.__t_pane_terms ??= new Map();
     w.__t_pane_terms.set(key, term);
-    w.__t_pane_layout = paneLayoutRef.current; // 工作空间轮：布局树取证（同一 Map 引用）
+    w.__t_pane_layout = viewStateRef.current.layout; // 工作空间轮：布局树取证（同一 Map 引用）
     return entry;
   }, []);
 
@@ -3508,7 +3566,7 @@ export default function App() {
     if (!e) return;
     const hadFocus = e.cell.contains(document.activeElement);
     paneTermsRef.current.delete(key);
-    if (paneLastFocusRef.current.get(e.sid) === key) paneLastFocusRef.current.set(e.sid, "main");
+    if (viewStateRef.current.focus.get(e.sid) === key) viewStateRef.current.focus.set(e.sid, "main");
     detachWebgl(e);
     e.throttle.dispose();
     try { e.term.dispose(); } catch { /* 已释放 */ }
@@ -3611,7 +3669,7 @@ export default function App() {
   // 最大化钮换装：zoom 态钮=还原图标+文案，常态钮=最大化图标+文案。建格时默认
   // 常态；掉线换装重建的格子（新 DOM 默认态）与跨标签切换的对齐都在排版后由此统一刷
   const syncAllZoomBtns = () => {
-    const z = paneZoomRef.current;
+    const z = viewStateRef.current.zoom;
     const active = sidRef.current;
     const main = active ? termsRef.current.get(active) : null;
     if (main) {
@@ -3669,15 +3727,15 @@ export default function App() {
     for (const [s, e] of termsRef.current) {
       if (s !== active || byKey.size === 0) place(e.el, null);
     }
-    for (const s of [...paneLayoutRef.current.keys()]) {
-      if (!sessionsRef.current.some((x) => x.id === s)) paneLayoutRef.current.delete(s);
+    for (const s of [...viewStateRef.current.layout.keys()]) {
+      if (!sessionsRef.current.some((x) => x.id === s)) viewStateRef.current.layout.delete(s);
     }
     mount?.classList.toggle("has-tmux-panes", byKey.size > 0);
     if (!mount || !active || byKey.size === 0) {
       // 格子全关 = 布局作废（下次开面板从自动平铺起）；分屏只是暂时藏起格子，布局留着
-      if (active && !groupOf(active)) paneLayoutRef.current.delete(active);
+      if (active && !groupOf(active)) viewStateRef.current.layout.delete(active);
       // 最大化残记就地清掉（无格可放大）；主视图 display 交还类规则（zoom 曾置 none）
-      if (active && paneZoomRef.current?.sid === active) paneZoomRef.current = null;
+      if (active && viewStateRef.current.zoom?.sid === active) viewStateRef.current.zoom = null;
       const m0 = active ? termsRef.current.get(active) : null;
       if (m0) m0.el.style.display = "";
       paneLayoutLastRef.current = null;
@@ -3687,12 +3745,12 @@ export default function App() {
       return;
     }
     const keys = [MAIN_KEY, ...byKey.keys()];
-    let root = paneLayoutRef.current.get(active) ?? null;
+    let root = viewStateRef.current.layout.get(active) ?? null;
     if (root) {
       const box = mount.getBoundingClientRect();
       root = syncLayout(root, keys, box.height > 0 ? box.width / box.height : 16 / 9);
       if (root) {
-        paneLayoutRef.current.set(active, root);
+        viewStateRef.current.layout.set(active, root);
         wsSaveKickRef.current(); // 拖拽/均分/分隔条都汇经此处（防抖在实现侧）
       }
     }
@@ -3716,12 +3774,12 @@ export default function App() {
     // 最大化分支（用户拍板：放大保留外框）：整幅只呈放大的那一格——主视图与兄弟
     // 格暂隐、分隔条撤收、布局树冻结（还原时重算）。zoom 残记（格被关/掉线重建后
     // 不在清单）就地清掉自然还原。还原钮就在格子/主视图标题栏上。
-    const zoom = paneZoomRef.current;
+    const zoom = viewStateRef.current.zoom;
     const zoomMain = !!zoom && zoom.sid === active && zoom.name === MAIN_KEY;
     const zoomEntry = zoom && zoom.sid === active && zoom.name !== MAIN_KEY
       ? (byKey.get(zoom.name) ?? null)
       : null;
-    if (zoom && zoom.sid === active && !zoomMain && !byKey.has(zoom.name)) paneZoomRef.current = null;
+    if (zoom && zoom.sid === active && !zoomMain && !byKey.has(zoom.name)) viewStateRef.current.zoom = null;
     if (zoomMain) {
       if (main) {
         main.el.style.display = "";
@@ -3965,11 +4023,19 @@ export default function App() {
       // 记住焦点所在的子窗口：主视图 = "main"，tmux 格子 = `${sid}:${paneId}`。
       // 切标签时 focusSession 按此恢复，用户不会每次都被送回主视图。
       const cell = t.closest(".tmux-cell") as HTMLElement | null;
+      let focusedSid: string | null = null;
+      let focusedKey = "main";
       if (cell?.dataset.sid && cell.dataset.paneId) {
-        paneLastFocusRef.current.set(cell.dataset.sid, `${cell.dataset.sid}:${cell.dataset.paneId}`);
+        focusedSid = cell.dataset.sid;
+        focusedKey = `${cell.dataset.sid}:${cell.dataset.paneId}`;
       } else {
         const sess = t.closest(".term-session") as HTMLElement | null;
-        if (sess?.dataset.sid) paneLastFocusRef.current.set(sess.dataset.sid, "main");
+        if (sess?.dataset.sid) focusedSid = sess.dataset.sid;
+      }
+      if (focusedSid) {
+        // 落焦记录变了才补写（存档记「上次落焦的格子」；focusin 高频，防抖在实现侧）
+        if (viewStateRef.current.focus.get(focusedSid) !== focusedKey) wsSaveKickRef.current();
+        viewStateRef.current.focus.set(focusedSid, focusedKey);
       }
       report(true, t);
     };
@@ -4155,7 +4221,7 @@ export default function App() {
       const pt = (dg.dir === "row" ? ev.clientX : ev.clientY) - dg.grab;
       const next = resizeAt(base.root, dg.path, dg.index, (pt - dg.origin) / dg.size, dg.minA, dg.minB);
       if (next !== base.root) {
-        paneLayoutRef.current.set(dg.sid, next);
+        viewStateRef.current.layout.set(dg.sid, next);
         layoutTmuxPanes();
       }
       const now = performance.now();
@@ -4171,7 +4237,7 @@ export default function App() {
       if (!last || last.sid !== sidRef.current) return;
       const next = equalizeAt(last.root, el.dataset.path ? el.dataset.path.split(".").map(Number) : []);
       if (JSON.stringify(next) === JSON.stringify(last.root)) return; // 已均分：不把自动平铺翻成自定义
-      paneLayoutRef.current.set(last.sid, next);
+      viewStateRef.current.layout.set(last.sid, next);
       layoutTmuxPanes();
       fitTerminal();
     },
@@ -4273,7 +4339,7 @@ export default function App() {
       if (!last || last.sid !== dg.sid) return;
       const next = moveTile(last.root, dg.key, dg.target.key, dg.target.zone);
       if (next === last.root) return;
-      paneLayoutRef.current.set(dg.sid, next);
+      viewStateRef.current.layout.set(dg.sid, next);
       layoutTmuxPanes();
       fitTerminal();
       setTimeout(() => fitTerminal(), 150);
@@ -4288,9 +4354,9 @@ export default function App() {
     },
   };
   // 右键「重置面板布局」：弃掉该标签的布局树，回到自动平铺（分屏期间格子都藏着，不出此项）
-  const paneLayoutCustom = (s: string) => !groupOf(s) && paneLayoutRef.current.has(s);
+  const paneLayoutCustom = (s: string) => !groupOf(s) && viewStateRef.current.layout.has(s);
   const resetPaneLayout = (s: string) => {
-    if (!paneLayoutRef.current.delete(s)) return;
+    if (!viewStateRef.current.layout.delete(s)) return;
     layoutTmuxPanes();
     fitTerminal();
     setTimeout(() => fitTerminal(), 150);
@@ -4354,15 +4420,15 @@ export default function App() {
         e.cell.dataset.tmux = w.name;
         const lbl = e.cell.querySelector<HTMLElement>(".tmux-cell-name");
         if (lbl) lbl.textContent = w.name;
-        const tree = paneLayoutRef.current.get(e.sid);
+        const tree = viewStateRef.current.layout.get(e.sid);
         if (tree && treeHasKey(tree, w.name)) {
           // 树里已有新名的 stale 叶（同快照「B 格结束 + A 改名成 B」常落一起）：
           // 先摘掉再换键——重复键 syncLayout 永不去重（两键都在 want），随开格繁殖
           const pruned = removeTile(tree, w.name);
-          if (pruned) paneLayoutRef.current.set(e.sid, pruned);
-          else paneLayoutRef.current.delete(e.sid); // 摘空=树作废回自动平铺（语义正确）
+          if (pruned) viewStateRef.current.layout.set(e.sid, pruned);
+          else viewStateRef.current.layout.delete(e.sid); // 摘空=树作废回自动平铺（语义正确）
         }
-        renameTileKey(paneLayoutRef.current.get(e.sid), old, w.name);
+        renameTileKey(viewStateRef.current.layout.get(e.sid), old, w.name);
         changed = true;
       }
       if (e.alive !== w.alive) {
@@ -4692,10 +4758,12 @@ export default function App() {
 
   // ---- tmux 联动偏好（恢复现场轮）：单键 JSON 双域持久化（真实域 vault KV，
   // demo 域 get/set_setting 同通路）----
-  // auto = 勾了「下次断线自动恢复现场」的主机集；last = 每主机最后 attach 的
-  // tmux 会话名（横幅单键直进）；declined = 点过「不用了」的主机时间戳（30 天
-  // 内不再在断线横幅里教——教一次就够，反复出现是打扰）。
-  const [tmuxPrefs, setTmuxPrefs] = useState<{ auto: Set<string>; last: Record<string, string>; declined: Record<string, number> }>({ auto: new Set(), last: {}, declined: {} });
+  // auto = 勾了「下次断线自动恢复现场」的主机集；declined = 点过「不用了」的主机时间戳
+  //（30 天内不再在断线横幅里教——教一次就够，反复出现是打扰）。
+  // 「这个标签接着哪个 tmux 会话」不存在这里：它属于视图（核心 SessionInfo.tmux_bound
+  // ——按标签记、跨重连存活、随 tmux 改名跟随）。此前按主机记了一条 last：同一主机的
+  // 两个标签共用一份「上次接入」，横幅与切换都拿它当依据。旧键不读，下次写入即消失。
+  const [tmuxPrefs, setTmuxPrefs] = useState<TmuxPrefs>({ auto: new Set(), declined: {} });
   useEffect(() => { tmuxPrefsRef.current = tmuxPrefs; }, [tmuxPrefs]);
   useEffect(() => {
     const load = inTauri
@@ -4704,16 +4772,16 @@ export default function App() {
     load.then((v) => {
       if (!v) return;
       try {
-        const j = JSON.parse(v) as { auto?: string[]; last?: Record<string, string>; declined?: Record<string, number> };
-        setTmuxPrefs({ auto: new Set(j.auto ?? []), last: j.last ?? {}, declined: j.declined ?? {} });
+        const j = JSON.parse(v) as { auto?: string[]; declined?: Record<string, number> };
+        setTmuxPrefs({ auto: new Set(j.auto ?? []), declined: j.declined ?? {} });
       } catch { /* 坏值按空偏好 */ }
     }).catch(() => {});
   }, [inTauri]);
-  const updateTmuxPrefs = useCallback((fn: (p: { auto: Set<string>; last: Record<string, string>; declined: Record<string, number> }) => { auto: Set<string>; last: Record<string, string>; declined: Record<string, number> }) => {
+  const updateTmuxPrefs = useCallback((fn: (p: TmuxPrefs) => TmuxPrefs) => {
     setTmuxPrefs((cur) => {
       const next = fn(cur);
       tmuxPrefsRef.current = next;
-      const blob = JSON.stringify({ auto: [...next.auto], last: next.last, declined: next.declined });
+      const blob = JSON.stringify({ auto: [...next.auto], declined: next.declined });
       if (inTauri) void invoke("set_setting", { key: SETTING_TMUX_PREFS, value: blob }).catch(() => {});
       else try { localStorage.setItem(SETTING_TMUX_PREFS, blob); } catch { /* demo 尽力而为 */ }
       return next;
@@ -5232,73 +5300,120 @@ export default function App() {
     writeTerminalPrefs({ osc52: v });
   }, [writeTerminalPrefs]);
 
-  // —— 十五轮：重连上次会话；工作空间轮：升级为全量组合记忆 ——
-  // blob sessions 记「上次运行的画面」：last = 打开会话的主机清单（去重按标签序），
-  // panes = 每台主机的 tmux 面板组合（格子会话名有序 + 布局树 + 主视图 attach）。
-  // 只有本运行用户主动建连成功（createSession Ready → armed）才允许写：启动装载/
-  // demo 预置会话不武装也不写（否则下次启动瞬间就用预置清单覆盖上次运行的记忆）。
-  // 武装后随会话集合变化跟随写（含全关=空集）；拖布局/attach 这类不触发 sessions
-  // 状态的变更由 scheduleWsSave 显式补写（1.5s 防抖）。运行期持续落盘 = 强杀/崩溃
-  // 也保得住（对比 restore.v1 只在受控退出拍）。
-  const [lastSessionHosts, setLastSessionHosts] = useState<string[]>([]);
-  const [lastWorkspaceCombos, setLastWorkspaceCombos] = useState<HostPaneCombo[]>([]);
-  const lastTrackArmedRef = useRef(false);
-  // 本次运行是否出现过 SSH 会话：自动本机（默认启动行为）不能触发「上次会话」
-  // 清单写空——否则默认配置下 prod 清单会被覆盖成 []，退出对话框承诺的一键恢复失效。
-  const sshEverRef = useRef(false);
+  // —— 标签结构存档（十七轮；取代十五轮按主机记的会话清单）——
+  // blob 的 tabs 域按结构记「上次的画面」：标签有序；每张标签是一到两个面板（分屏
+  // 标签带方向/占比/组名/最大化/落焦）；每个面板 = 一条连接上的视图集合（主机、
+  // 自定名、主视图接着的 tmux 会话、格子序、布局树、缩放、落焦）。两个恢复入口
+  // （恢复上次现场 / 重连上次会话）共用同一个恢复事务照它重建。旧形状 sessions 域
+  // 按主机记，表达不了同主机多标签与分屏——降级兼容期由 tabs 派生后一并落盘。
+  // 单一写者：只有 persistWorkspace 写 tabs / sessions 两域。
+  // 武装规则：本运行用户主动建连成功、对结构做过动作（分屏/改名/拖拽排序）、或
+  // 一次恢复事务完整成功，才允许写——启动装载/demo 预置/自动本机不武装也不写
+  //（否则下次启动瞬间就用预置清单覆盖上次运行的结构；关掉自动本机也不该清空它）。
+  // 取消或部分失败的恢复不武装：盘上结构原样留给下次重试。运行期持续落盘 =
+  // 强杀/崩溃也保得住；受控退出前再冲刷一次（confirmQuit），与退出快照出自同一拍。
+  const [wsArchive, setWsArchive] = useState<WorkspaceTabs | null>(null);
+  const wsArmedRef = useRef(false);
+  // 恢复事务进行中 >0：建到一半的结构不落盘
+  const wsSuspendRef = useRef(0);
   const wsSaveTimerRef = useRef<number | null>(null);
-  const writeWorkspaceSessions = useCallback(() => {
-    if (!lastTrackArmedRef.current) return;
-    const ids: string[] = [];
-    const combos: HostPaneCombo[] = [];
-    for (const s of sessionsRef.current) {
-      // 本机也记（用户显式开的本地标签同样是「上次会话」）；但本次运行只有
-      // 自动打开的本机、从没连过 SSH 时不写——那会把恢复清单挤成 ["local"]。
-      if (s.kind === "ssh") sshEverRef.current = true;
-      if (!ids.includes(s.host_id)) ids.push(s.host_id);
-      // 面板组合只收 SSH 且真在用面板的会话：格子按快照序（=愿望清单序）取会话名
-      if (s.kind !== "ssh") continue;
+  wsArmRef.current = () => {
+    if (restoringRef.current) return; // 恢复事务照计划重建的结构不算用户动作
+    wsArmedRef.current = true;
+  };
+  // 采集运行态 → 存档输入（标签序）。在写链里执行，读的全是 ref（最新值），不经
+  // 渲染闭包。单面板标签的自定名记在标签上；分屏标签的标签名是组名，成员自定名
+  // 各记在面板上——与标签条的命名模型一一对应。
+  const collectWorkspace = useCallback((): ArchiveInput => {
+    const sessionPanel = (s: SessionInfo): ArchivePanelInput => {
       const names: string[] = [];
       for (const p of s.panes ?? []) if (!names.includes(p.tmux_session)) names.push(p.tmux_session);
       // attach 与格子重名不成立（核心防呆保证），这里兜底过滤——两路视图撞车不变式
       const attached = s.tmux_attached && !names.includes(s.tmux_attached) ? s.tmux_attached : null;
-      if (names.length === 0 && !attached) continue;
-      combos.push({
-        host_id: s.host_id,
-        sessions: names.slice(0, PANE_MAX),
-        attached,
-        layout: sanitizeLayoutTree(paneLayoutRef.current.get(s.id) ?? null),
-      });
-    }
-    // 本次运行从没连过 SSH（只有自动本机）：保留上次清单，不写空覆盖
-    if (ids.length === 0 && !sshEverRef.current) return;
-    wsWriteChain.current = wsWriteChain.current
-      .then(() => invoke("get_workspace"))
-      .then((ws) => invoke("set_workspace", { ws: { ...ws, sessions: { last: ids, panes: combos } } }))
-      .catch(() => {});
+      // 落焦记的是 paneId（只在本会话期内有意义）；存档按 tmux 会话名记，重启后才找得回
+      let focus: string | null = null;
+      const last = viewStateRef.current.focus.get(s.id);
+      if (last && last !== "main") {
+        const pane = paneTermsRef.current.get(last);
+        if (pane?.sid === s.id && pane.name) focus = pane.name;
+      }
+      const zoom = viewStateRef.current.zoom;
+      return {
+        hostId: s.host_id,
+        title: tabNamesRef.current[s.id] ?? null,
+        tmux: attached,
+        panes: names.slice(0, PANE_MAX),
+        layout: sanitizeLayoutTree(viewStateRef.current.layout.get(s.id) ?? null),
+        zoom: zoom?.sid === s.id ? zoom.name : null,
+        focus,
+      };
+    };
+    const tabs: ArchiveTabInput[] = [];
+    let active: number | null = null;
+    const cur = sidRef.current;
+    tabEntriesRef.current.forEach((e, i) => {
+      if (e.kind === "session") {
+        tabs.push({ title: tabNamesRef.current[e.session.id] ?? null, split: null, panels: [sessionPanel(e.session)] });
+        if (e.session.id === cur) active = i;
+        return;
+      }
+      const g = e.group;
+      const main = e.members.find((m) => m.id === g.main);
+      const second = e.members.find((m) => m.id === g.second);
+      if (main && second) {
+        tabs.push({
+          title: g.name,
+          split: {
+            dir: g.dir, frac: g.frac, maximized: g.maximized,
+            focus: viewStateRef.current.groupFocus.get(g.id) === g.second ? "second" : "main",
+          },
+          panels: [sessionPanel(main), sessionPanel(second)],
+        });
+      } else if (main || second) {
+        // 成员刚走、组尚未剪除的一瞬：按还在的那一格记
+        tabs.push({ title: null, split: null, panels: [sessionPanel((main ?? second)!)] });
+      } else return;
+      if (g.main === cur || g.second === cur) active = i;
+    });
+    return { tabs, active };
   }, []);
+  // 写盘：get → 合并 → set（整取整存原子写），tabs 与由它派生的旧形状 sessions 一次
+  // 写两域。返回写链上的 Promise（受控退出前冲刷要等它落地）。未武装/挂起 = 不写。
+  const persistWorkspace = useCallback((): Promise<void> => {
+    if (!wsArmedRef.current || wsSuspendRef.current > 0) return Promise.resolve();
+    const next = buildWorkspaceTabs(collectWorkspace(), Date.now());
+    const legacy = legacySessionsOf(next.tabs);
+    const write: Promise<void> = wsWriteChain.current
+      .then(() => invoke("get_workspace"))
+      .then((ws) => invoke("set_workspace", { ws: { ...ws, tabs: next, sessions: { last: legacy.last, panes: legacy.panes } } }))
+      .then(() => { setWsArchive((cur) => (sameTabs(cur, next) ? cur : next)); })
+      .catch(() => {});
+    wsWriteChain.current = write;
+    return write;
+  }, [collectWorkspace]);
   const scheduleWsSave = useCallback(() => {
     if (wsSaveTimerRef.current !== null) window.clearTimeout(wsSaveTimerRef.current);
-    wsSaveTimerRef.current = window.setTimeout(() => { wsSaveTimerRef.current = null; writeWorkspaceSessions(); }, 1500);
-  }, [writeWorkspaceSessions]);
-  wsSaveKickRef.current = scheduleWsSave; // 排版/拖拽路径的 ref 间接层（wsSaveKickRef 声明在前）
-  useEffect(() => { writeWorkspaceSessions(); }, [sessions, writeWorkspaceSessions]);
-  // 欢迎页可见时读清单（回欢迎页也重读——与 armed 写入一致；主机已删的行由渲染侧过滤；
-  // 组合一并读出，供「重连上次会话」全量恢复。按钮以 lastSessionHosts 非空才渲染，
-  // 无需单独的就绪标记）
+    wsSaveTimerRef.current = window.setTimeout(() => { wsSaveTimerRef.current = null; void persistWorkspace(); }, 1500);
+  }, [persistWorkspace]);
+  wsSaveKickRef.current = scheduleWsSave; // 排版/缩放/落焦路径的 ref 间接层（wsSaveKickRef 声明在前）
+  // 会话集合/分屏/自定名一变即写；布局树、缩放、落焦是 ref 态，经 wsSaveKickRef 防抖补写
+  useEffect(() => { void persistWorkspace(); }, [sessions, splitGroups, tabNames, persistWorkspace]);
+  // 启动读一次存档。不再依赖「当前没有会话」：自动本机占着首屏时清单同样要就位，
+  // 命令面板的恢复入口才出得来。tabs 域优先；升级前的库、或新版本从没武装过时
+  // 盘上只有 sessions 域——换算成标签结构，入口照常出现。
   useEffect(() => {
-    if (sessions.length > 0) return;
     let dead = false;
     invoke("get_workspace")
       .then((ws) => {
         if (dead) return;
-        const sp = (ws?.sessions ?? null) as { last?: string[]; panes?: HostPaneCombo[] } | null;
-        setLastSessionHosts(sp?.last ?? []);
-        setLastWorkspaceCombos(Array.isArray(sp?.panes) ? sp!.panes! : []);
+        setWsArchive(sanitizeWorkspaceTabs(ws?.tabs ?? null) ?? legacyTabs(ws?.sessions ?? null));
       })
       .catch(() => {});
     return () => { dead = true; };
-  }, [sessions.length]);
+  }, []);
+  // 两个恢复入口的下游只认旧形状：由存档派生（主机清单按标签序去重；每主机的组合）
+  const lastSessionHosts = useMemo(() => (wsArchive ? legacySessionsOf(wsArchive.tabs).last : []), [wsArchive]);
+  const lastWorkspaceCombos = useMemo(() => (wsArchive ? legacySessionsOf(wsArchive.tabs).panes : []), [wsArchive]);
   // —— P3 会话现场恢复：欢迎页「恢复上次现场」数据源（退出快照，vault KV 加密）——
   const [restoreEntries, setRestoreEntries] = useState<RestoreEntry[]>([]);
   // 恢复进行中的全屏阻断层（用户要求）：恢复是串行建连+重放，中途点击（关标签/
@@ -5582,13 +5697,13 @@ export default function App() {
   // 聚焦某会话“上次落焦的子窗口”，返回实际聚焦的格子（主视图为 null）。
   // 单窗格优先恢复记忆格；zoom 态只认被放大的格（其余格子 display:none）；
   // 分屏、格已关、格已死、格不可见都回落主视图。focusSession 与关浮层共用，
-  // 避免 restoreTermFocus 永远聚焦主终端把 paneLastFocusRef 覆盖成 main。
+  // 避免 restoreTermFocus 永远聚焦主终端把 viewStateRef.current.focus 覆盖成 main。
   const focusTermFor = useCallback((target: string): PaneTermEntry | null => {
     const entry = termsRef.current.get(target);
     if (!entry) return null;
     let restored: PaneTermEntry | null = null;
     if (!groupOf(target)) {
-      const zoom = paneZoomRef.current;
+      const zoom = viewStateRef.current.zoom;
       if (zoom?.sid === target && zoom.name === MAIN_KEY) {
         if (!isMobilePlatform() || hwkb) entry.term.focus();
         return null;
@@ -5599,7 +5714,7 @@ export default function App() {
         ) ?? null;
       }
       if (!restored) {
-        const remembered = paneLastFocusRef.current.get(target);
+        const remembered = viewStateRef.current.focus.get(target);
         if (remembered && remembered !== "main") {
           const pane = paneTermsRef.current.get(remembered);
           if (pane && pane.alive && pane.cell.style.display !== "none") restored = pane;
@@ -5623,7 +5738,7 @@ export default function App() {
   const sendMobileKey = useCallback((data: string) => {
     const target = sidRef.current;
     if (!target) return;
-    const remembered = paneLastFocusRef.current.get(target) ?? "main";
+    const remembered = viewStateRef.current.focus.get(target) ?? "main";
     const pane = remembered === "main" ? undefined : paneTermsRef.current.get(remembered);
     const entry = pane?.alive ? pane : termsRef.current.get(target);
     if (!entry) return;
@@ -5643,7 +5758,7 @@ export default function App() {
   const assistTerm = useCallback(() => {
     const target = sidRef.current;
     if (!target) return null;
-    const remembered = paneLastFocusRef.current.get(target) ?? "main";
+    const remembered = viewStateRef.current.focus.get(target) ?? "main";
     const pane = remembered === "main" ? undefined : paneTermsRef.current.get(remembered);
     const entry = pane?.alive ? pane : termsRef.current.get(target);
     return entry?.term ?? null;
@@ -5700,7 +5815,7 @@ export default function App() {
   const assistPaste = useCallback(() => {
     const target = sidRef.current;
     if (!target) return;
-    const remembered = paneLastFocusRef.current.get(target) ?? "main";
+    const remembered = viewStateRef.current.focus.get(target) ?? "main";
     const pane = remembered === "main" ? undefined : paneTermsRef.current.get(remembered);
     const entry = pane?.alive ? pane : termsRef.current.get(target);
     if (!entry) return;
@@ -6090,7 +6205,7 @@ export default function App() {
         const entries = deriveTabEntries(sessionsRef.current, splitGroupsRef.current);
         const e = entries[a.index];
         if (!e) return false;
-        void attachSession(entryFocusSid(e, groupFocusRef.current)).catch((er) => pushToast("err", errMsg(er)));
+        void attachSession(entryFocusSid(e, viewStateRef.current.groupFocus)).catch((er) => pushToast("err", errMsg(er)));
         return true;
       }
       case "tab-cycle": {
@@ -6102,7 +6217,7 @@ export default function App() {
           : e.session.id === cur));
         if (i0 < 0) i0 = 0;
         const e = entries[(i0 + a.dir + entries.length) % entries.length];
-        void attachSession(entryFocusSid(e, groupFocusRef.current)).catch((er) => pushToast("err", errMsg(er)));
+        void attachSession(entryFocusSid(e, viewStateRef.current.groupFocus)).catch((er) => pushToast("err", errMsg(er)));
         return true;
       }
       case "tab-close": {
@@ -6401,7 +6516,7 @@ export default function App() {
     // 最大化的是另一格时点它的标签：先还原两格。否则目标格仍是 display:none，
     // 标签高亮换了、屏幕没换，focus() 落不到可见终端上（键入无落点）。
     const g = groupOf(target);
-    if (g) groupFocusRef.current.set(g.id, target);
+    if (g) viewStateRef.current.groupFocus.set(g.id, target);
     if (g?.maximized && (g.maximized === "main" ? g.main : g.second) !== target) {
       patchGroup(g.id, { maximized: null });
     }
@@ -6449,7 +6564,7 @@ export default function App() {
       const target = pane?.dataset.sid;
       if (target) {
         // 点主视图本身 = 明确选择主视图，别让上一次格子记忆把焦点抢回去
-        paneLastFocusRef.current.set(target, "main");
+        viewStateRef.current.focus.set(target, "main");
         focusSession(target);
       }
     };
@@ -6683,6 +6798,7 @@ export default function App() {
       setGroupRenamingGid(null);
       groupRenamingGidRef.current = null;
     }
+    wsArmRef.current();
     dissolveGroup(g.id);
     if (!wasActive) return;
     splitDegradedRef.current = false;
@@ -6894,9 +7010,9 @@ export default function App() {
       entry.term.dispose();
       entry.el.remove();
       termsRef.current.delete(id);
-      paneLastFocusRef.current.delete(id);
+      viewStateRef.current.focus.delete(id);
       scrollbackWarnRef.current.delete(id);
-      if (paneZoomRef.current?.sid === id) paneZoomRef.current = null;
+      if (viewStateRef.current.zoom?.sid === id) viewStateRef.current.zoom = null;
     }
     // 只解散被关会话所在的那一组；幸存者回单窗格。其它组完全不受影响。
     const g = groupOf(id);
@@ -6966,8 +7082,8 @@ export default function App() {
       entry.el.remove();
       termsRef.current.delete(id);
       subscribedRef.current.delete(id);
-      paneLastFocusRef.current.delete(id);
-      if (paneZoomRef.current?.sid === id) paneZoomRef.current = null;
+      viewStateRef.current.focus.delete(id);
+      if (viewStateRef.current.zoom?.sid === id) viewStateRef.current.zoom = null;
       dead.push(id);
     }
     if (!dead.length) return;
@@ -7067,6 +7183,13 @@ export default function App() {
     if (!quitSummary || quitBusyRef.current) return;
     quitBusyRef.current = true;
     setQuitBusy(true);
+    // 受控退出前冲刷标签结构存档：核心随后采集退出快照，两者出自同一拍——
+    // 「恢复上次现场」才能拿快照定成员、拿存档补分屏与布局（planSceneRestore）。
+    // 防抖补写若还挂着就此结算；写链卡住不得拦住退出（2s 放行）。
+    if (wsSaveTimerRef.current !== null) { window.clearTimeout(wsSaveTimerRef.current); wsSaveTimerRef.current = null; }
+    try {
+      await Promise.race([persistWorkspace(), new Promise((r) => setTimeout(r, 2000))]);
+    } catch { /* 存档失败不拦退出 */}
     // 会话收口已下沉 quit_app（shutdown_all：close_session 同口径 + 卡住强制
     // 摘表的超时预算）——FE 逐个 close 曾可能被悬挂会话卡死在退出前一步。
     try { await invoke("quit_app"); } catch { /* demo 无此命令 */ }
@@ -8393,9 +8516,10 @@ export default function App() {
         : await waitForAttempt(a.attempt_id);
       if (final.phase === "Ready" && final.session_id) {
         setLastFailed(null);
-        // 十五轮：「重连上次会话」记忆的武装点——只有用户主动建连成功才置位；
-        // 启动装载/demo 预置会话不得武装（否则 reload 即覆盖上次运行的清单）
-        lastTrackArmedRef.current = true;
+        // 标签结构存档的武装点——只有用户主动建连成功才武装；启动自动本机（localNew=
+        // false）不武装，否则一启动就用「只有一个本机标签」覆盖上次运行的结构。恢复
+        // 事务建的会话由事务收尾统一裁决（完整成功才武装），这里 wsArmRef 自己会让路。
+        if (localNew) wsArmRef.current();
         await refreshLists();
         if (intoSplit) {
           // 十三轮：右键活动标签「复制标签页到右侧/下侧」——显式参数直达（无跨点击的
@@ -8418,7 +8542,11 @@ export default function App() {
           x.attempt_id ? x.attempt_id !== attemptId : x.host_id !== host.id;
         const gatesBusy = hostKeyQueueRef.current.some(foreignGate)
           || authPromptQueueRef.current.some(foreignGate);
-        if (focusGenRef.current === gen0 && !document.hidden && document.hasFocus() && !gatesBusy) {
+        if (restoringRef.current) {
+          // 恢复事务在途：视图落位由事务收尾统一决定（多面板并行建连，谁的 Ready
+          // 先到不该决定最后停在哪个标签），这里只报一声
+          pushToast("ok", t("已连接 {0}", host.name));
+        } else if (focusGenRef.current === gen0 && !document.hidden && document.hasFocus() && !gatesBusy) {
           await attachSession(final.session_id);
           pushToast("ok", t("已连接 {0}", host.name));
         } else {
@@ -8507,116 +8635,144 @@ export default function App() {
     await refreshLists();
   };
 
-  // —— P3 会话现场恢复：欢迎页一键入口。逐条目走既有建连全流程（TOFU/双因素
-  // 原样把关，点了才连），新会话 term 挂载后先写恢复公告行、再 applyCheckpoint
-  // 重放快照（历史进滚回、可视区/光标/模式复位）。每条恢复直接持有 attempt ID：
-  // 普通连接 20s 无进展即取消；门等待不计时；取消恢复会结算在途 attempt，不留下
-  // 迟到会话。部分成功的失败条目保留，陈旧快照不被误消费。
-  const restoreScenes = async (entries: RestoreEntry[]) => {
-    if (restoringRef.current) return;
+  // —— 恢复事务（十七轮）：「恢复上次现场」与「重连上次会话」共用一套执行器 ——
+  // 「恢复什么」先由纯函数算成计划（workspace/restore.ts），这里只管照计划执行，分三步：
+  //   1 建连  不同主机并行、同主机串行（同主机并发闸本就挡着；串行保住标签按计划序
+  //           建立）。每个面板走既有建连全流程——TOFU/双因素原样把关，点了才连；普通
+  //           连接 20s 无进展即取消，门等待不计时。同主机某面板连不上，该主机剩余面板
+  //           不再尝试（连接本身有问题，不是某一格的问题）。
+  //   2 装扮  按计划序逐个面板：回填自定名 → 建终端 → 重放快照（若有）→ 主视图按名
+  //           接回 tmux → 格子逐个重开 → 播种布局 → 缩放/落焦。串行是硬约束：格子排版、
+  //           尺寸校准、布局树清洗都只认「当前活动会话」，并行会互相改写。
+  //   3 组装  全部面板结算后再组分屏（两格都成才建；先建组会让开格被「分屏模式下不可
+  //           并入面板」的防呆挡住）、排标签序、把活动标签落到计划指定的那张。
+  // 事务期间建连完成不自己切视图（createSession 认 restoringRef），视图落位只在这里
+  // 决定。两种模式的差别只有「用户能不能插手」：
+  //   scene      「恢复上次现场」带遮罩可取消。取消 = 整笔作废：关掉本次恢复建的全部
+  //              会话、不消费任何快照（未处理的留在入口里重试）。
+  //   workspace  「重连上次会话」后台进行不拦手。欢迎页起步（没有活动标签）时事务带着
+  //              视图逐个面板走；已有活动标签（命令面板入口）则只后台建终端、不切视图，
+  //              收尾时用户中途没导航过才落到计划的活动标签（§6.3 焦点纪律）。
+  // 恢复一律新建会话：既有的会话与标签原样不动、排在计划标签之前。
+  const restoringRef = useRef(false);
+  const restoreCancelRef = useRef(false);
+  const restoreAttemptsRef = useRef<Set<string>>(new Set());
+  const runRestore = async (plan: RestorePlan, mode: "scene" | "workspace"): Promise<Set<RestoreEntry> | null> => {
+    if (restoringRef.current) return null;
     restoringRef.current = true;
     restoreCancelRef.current = false;
-    setRestoring({ done: 0, total: entries.length });
-    let restored = 0;
-    const skipped: string[] = [];
-    // #26：tmux 现场恢复的失败归位——会话已被 kill（gone）与暂时没并入（failed）
-    // 分开汇总，批量恢复完一次性如实说清，不逐格弹错。
+    wsSuspendRef.current++;
+    const masked = mode === "scene";
+    const panels = plan.tabs.flatMap((tab) => tab.panels);
+    const total = planPanelCount(plan);
+    let busy = 0; // 在飞面板数
+    let settled = 0; // 已结算面板数（连上，或已判失败）
+    // 遮罩进度「正在处理 n/total」：n = 已结算数 + 在飞数（起步时在飞数还没记上，按 1 起），
+    // 全部结算后恒等于 total
+    const progress = () => {
+      if (!masked) return;
+      const done = settled >= total ? total : Math.min(total, settled + Math.max(1, busy));
+      setRestoring({ done, total });
+    };
+    // 每个面板的结算：sid = 承载它的会话（失败为 null）；ok = 面板完整恢复；gone = 主机已删
+    const out = new Map<RestorePanelSpec, { sid: string | null; ok: boolean; gone: boolean }>();
+    const created: string[] = []; // 本次恢复新建的会话（取消时全部关闭）
+    const ready: Array<{ spec: RestorePanelSpec; sid: string }> = [];
+    // #26：tmux 现场恢复的失败归位——会话已被 kill（gone）与暂时没并入（failed）分开
+    // 汇总，批量恢复完一次性如实说清，不逐格弹错。
     const paneGone: string[] = [];
     const paneFailed: string[] = [];
-    // 部分成功不能把失败条目一起清掉：此前 restored>0 就 setRestoreEntries([])，
-    // 一台连不上，另一台的现场入口也消失，失败条目本会话内再也无法重试。
-    const failedEntries: RestoreEntry[] = [];
-    let currentEntry = 0;
-    try {
-      for (let i = 0; i < entries.length; i++) {
-        currentEntry = i;
-        const e = entries[i];
-        // 异常收尾也不能丢当前/后续条目；成功消费后前移游标。
-        failedEntries.push(e);
-        if (restoreCancelRef.current) {
-          failedEntries.push(...entries.slice(i + 1));
-          break;
+    let panesOk = 0;
+    let navGen = focusGenRef.current; // 事务自己切过视图后的焦点代际；对不上 = 用户中途导航过
+    let roaming = sidRef.current === null; // 欢迎页起步：没有谁会被切视图打扰
+    const mark = (spec: RestorePanelSpec, sid: string | null, ok: boolean, gone = false) => {
+      out.set(spec, { sid, ok, gone });
+      settled++;
+      progress();
+    };
+    // 每条恢复直接持有 attempt ID：普通连接 20s 无进展即取消；门等待不计时；取消恢复
+    // 会结算在途 attempt，不留下迟到会话（KI-104）。
+    const restoreConnect = async (host: Host): Promise<{ sid: string | null; timedOut: boolean }> => {
+      let attemptId: string | null = null;
+      let closed = false;
+      let resolveSid: (sid: string | null) => void = () => {};
+      const connected = new Promise<string | null>((resolve) => { resolveSid = resolve; });
+      const close = (sid: string | null) => {
+        if (closed) return;
+        closed = true;
+        resolveSid(sid);
+      };
+      void createSession(host, false, undefined, undefined, true, {
+        onAttempt: (id) => {
+          attemptId = id;
+          restoreAttemptsRef.current.add(id);
+          // begin_connection 应答前点了取消：拿到真实 ID 后立即补取消。
+          if (restoreCancelRef.current) void invoke("cancel_connection", { attemptId: id }).catch(() => {});
+        },
+        onDone: close,
+      });
+      const t0 = Date.now();
+      let gateMs = 0;
+      let gateSince: number | null = null;
+      let timedOut = false;
+      let cancelRequested = false;
+      for (;;) {
+        const gated = hostKeyQueueRef.current.some((g) => g.attempt_id === attemptId)
+          || authPromptQueueRef.current.some((g) => g.attempt_id === attemptId);
+        const now = Date.now();
+        if (gated) {
+          if (gateSince === null) gateSince = now;
+        } else if (gateSince !== null) {
+          gateMs += now - gateSince;
+          gateSince = null;
         }
-        // 遮罩进度「正在处理 {i+1}/{total}」（审核轮：done=i 曾让单条场景恒显
-        // 「已处理 0/1」看着像卡死——改为当前正在处理的条目序号，跳过路径同在计数内）
-        setRestoring({ done: i + 1, total: entries.length });
-        const host = hosts.find((x) => x.id === e.host_id);
-        if (!host) {
-          // 主机已删不是可重试失败：入口只展示主机在场的条目，若保留会变成
-          // 永远点不到的残项。明确消费，避免依赖循环末尾的 pop 碰巧清掉。
-          failedEntries.pop();
-          skipped.push(e.host_id);
-          continue;
+        if (restoreCancelRef.current && !cancelRequested) {
+          cancelRequested = true;
+          if (attemptId) await invoke("cancel_connection", { attemptId }).catch(() => {});
         }
-        let attemptId: string | null = null;
-        let connectionSettled = false;
-        let resolveConnection: (sid: string | null) => void = () => {};
-        const connected = new Promise<string | null>((resolve) => { resolveConnection = resolve; });
-        const settleConnection = (sid: string | null) => {
-          if (connectionSettled) return;
-          connectionSettled = true;
-          resolveConnection(sid);
-        };
-        void createSession(host, false, undefined, undefined, true, {
-          onAttempt: (id) => {
-            attemptId = id;
-            restoreAttemptRef.current = id;
-            // begin_connection 应答前点了取消：拿到真实 ID 后立即补取消。
-            if (restoreCancelRef.current) void invoke("cancel_connection", { attemptId: id }).catch(() => {});
-          },
-          onDone: settleConnection,
-        });
-        const t0 = Date.now();
-        let gateMs = 0;
-        let gateSince: number | null = null;
-        let timedOut = false;
-        let cancelRequested = false;
-        for (;;) {
-          const gated = hostKeyQueueRef.current.some((g) => g.attempt_id === attemptId)
-            || authPromptQueueRef.current.some((g) => g.attempt_id === attemptId);
-          const now = Date.now();
-          if (gated) {
-            if (gateSince === null) gateSince = now;
-          } else if (gateSince !== null) {
-            gateMs += now - gateSince;
-            gateSince = null;
-          }
-          if (restoreCancelRef.current && !cancelRequested) {
-            cancelRequested = true;
-            if (attemptId) await invoke("cancel_connection", { attemptId }).catch(() => {});
-          }
-          if (!cancelRequested && !gated && now - t0 - gateMs > 20000) {
-            timedOut = true;
-            cancelRequested = true;
-            if (attemptId) await invoke("cancel_connection", { attemptId }).catch(() => {});
-          }
-          if (connectionSettled) break;
-          await Promise.race([connected, new Promise((r) => setTimeout(r, 100))]);
+        if (!cancelRequested && !gated && now - t0 - gateMs > 20000) {
+          timedOut = true;
+          cancelRequested = true;
+          if (attemptId) await invoke("cancel_connection", { attemptId }).catch(() => {});
         }
-        restoreAttemptRef.current = null;
-        const sid = await connected;
-        if (!sid || timedOut || restoreCancelRef.current) {
-          // 超时/取消时核心已经（或将）结算取消；若恰逢已 Ready，cancel_connection
-          // 的 already_ready 契约负责关闭，绝不重放一个已不属于恢复流程的迟到会话。
-          if (sid) await closeSessionForFailedRestore(sid);
-          if (timedOut) skipped.push(host.name);
-          continue;
+        if (closed) break;
+        await Promise.race([connected, new Promise((r) => setTimeout(r, 100))]);
+      }
+      if (attemptId) restoreAttemptsRef.current.delete(attemptId);
+      return { sid: await connected, timedOut };
+    };
+    // 给面板建终端。欢迎页起步（或事务正带着视图走）走 attachSession——与建连完成
+    // 落终端同一条路，新建实例的 fit 缩行对齐（realign）只在这条路上做；用户另有活动
+    // 标签时只在后台建终端、不切视图——正敲的键不会被导进新标签。
+    const mount = async (sid: string) => {
+      if (focusGenRef.current !== navGen) roaming = false;
+      if (!termsRef.current.has(sid)) {
+        if (roaming) {
+          await attachSession(sid);
+          navGen = focusGenRef.current;
+        } else {
+          await ensureSessionTerm(sid);
         }
-        const entry = await waitMountedTerminal(sid);
-        if (!entry || restoreCancelRef.current) {
-          // 挂载失败，或 Ready→挂载窗口内点了取消：都必须回收这条恢复连接，
-          // 避免留下没有快照、没有提示的裸会话。
-          await closeSessionForFailedRestore(sid);
-          if (!restoreCancelRef.current) skipped.push(host.name);
-          continue;
-        }
-        // KI-103：回填快照里的标签自定名——恢复重建的是新 sid，名字须重新附着。
-        // 同时再同步一次后端句柄：本次恢复的会话若再次受控退出，快照仍带名（同生同灭）。
-        if (e.tab_name && e.tab_name.trim()) {
-          const nm = e.tab_name.trim();
-          setTabNames((m) => ({ ...m, [sid]: nm }));
-          void invoke("set_tab_name", { sid, name: nm }).catch(() => {});
-        }
+      }
+      return waitMountedTerminal(sid);
+    };
+    const dress = async (spec: RestorePanelSpec, sid: string) => {
+      // KI-103：回填自定名——恢复重建的是新 sid，名字须重新附着；同时再同步一次后端
+      // 句柄：本次恢复的会话若再次受控退出，快照仍带名（同生同灭）。
+      const title = spec.title;
+      if (title) {
+        setTabNames((m) => ({ ...m, [sid]: title }));
+        void invoke("set_tab_name", { sid, name: title }).catch(() => {});
+      }
+      const entry = await mount(sid);
+      if (!entry) {
+        // 挂载失败：回收这条恢复连接，避免留下没有快照、没有提示的裸会话
+        if (created.includes(sid)) await closeSessionForFailedRestore(sid);
+        throw new Error("restore: terminal not mounted");
+      }
+      if (restoreCancelRef.current) throw new Error("restore: cancelled");
+      const e = spec.content;
+      if (e) {
         let when = e.saved_at;
         try { when = new Date(e.saved_at).toLocaleString(dateLocale()); } catch { /* 原样 */ }
         // 先重放再公告：applyCheckpoint 会重置缓冲（尺寸对齐+清屏），先写会被擦掉
@@ -8624,76 +8780,246 @@ export default function App() {
         entry.term.write(`\r\n\x1b[2m—— ${t("已恢复上次会话现场（快照 {0}）", when)}——\x1b[0m\r\n`);
         // R3-C-1 同修：快照网格小于当前视口时 applyCheckpoint 缩行会把内容顶出可视区
         entry.term.scrollToBottom();
-        // #26：快照只记画面，tmux 是活的远端现场——主视图按名重新接入（既有
-        // tmux_restore 链路：重连全机器 + capture-pane 补史 + 注入 attach），
-        // 面板格子按快照序逐格重开。旧快照没有这些字段，行为与之前一致。
-        // createSession 的 onDone 可早于 React 的 sessions effect（attach 里首个
-        // await 会让 effect 抢跑，但这不是契约）。直接查权威会话表；查不到时等一帧
-        // 让已提交的列表刷新落到 ref，不能因陈旧闭包跳过快照里的 tmux 恢复。
-        let s = sessionsRef.current.find((x) => x.id === sid);
-        if (!s) {
-          const listed = (await invoke("list_sessions")) as SessionInfo[];
-          s = listed.find((x) => x.id === sid);
-          if (!s) {
-            await new Promise((r) => setTimeout(r, 0));
-            s = sessionsRef.current.find((x) => x.id === sid);
-          }
-        }
-        if (s && e.tmux_session) {
-          await restoreTmuxRef.current?.(s, e.tmux_session);
-        }
-        if (s && e.tmux_panes && e.tmux_panes.length > 0) {
-          const opened: string[] = [];
-          for (const name of e.tmux_panes.slice(0, PANE_MAX)) {
-            const r = await openTmuxPaneCore(s, name, true);
-            if (r.ok) opened.push(name);
-            else if (r.gone) { if (!paneGone.includes(name)) paneGone.push(name); }
-            else if (!paneFailed.includes(name)) paneFailed.push(name);
-          }
-          // 布局树在 ui.v2.workspace 的 sessions.panes 组合里（核心快照只管终端
-          // 语义）。优先按「attach 名 + 格子名序」精确匹配该会话的组合，回退到
-          // 同主机首条；实开格子必须是布局叶子才套用（缺格时交给自动平铺）。
-          const combo = lastWorkspaceCombos.find((c) => c.host_id === e.host_id
-            && (c.attached ?? null) === (e.tmux_session ?? null)
-            && c.sessions.length === e.tmux_panes!.length
-            && c.sessions.every((n, i) => n === e.tmux_panes![i]))
-            ?? lastWorkspaceCombos.find((c) => c.host_id === e.host_id);
-          const layout = sanitizeLayoutTree(combo?.layout ?? null);
-          const want = layout ? layoutLeafKeys(layout).filter((k) => k !== MAIN_KEY) : [];
-          if (layout && opened.length > 0 && opened.every((k) => want.includes(k))) {
-            paneLayoutRef.current.set(s.id, layout);
-            if (sidRef.current === s.id) layoutTmuxPanes();
-          }
-        }
-        restored++;
-        failedEntries.pop(); // 成功条目已消费；失败/取消仍由预压项保留。
       }
-    } catch {
-      // 审核轮：恢复中途异常（重放/tmux 重接/开格任一抛出）不再外抛——外抛会跳过
-      // 下面的汇总 toast 与失败条目收窄（unhandled rejection、遮罩凭空消失无交代）。
-      // 异常条目不计 restored；当前及后续快照全部留在入口里供重试，不能凭空消费。
-      failedEntries.push(...entries.slice(currentEntry + 1));
+      // #26：快照只记画面，tmux 是活的远端现场——主视图按名重新接入（既有 tmux_restore
+      // 链路：重连全机器 + capture-pane 补史 + 注入 attach），面板格子按序逐格重开。
+      // createSession 的 onDone 可早于 React 的 sessions effect（attach 里首个 await 会让
+      // effect 抢跑，但这不是契约）。直接查权威会话表；查不到时等一帧让已提交的列表
+      // 刷新落到 ref，不能因陈旧闭包跳过 tmux 恢复。
+      let s = sessionsRef.current.find((x) => x.id === sid);
+      if (!s) {
+        const listed = (await invoke("list_sessions")) as SessionInfo[];
+        s = listed.find((x) => x.id === sid);
+        if (!s) {
+          await new Promise((r) => setTimeout(r, 0));
+          s = sessionsRef.current.find((x) => x.id === sid);
+        }
+      }
+      if (!s) return;
+      if (spec.tmux) await restoreTmuxRef.current?.(s, spec.tmux, !masked);
+      if (spec.panes.length > 0) {
+        const opened: string[] = [];
+        for (const name of spec.panes.slice(0, PANE_MAX)) {
+          const r = await openTmuxPaneCore(s, name, true);
+          if (r.ok) opened.push(name);
+          else if (r.gone) { if (!paneGone.includes(name)) paneGone.push(name); }
+          else if (!paneFailed.includes(name)) paneFailed.push(name);
+        }
+        panesOk += opened.length;
+        // 播种布局：实开格子是保存树叶子（除主视图）的子集即套用——syncLayout 会摘掉
+        // 没开成的键、权重在兄弟间重摊（全等才套用会让一格 Gone 连坐整棵树落自动
+        // 平铺）；后台标签的格子几何在切回该标签时由 layoutTmuxPanes 按播种树套用
+        const layout = sanitizeLayoutTree(spec.layout);
+        const want = layout ? layoutLeafKeys(layout).filter((k) => k !== MAIN_KEY) : [];
+        if (layout && want.length > 0 && opened.length > 0 && opened.every((k) => want.includes(k))) {
+          viewStateRef.current.layout.set(sid, layout);
+          if (sidRef.current === sid) layoutTmuxPanes();
+        }
+      }
+      // 缩放与落焦按 tmux 会话名记（paneId 只在会话期内有意义）：目标还在才记，
+      // 格子在服务器上已没了就不指向空气
+      const paneIdOf = (name: string) =>
+        [...paneTermsRef.current.values()].find((p) => p.sid === sid && p.name === name)?.paneId ?? null;
+      if (spec.zoom && (spec.zoom === MAIN_KEY || paneIdOf(spec.zoom) !== null)) {
+        viewStateRef.current.zoom = { sid, name: spec.zoom };
+        if (sidRef.current === sid) { layoutTmuxPanes(); fitTerminal(); }
+      }
+      const focusId = spec.focus ? paneIdOf(spec.focus) : null;
+      viewStateRef.current.focus.set(sid, focusId === null ? "main" : `${sid}:${focusId}`);
+    };
+    try {
+      progress();
+      // ── 1 建连 ──
+      const queues = new Map<string, RestorePanelSpec[]>();
+      for (const p of panels) {
+        const q = queues.get(p.hostId);
+        if (q) q.push(p); else queues.set(p.hostId, [p]);
+      }
+      await Promise.all([...queues].map(async ([hostId, queue]) => {
+        const host = hosts.find((x) => x.id === hostId);
+        if (!host) {
+          // 主机已删不是可重试失败：入口只展示主机在场的条目，保留会变成永远点不到
+          // 的残项——明确消费
+          for (const spec of queue) mark(spec, null, false, true);
+          return;
+        }
+        for (let i = 0; i < queue.length; i++) {
+          if (restoreCancelRef.current) return;
+          const spec = queue[i];
+          busy++;
+          progress();
+          const r = await restoreConnect(host);
+          busy--;
+          if (!r.sid || r.timedOut || restoreCancelRef.current) {
+            // 超时/取消时核心已经（或将）结算取消；若恰逢已 Ready，cancel_connection 的
+            // already_ready 契约负责关闭，绝不重放一个已不属于恢复流程的迟到会话
+            if (r.sid) await closeSessionForFailedRestore(r.sid);
+            mark(spec, null, false);
+            for (const rest of queue.slice(i + 1)) mark(rest, null, false);
+            return;
+          }
+          created.push(r.sid);
+          out.set(spec, { sid: r.sid, ok: true, gone: false });
+          settled++;
+          ready.push({ spec, sid: r.sid });
+          progress();
+        }
+      }));
+
+      // ── 2 装扮 ──
+      for (const { spec, sid } of ready) {
+        if (restoreCancelRef.current) break;
+        busy++;
+        progress();
+        try {
+          await dress(spec, sid);
+        } catch {
+          // 装扮中途异常（重放/tmux 重接/开格任一抛出）不外抛——外抛会跳过下面的汇总
+          // 与条目收窄。连接留作普通标签（不重放半截现场），该面板不计成功、条目不消费
+          out.set(spec, { sid, ok: false, gone: false });
+        }
+        busy--;
+        settled++;
+        progress();
+      }
+
+      // ── 3 组装 ──
+      if (!restoreCancelRef.current) {
+        const sidOf = (p: RestorePanelSpec) => out.get(p)?.sid ?? null;
+        const live = (p: RestorePanelSpec) => out.get(p)?.ok === true && !!sidOf(p);
+        const newIds = new Set(created);
+        const order: string[] = [];
+        // 既有标签保持当前显示序在前，计划标签的面板按计划序接在后面
+        for (const en of deriveTabEntries(sessionsRef.current, splitGroupsRef.current)) {
+          for (const id of en.kind === "session" ? [en.session.id] : en.members.map((m) => m.id)) {
+            if (!newIds.has(id) && !order.includes(id)) order.push(id);
+          }
+        }
+        for (const p of panels) {
+          const id = sidOf(p);
+          if (live(p) && id && !order.includes(id)) order.push(id);
+        }
+        tabOrderRef.current = order;
+        setSessions((cur) => applyTabOrder(cur));
+        // 落焦格：分屏取最大化格（没有则取上次落焦格），单面板标签就是它自己；选中的
+        // 那格没恢复出来时退到同标签里恢复出来的那格
+        const focusSid = (tab: RestoreTabSpec): string | null => {
+          const first = tab.split
+            ? tab.panels[(tab.split.maximized ?? tab.split.focus) === "second" ? 1 : 0]
+            : tab.panels[0];
+          if (!first) return null;
+          if (live(first)) return sidOf(first);
+          const other = tab.panels.find((p) => p !== first && live(p));
+          return other ? sidOf(other) : null;
+        };
+        for (const tab of plan.tabs) {
+          const [a, b] = tab.panels;
+          if (!tab.split || !a || !b || !live(a) || !live(b)) continue;
+          const g = createGroup(sidOf(a)!, sidOf(b)!, tab.split.dir, tab.split.frac);
+          if (!g) continue;
+          patchGroup(g.id, { name: tab.title, maximized: tab.split.maximized });
+          viewStateRef.current.groupFocus.set(g.id, focusSid(tab) ?? sidOf(a)!);
+        }
+        applyPanes();
+        fitTerminal();
+        // 活动标签：计划记得的那张（它的面板都在）→ 否则计划序里最后一张有面板成功的
+        const tabOk = (tab: RestoreTabSpec) => tab.panels.some(live);
+        const wanted = plan.active !== null ? plan.tabs[plan.active] : undefined;
+        const targetTab = wanted && tabOk(wanted) ? wanted : [...plan.tabs].reverse().find(tabOk);
+        const target = targetTab ? focusSid(targetTab) : null;
+        const gatesBusy = hostKeyQueueRef.current.length > 0 || authPromptQueueRef.current.length > 0;
+        if (target && focusGenRef.current === navGen && !document.hidden && document.hasFocus() && !gatesBusy) {
+          await attachSession(target);
+          applyPanes();
+          checkSplitWidthRef.current();
+          fitTerminal();
+          setTimeout(() => void fitTerminal(), 150);
+        }
+      }
+    } catch (e) {
+      pushToast("err", friendlyError(e));
     } finally {
+      if (restoreCancelRef.current) {
+        // 取消 = 整笔作废：本次恢复建的会话全部关掉，遮罩撤下之前收干净
+        await Promise.all(created.map((sid) => closeSessionForFailedRestore(sid).catch(() => {})));
+      }
+      wsSuspendRef.current--;
       restoringRef.current = false;
-      restoreAttemptRef.current = null;
-      setRestoring(null);
+      restoreAttemptsRef.current.clear();
+      if (masked) setRestoring(null);
     }
-    if (restoreCancelRef.current) pushToast("info", t("已取消恢复，未处理的现场仍保留，可稍后重试"));
-    if (restored > 0) pushToast("ok", t("已恢复 {0} 个会话现场", restored));
-    if (skipped.length > 0) pushToast("err", t("{0} 个现场未恢复（主机已删或连接未就绪）：{1}——未恢复的条目仍保留在上次现场入口，可重试", skipped.length, skipped.join(t("、"))));
-    if (paneGone.length > 0) pushToast("err", t("{0} 个 tmux 会话已不在服务器，已跳过：{1}", String(paneGone.length), paneGone.join(t("、"))));
-    if (paneFailed.length > 0) pushToast("err", t("{0} 个 tmux 窗格未能并入面板：{1}", String(paneFailed.length), paneFailed.join(t("、"))));
-    // 只清成功消费的条目；失败的留着才能重试（全成功时 natural 清空）
-    setRestoreEntries(failedEntries);
+    const cancelled = restoreCancelRef.current;
+    const okPanel = (p: RestorePanelSpec) => out.get(p)?.ok === true;
+    const gonePanel = (p: RestorePanelSpec) => out.get(p)?.gone === true;
+    const hostName = (p: RestorePanelSpec) => hosts.find((h) => h.id === p.hostId)?.name ?? p.hostId;
+    if (cancelled) {
+      if (masked) pushToast("info", t("已取消恢复，未处理的现场仍保留，可稍后重试"));
+    } else if (masked) {
+      const restored = panels.filter((p) => p.content && okPanel(p)).length;
+      // 部分成功不能把失败条目一起清掉：一台连不上，另一台的现场入口也会消失，
+      // 失败条目本会话内再也无法重试
+      const skipped = panels.filter((p) => p.content && !okPanel(p))
+        .map((p) => (gonePanel(p) ? p.hostId : hostName(p)));
+      if (restored > 0) pushToast("ok", t("已恢复 {0} 个会话现场", restored));
+      if (skipped.length > 0) {
+        pushToast("err", t("{0} 个现场未恢复（主机已删或连接未就绪）：{1}——未恢复的条目仍保留在上次现场入口，可重试",
+          skipped.length, skipped.join(t("、"))));
+      }
+    } else {
+      const okHosts = new Set(panels.filter(okPanel).map((p) => p.hostId));
+      const failedHosts = [...new Set(panels.filter((p) => !okPanel(p) && !gonePanel(p)).map(hostName))];
+      if (panesOk > 0) {
+        pushToast("ok", t("已恢复上次工作空间：{0} 个主机 · {1} 个 tmux 窗格", String(okHosts.size), String(panesOk)));
+      }
+      if (failedHosts.length > 0) {
+        pushToast("err", t("{0} 个主机未恢复（20 秒内未连上，或停在指纹/双因素确认）：{1}",
+          String(failedHosts.length), failedHosts.join(t("、"))));
+      }
+    }
+    if (!cancelled && paneGone.length > 0) {
+      pushToast("err", t("{0} 个 tmux 会话已不在服务器，已跳过：{1}", String(paneGone.length), paneGone.join(t("、"))));
+    }
+    if (!cancelled && paneFailed.length > 0) {
+      pushToast("err", t("{0} 个 tmux 窗格未能并入面板：{1}", String(paneFailed.length), paneFailed.join(t("、"))));
+    }
+    // 武装与落盘：一次恢复事务完整成功（全部面板恢复出来；主机已删与 tmux 会话已不在
+    // 不算失败）才武装。取消/部分成功不动盘上的结构，留给下次重试
+    if (!cancelled && panels.every((p) => okPanel(p) || gonePanel(p))) wsArmedRef.current = true;
+    // 解除挂产后补一次写：组装里的状态更新渲染时事务还在挂起期，那一拍 effect 的写
+    // 被拦下了（没武装时这里是空操作）
+    await new Promise((r) => setTimeout(r, 60));
+    void persistWorkspace();
+    if (cancelled) return null;
+    // 只消费成功（或主机已删）的条目；失败的留着才能重试
+    const consumed = new Set<RestoreEntry>();
+    for (const p of panels) if (p.content && (okPanel(p) || gonePanel(p))) consumed.add(p.content);
+    return consumed;
   };
-  const restoringRef = useRef(false);
-  const restoreCancelRef = useRef(false);
-  const restoreAttemptRef = useRef<string | null>(null);
+  // 入口一：欢迎页「恢复上次现场」——成员以退出快照为准（按钮上的条数就是它），
+  // 结构（分屏的另一半、布局、标签序）向工作空间存档借
+  const restoreScenes = async (entries: RestoreEntry[]) => {
+    const consumed = await runRestore(planSceneRestore(wsArchive, entries), "scene");
+    if (consumed) setRestoreEntries((cur) => cur.filter((e) => !consumed.has(e)));
+  };
+  // 入口二：「重连上次会话」——照存档逐标签重建，不带滚回内容
+  const restoreLastWorkspace = async () => {
+    const plan = planWorkspaceRestore(wsArchive);
+    if (plan) await runRestore(plan, "workspace");
+  };
+  // DEV 探针（release 剔除）：命令面板的「重连上次会话」只在没有远端标签时列出，demo
+  // 预置又都是远端标签——spec 113 要验「已有活动标签时后台恢复、既有标签不动」，
+  // 真实域靠启动自动本机标签占着首屏进入这条路径，demo 里经此直接调入口
+  if (import.meta.env.DEV) {
+    (window as unknown as { __t_workspace?: { reconnect: () => void } }).__t_workspace = {
+      reconnect: () => { void restoreLastWorkspace(); },
+    };
+  }
 
   const cancelRestore = () => {
     restoreCancelRef.current = true;
-    const id = restoreAttemptRef.current;
-    if (id) void invoke("cancel_connection", { attemptId: id }).catch(() => {});
+    for (const id of restoreAttemptsRef.current) {
+      void invoke("cancel_connection", { attemptId: id }).catch(() => {});
+    }
   };
 
   // §302/§6.2：等待中可取消——终态经核心串行裁决，已取消只在核心确认后呈示。
@@ -8792,51 +9118,97 @@ export default function App() {
   paneReconnectRef.current = (s) => { void reconnectSession(s); };
 
   // ---- tmux 联动（恢复现场轮）：对用户的唯一承诺是「远端现场，断线也丢不了」----
-  // 恢复 = 重连全机器 + capture-pane 补史（写入本地 scrollback）+ 注入 attach，
-  // 一个按钮一次点击。auto=true（勾了「下次自动」的断线重连）时静默进行，失败
-  // 不打扰；核心侧注入带 2s 敲键守卫，绝不插队进用户正在输入的命令行。
+  // 恢复 = 重连全机器 + capture-pane 补史（写入本地 scrollback）+ 接入，一个按钮一次
+  // 点击。auto=true（勾了「下次自动」的断线重连）时静默进行，失败不打扰；核心侧
+  // 注入带 2s 敲键守卫，绝不插队进用户正在输入的命令行。
+  // 怎么接入（已在目标 / 只指挥本视图自己的客户端 switch-client / 向主 PTY 注入首次
+  // attach）由核心按服务器清单裁决；这里只认回执——confirmed 才说「已恢复现场」，
+  // 未确认如实转述原因。文案先于事实（命令一发出就报成功）正是「标签被切错却提示
+  // 已接入」的温床。
   const [tmuxBusy, setTmuxBusy] = useState<string | null>(null);
-  const attachTmux = (s: SessionInfo, name: string, windows: number, history: string | null, auto: boolean) => {
-    const go = () => {
-      invoke("tmux_attach", { sid: s.id, session: name, auto })
-        .then(() => {
-          updateTmuxPrefs((p) => ({ ...p, last: { ...p.last, [s.host_id]: name } }));
-          pushToast("ok", t("已恢复现场（tmux {0} · {1} 个窗口）", name, String(windows)));
-          // 七轮 A7-3：快接钮文案读 sessions[].tmux_attached，核心侧已置位但事件
-          // 通道不带该字段——不主动对账就要等下一拍 3s 轮询，toast 与钮文案脱节
-          // 最多 3s（实测 2.47s）。这里立刻拉一次列表（失败无害，轮询兜底）
-          void refreshListsRef.current();
-        })
-        .catch((e) => { if (!auto) pushToast("err", friendlyError(e)); });
-    };
+  const attachTmux = (
+    s: SessionInfo, name: string, windows: number, history: string | null, auto: boolean,
+    onOutcome?: (out: TmuxAttachOutcome) => void,
+  ): Promise<TmuxAttachOutcome | null> => {
+    // onOutcome：接入结论的提示交给调用方（新建会话要把「已创建」和接入结果并成
+    // 一句）；被拒/出错也交过去（confirmed=false + 原因），调用方拿 null
+    const go = () => invoke("tmux_attach", { sid: s.id, session: name, auto })
+      .then((out) => {
+        if (onOutcome) onOutcome(out);
+        else if (out.confirmed) pushToast("ok", t("已恢复现场（tmux {0} · {1} 个窗口）", out.session, String(windows)));
+        else if (!auto && out.note) pushToast("info", out.note);
+        if (!out.confirmed) {
+          // 迟到的接入（前台程序退出后 shell 才读到 attach 行）靠补探针对账进记录
+          scheduleTmuxProbeFollow(s.id, TMUX_FOLLOW_UNCONFIRMED);
+        }
+        // 七轮 A7-3：快接钮文案读 sessions[].tmux_attached，核心侧已置位但事件
+        // 通道不带该字段——不主动对账就要等下一拍 3s 轮询，toast 与钮文案脱节
+        // 最多 3s（实测 2.47s）。这里立刻拉一次列表（失败无害，轮询兜底）
+        void refreshListsRef.current();
+        return out;
+      })
+      .catch((e) => {
+        // 下发前复查被拒 / 链路出错：也是一份回执（confirmed=false + 原因）——有调用方
+        // 就交给它并成一句话，没有就提示。规则拒绝（同一会话不做两路视图）即使是
+        // 自动恢复也说一句：静默会让人以为自动恢复失灵；其余失败自动模式保持安静
+        const note = friendlyError(e);
+        if (onOutcome) onOutcome({ confirmed: false, session: name, note });
+        else if (!auto) pushToast("err", note);
+        else if (isViewConflict(e)) pushToast("info", note);
+        return null;
+      });
     // 二段式：先补史再 attach——attach 后 tmux 立刻重绘整屏，必须先把近史写进
     // 本地 scrollback（capture-pane 行以 \n 分隔，xterm 需要 \r\n 防阶梯）。
     if (history && history.trim()) {
       const term = termsRef.current.get(s.id)?.term;
       if (term) {
         const body = "\r\n" + history.replace(/\r?\n/g, "\r\n");
-        term.write(body.endsWith("\r\n") ? body : body + "\r\n", go);
-        return;
+        return new Promise<TmuxAttachOutcome | null>((resolve) => {
+          term.write(body.endsWith("\r\n") ? body : body + "\r\n", () => { resolve(go()); });
+        });
       }
     }
-    go();
+    return go();
   };
-  const restoreTmuxScene = async (s: SessionInfo, name?: string, auto = false) => {
-    if (tmuxRestoringRef.current.has(s.id)) return;
+  // 回执：TmuxAttachOutcome = 核心给了接入结论（confirmed，或没接上的原因 note；被拒与
+  // 出错也并成它，调用方只需认 confirmed 与 note）；null = 出错/被拒且没有调用方（已
+  // 提示）；undefined = 没有可恢复的目标，或同一标签的恢复正在途（本次让路）。
+  const restoreTmuxScene = async (
+    s: SessionInfo, name?: string, auto = false,
+    onOutcome?: (out: TmuxAttachOutcome | undefined) => void,
+  ): Promise<TmuxAttachOutcome | null | undefined> => {
+    // 同一标签的恢复正在途：本次让路（在途那次会给出结论）；要结论的调用方拿到
+    // undefined，由它自己把「没有接入」说清楚
+    if (tmuxRestoringRef.current.has(s.id)) {
+      onOutcome?.(undefined);
+      return undefined;
+    }
     tmuxRestoringRef.current.add(s.id);
     if (!auto) setTmuxBusy(s.id);
     try {
+      // 不带名字 = 恢复**这个视图**接着过的会话（核心按视图记的绑定，没接过就不接）；
+      // 带名字 = 用户点名（断线横幅 / 快接菜单 / 命令面板 / 启动恢复的快照）。
       const plan = await invoke("tmux_restore", { sid: s.id, session: name ?? null });
       if (plan.target) {
-        attachTmux(s, plan.target.name, plan.target.windows, plan.history, auto);
-      } else if (!auto && (name !== undefined || plan.sessions.length === 0)) {
-        // 目标已不在（会话被 kill/过期清单，或快照里记的 tmux 会话已消失）：
-        // 静默回退普通终端，如实说一句不弹错。未指定名字的自动探测保持安静——
-        // 多会话并存时该走选择器，不能误报「已不在」。
-        pushToast("info", t("远端会话已不在（可能已被关闭）——已回到普通终端"));
+        return await attachTmux(s, plan.target.name, plan.target.windows, plan.history, auto, onOutcome);
       }
+      // 目标已不在（点名的会话被 kill、快照里记的会话已消失）：静默回退普通终端，
+      // 如实说一句不弹错；自动恢复保持安静（没接过 tmux 的标签没有绑定本是常态）。
+      if (!auto) {
+        if (onOutcome) onOutcome(undefined);
+        else pushToast("info", t("远端会话已不在（可能已被关闭）——已回到普通终端"));
+      }
+      return undefined;
     } catch (e) {
-      if (!auto) pushToast("err", friendlyError(e));
+      // 规划期被拒（核心在补史**之前**就拒的准入：同一会话不做两路视图等——终端里
+      // 不留被拒会话的近史）或链路出错：也是一份回执（confirmed=false + 原因）。有
+      // 调用方就交给它并成一句话，没有就提示（规则拒绝在自动恢复里也说一句，
+      // 与 attachTmux 同口径）
+      const note = friendlyError(e);
+      if (onOutcome) onOutcome({ confirmed: false, session: name ?? "", note });
+      else if (!auto) pushToast("err", note);
+      else if (isViewConflict(e)) pushToast("info", note);
+      return null;
     } finally {
       tmuxRestoringRef.current.delete(s.id);
       if (!auto) setTmuxBusy(null);
@@ -8867,18 +9239,32 @@ export default function App() {
 
   // tmux 快接菜单（工具栏钮）：主动接入的唯一常驻入口。开菜单重探一发（静默探
   // 测每会话只打一发，清单可能陈旧；exec_fresh 独立通道零屏污染）；点选走恢复
-  // 现场同链路（补史→attach/switch-client，prefs.last 同步记录）。
+  // 现场同链路（补史→接入）。接入结论由调用方按回执说话（onOutcome），没给就按
+  // 默认文案提示。
   const refreshTmuxList = (s: SessionInfo) => {
     invoke("tmux_probe", { sid: s.id })
       .then((st: TmuxStatus) => {
         setSessions((cur) => applyTabOrder(cur.map((x) => (x.id === s.id ? { ...x, tmux: st } : x))));
+        // 顺手拉一次会话清单：菜单行上「另一标签」的标注读的是别的标签此刻接着
+        // 什么（3s 轮询的快照）——开菜单这一刻对齐一次，少拿陈旧快照标人
+        void refreshListsRef.current();
       })
       .catch(() => { /* 探测失败保留旧清单，不打扰 */ });
   };
-  const pickTmuxSession = (s: SessionInfo, name: string) => {
+  const pickTmuxSession = (
+    s: SessionInfo, name: string, onOutcome?: (out: TmuxAttachOutcome | undefined) => void,
+  ) => {
     setTmuxMenu(false);
-    void restoreTmuxScene(s, name);
+    return restoreTmuxScene(s, name, false, onOutcome);
   };
+  // 跨标签标注：同一主机的另一个标签（活着的）此刻正在主视图或面板格子里看这个
+  // 会话。同一主机的标签共用一个 tmux 服务器，「哪个标签看哪个会话」是核心按视图
+  // 记的事实（tmux_attached / panes），这里只读不记。只做标注——拦不拦由核心按
+  // 服务器清单裁决（这里可能滞后），被拒时核心的文案说得出在哪个标签。
+  const tmuxViewedElsewhere = (s: SessionInfo, name: string): boolean =>
+    sessionsRef.current.some((o) => o.id !== s.id && o.kind === "ssh" && o.host_id === s.host_id
+      && (o.state === "Connected" || o.state === "Reconfirming")
+      && (o.tmux_attached === name || (o.panes ?? []).some((p) => p.alive && p.tmux_session === name)));
   // 面板中的会话一键切主视图（找茬四轮 D6）：收齐同名窗格再走既有接入链——此前
   // 菜单行 disabled+「先关窗格」，切回主视图要两跳。格是纯视图（detach 零损失可
   // 随时重开），收格后终态单视图，落在面板双向防呆（不许两路并存）允许侧。
@@ -8898,7 +9284,7 @@ export default function App() {
 
   // ---- 新建 tmux 会话（快接菜单作曲行）：远端 new-session -d，建好按目标落位 ----
   // 名字白名单/同名预检在 core；这里管 UX：成功=关作曲行+刷清单+走目标链路
-  // （main=pickTmuxSession 既有 attach/switch 二段式；panel=openTmuxPaneCore 直接
+  // （main=pickTmuxSession 接入链，接入结果按回执说话；panel=openTmuxPaneCore 直接
   // 开格——建好即 attach 主视图的话「＋面板」对主视图会话是禁用的，新会话再也
   // 进不了面板）；失败=错误就地 role=alert，作曲行保持打开可改可重提。
   const [tmuxCreateOpen, setTmuxCreateOpen] = useState(false);
@@ -8933,8 +9319,17 @@ export default function App() {
         // 建都建成了，开格失败不再弹第二条——清单里能看见它，重开菜单点「＋面板」即可
         void openTmuxPaneCore(s, name, false);
       } else {
-        pickTmuxSession(s, name);
-        pushToast("ok", t("已创建并接入 tmux 会话「{0}」", name));
+        // 「建成」与「接入」是两件事，文案不能先于事实：接入被拒/让路/未确认时
+        // 各自如实说（核心的回执带原因），成功文案用核心确认的会话名
+        void pickTmuxSession(s, name, (out) => {
+          if (!out) {
+            pushToast("info", t("已创建 tmux 会话「{0}」，但没有接进主视图——可在 tmux 菜单里点选接入", name));
+          } else if (out.confirmed) {
+            pushToast("ok", t("已创建并接入 tmux 会话「{0}」", out.session));
+          } else {
+            pushToast("info", t("已创建 tmux 会话「{0}」——{1}", name, out.note ?? t("tmux 尚未确认本视图接入")));
+          }
+        });
       }
     } catch (e) {
       setTmuxCreateErr(friendlyError(e));
@@ -8986,95 +9381,6 @@ export default function App() {
     void openTmuxPaneCore(s, name, false);
   };
 
-  // ---- 工作空间轮：重启级组合恢复 ——「重连上次会话」升级为全量恢复 ----
-  // 逐台并行建连（restoreScenes 同款 tick 等待），连上即开格不等其他主机（一台
-  // 关机的老机器不能拖累健康主机的格子干等 20s）；门（指纹/双因素）挂在本主机上
-  // 时暂停计时——门按用户节奏走，20s 是给「连不上」的不是给「人在核对指纹」的。
-  // Connected 后按保存序逐格开（openTmuxPaneCore quiet）→ 该主机格子全部就绪后
-  // 一次性播种布局树（时序关键：边开边播种会被 syncLayout 反复摘未开键、空间还
-  // 给兄弟，最终权重退化）→ 主视图 attach 静默恢复（restoreTmuxScene auto，复用
-  // 2s 敲键守卫链）。任何一台/一格失败只跳过并汇总，不中断其他主机。
-  const wsRestoreRef = useRef(false);
-  const layoutLeafKeys = (n: PaneNode | null, acc: string[] = []): string[] => {
-    if (!n) return acc;
-    if (n.kids) { for (const k of n.kids) layoutLeafKeys(k, acc); return acc; }
-    acc.push(n.key);
-    return acc;
-  };
-  const restoreLastWorkspace = async () => {
-    if (wsRestoreRef.current || restoringRef.current) return;
-    wsRestoreRef.current = true;
-    restoringRef.current = true; // 与「恢复上次现场」互斥（两条批量建连路径不得交叉）
-    let hostsOk = 0, panesOk = 0;
-    const hostsSkipped: string[] = [];
-    const goneNames: string[] = [];
-    const failedNames: string[] = [];
-    try {
-      const rows = lastSessionHosts
-        .map((hid) => hosts.find((h) => h.id === hid))
-        .filter((h): h is Host => !!h);
-      if (rows.length === 0) return;
-      const seeds = rows.map(async (host) => {
-        const before = new Set(sessionsRef.current.map((x) => x.id));
-        void createSession(host);
-        const t0 = Date.now();
-        let sf: SessionInfo | null = null;
-        for (;;) {
-          const fresh = sessionsRef.current.find((x) => !before.has(x.id) && x.host_id === host.id);
-          if (fresh && fresh.state === "Connected") { sf = fresh; break; }
-          if (fresh && fresh.state === "Closed") break;
-          // 门按 host_id 归属（ProxyJump 跳板门是跳板 host_id，属罕见的漏计场景：
-          // 跳板门挂起时照常计时，到点按未就绪跳过）；建连失败不建标签（attempt
-          // 未过门），只能等满计时按「未就绪」跳过
-          const gated = hostKeyQueueRef.current.some((g) => g.host_id === host.id)
-            || authPromptQueueRef.current.some((g) => g.host_id === host.id);
-          if (!gated && Date.now() - t0 > 20000) break;
-          await new Promise((r) => setTimeout(r, 250));
-        }
-        if (!sf) { hostsSkipped.push(host.name); return; }
-        hostsOk++;
-        const combo = lastWorkspaceCombos.find((c) => c.host_id === host.id);
-        if (!combo) return;
-        // 顺序 await 开格（PANE_MAX 上限内）；后台标签的格子几何在切回该标签时
-        // 由 layoutTmuxPanes 按播种树套用
-        const opened: string[] = [];
-        for (const name of combo.sessions.slice(0, PANE_MAX)) {
-          const r = await openTmuxPaneCore(sf, name, true);
-          if (r.ok) opened.push(name);
-          else if (r.gone && !goneNames.includes(name)) goneNames.push(name);
-          else if (!failedNames.includes(name)) failedNames.push(name);
-        }
-        panesOk += opened.length;
-        // 播种布局：实开格子是保存树叶子（除主视图）的子集即套用——syncLayout 会
-        // 摘掉没开成的键、权重在兄弟间重摊（全等才套用的旧条件会让一格 Gone 连坐
-        // 整棵树落自动平铺，其余格子的自定义布局白白丢弃）
-        const layout = sanitizeLayoutTree(combo.layout ?? null);
-        const want = layout ? layoutLeafKeys(layout).filter((k) => k !== MAIN_KEY) : [];
-        if (layout && want.length > 0 && opened.length > 0 && opened.every((k) => want.includes(k))) {
-          paneLayoutRef.current.set(sf.id, layout);
-          if (sidRef.current === sf.id) layoutTmuxPanes();
-        }
-        if (combo.attached && !sf.tmux_attached) {
-          const sfn = sessionsRef.current.find((x) => x.id === sf.id);
-          if (sfn) void restoreTmuxScene(sfn, combo.attached, true);
-        }
-      });
-      await Promise.all(seeds);
-    } finally {
-      wsRestoreRef.current = false;
-      restoringRef.current = false;
-    }
-    if (panesOk > 0) pushToast("ok", t("已恢复上次工作空间：{0} 个主机 · {1} 个 tmux 窗格", String(hostsOk), String(panesOk)));
-    if (hostsSkipped.length > 0) {
-      pushToast("err", t("{0} 个主机未恢复（20 秒内未连上，或停在指纹/双因素确认）：{1}", String(hostsSkipped.length), hostsSkipped.join(t("、"))));
-    }
-    if (goneNames.length > 0) {
-      pushToast("err", t("{0} 个 tmux 会话已不在服务器，已跳过：{1}", String(goneNames.length), goneNames.join(t("、"))));
-    }
-    if (failedNames.length > 0) {
-      pushToast("err", t("{0} 个 tmux 窗格未能并入面板：{1}", String(failedNames.length), failedNames.join(t("、"))));
-    }
-  };
   // 关格：只拆客户端通道（detach），tmux 会话与其中进程继续运行。先收格再通知核心——
   // 后端关通道可能卡在写锁上（远端停读时的写入），界面不该陪着等；核心侧已不存在
   // （掉线摘除/重建换装）同样照常收格。关闭时刻记入 paneClosedRef——在途的旧快照
@@ -9709,9 +10015,12 @@ export default function App() {
           // 已在面板格子里的会话不能切进主视图（同一会话不做两路视图）：不列出，
           // 免得点了只换来一条防呆报错（快接钮菜单是禁用并写明原因）
           if ((active.panes ?? []).some((p) => p.tmux_session === ms.name)) continue;
+          // 另一标签正在看：照常列出并标注（核心才是权威，点了由核心裁决）
+          const elsewhere = tmuxViewedElsewhere(active, ms.name);
           items.push({
             id: "tmux-" + ms.name, group: t("当前会话"),
-            title: t("切换到 tmux 会话：{0}（{1} 窗口）", ms.name, String(ms.windows)),
+            title: t("切换到 tmux 会话：{0}（{1} 窗口）", ms.name, String(ms.windows))
+              + (elsewhere ? ` · ${t("另一标签正在查看")}` : ""),
             keywords: `tmux ${ms.name} attach 恢复 现场`,
             run: () => { void restoreTmuxScene(active, ms.name); },
           });
@@ -10283,7 +10592,7 @@ export default function App() {
               const active = group ? groupActive : sid === sess?.id;
               // 组标签的 data-sid/操作对象 = 当前焦点成员（点它就能回到该格）
               const rep = group
-                ? (groupActive ? sid! : groupFocusRef.current.get(group.id) ?? group.main)
+                ? (groupActive ? sid! : viewStateRef.current.groupFocus.get(group.id) ?? group.main)
                 : sess!.id;
               const repSession = members.find((m) => m.id === rep) ?? members[0];
               // 状态点：组取最差成员——按会话状态显式排（见 sessionStateRank），
@@ -10637,6 +10946,7 @@ export default function App() {
               paneNames={(current.panes ?? []).map((p) => p.tmux_session)}
               paneCapReached={(current.panes ?? []).length >= PANE_MAX}
               splitActive={!!splitPanes}
+              isViewedElsewhere={(name) => tmuxViewedElsewhere(current, name)}
               compact
             />
           )}
@@ -10755,6 +11065,7 @@ export default function App() {
             paneNames={(current.panes ?? []).map((p) => p.tmux_session)}
             paneCapReached={(current.panes ?? []).length >= PANE_MAX}
             splitActive={!!splitPanes}
+            isViewedElsewhere={(name) => tmuxViewedElsewhere(current, name)}
             renderTmuxQuick={!focusMode}
             onRefreshTmux={() => refreshTmuxList(current)}
           />
@@ -11066,26 +11377,28 @@ export default function App() {
             })()}
           </div>
           {current?.state === "Disconnected" && !splitPanes && (() => {
-            // tmux 联动三态（恢复现场轮）：① 有最后 attach 记录或唯一会话 → 单键
-            // 「恢复现场」；② 首次见 tmux（未教过）或多个会话 → 内联挑选列表；
-            // ③ 无 tmux / 全不可知 → 原样「重连恢复」。教学只在最疼的时刻出现
-            // 一次，点「仅重连/不用了」30 天内不再问。
+            // tmux 联动（恢复现场轮）的断线横幅，按事实分三种：
+            //  ① 本视图有现场——断开前接着的会话是核心按**视图**记的绑定
+            //     （SessionInfo.tmux_bound，清单证实它还在；清单读不到时按记录）→
+            //     单键「恢复现场」；
+            //  ② 没有现场、但远端有会话在跑 → 内联挑选（恰一个时同①的布局，文案是
+            //     教学）——接哪个由用户点，不替用户认领；
+            //  ③ 远端没有 tmux / 全不可知 → 原样「重连恢复」。
+            // 教学只在最疼的时刻出现一次，点「仅重连/不用了」30 天内不再问；有现场
+            // 的横幅不受压制。绑定只认核心的（同主机两个标签各有各的现场）——此前
+            // 前端按主机另记一条「最后接入」，两个标签共用一条，正是串标签的源头。
             const tm = current.kind === "ssh" ? (current.tmux ?? null) : null;
-            const last = tmuxPrefs.last[current.host_id];
+            const bound = current.kind === "ssh" ? (current.tmux_bound ?? null) : null;
+            const known = tm?.available === true;
+            const listed = known ? (tm?.sessions ?? []) : [];
+            // 清单证实绑定的会话已不在（被关、或离开期间改了名）：没有现场可恢复，
+            // 不认领——改了名的那个作为「远端在跑的会话」出现在②里，照常可点
+            const scene = bound && (!known || listed.some((x) => x.name === bound)) ? bound : null;
             const declinedAt = tmuxPrefs.declined[current.host_id];
-            // 「不用了」30 天内整体压掉 tmux 横幅（回到普通重连形态）——教学只在
-            // 最疼的时刻出现一次；用户用过后（last 在）则永远不再算「教学」
-            const suppressed = !last && !!declinedAt && Date.now() - declinedAt < 30 * 86400e3;
-            const live = tm?.available && !suppressed ? tm.sessions : [];
-            const teach = live.length > 0 && !last;
-            const pick = (() => {
-              if (last) {
-                if (!live.length || live.some((x) => x.name === last)) return last;
-                if (live.length === 1) return live[0].name;
-                return null;
-              }
-              return live.length === 1 ? live[0].name : null;
-            })();
+            const suppressed = !scene && !!declinedAt && Date.now() - declinedAt < 30 * 86400e3;
+            const live = suppressed ? [] : listed;
+            const teach = live.length > 0 && !scene;
+            const pick = scene ?? (live.length === 1 ? live[0].name : null);
             const autoOn = tmuxPrefs.auto.has(current.host_id);
             const reconnectOnly = () => {
               if (teach) updateTmuxPrefs((p) => ({ ...p, declined: { ...p.declined, [current.host_id]: Date.now() } }));
@@ -11125,7 +11438,7 @@ export default function App() {
                         {t("重连后进入重确认——旧现场待核实，可继续操作")}
                       </div>
                     </>
-                  ) : live.length > 1 ? (
+                  ) : live.length > 0 ? (
                     <>
                       <div className="dim" style={{ fontSize: "calc(12px * var(--ui-font-scale))", marginTop: 4 }}>
                         {t("检测到远端有 tmux 会话在运行（{0}）——里面的程序没停。", liveNames)}
