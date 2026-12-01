@@ -57,7 +57,7 @@ No code-signing certificate is behind these builds, so the OS warns on first lau
 - **Broadcast input** — type once, send to many sessions (iTerm-style); paste and rerun never broadcast.
 - **Output triggers** — regex rules fire a notification or an approval-gated key sequence; never silent auto-execution.
 - **Monitoring** — a per-session resource bar plus a full-screen multi-server dashboard (CPU/mem/disk/net, Ascend NPU); opt-in sampling, local machine via native APIs.
-- **SFTP + transfer queue** — cancel, retry, re-verify unknown outcomes, reveal-in-explorer / open on completion.
+- **SFTP + transfer queue** — browse, upload/download, create folders, rename, delete; cancel, retry, re-verify unknown outcomes, reveal-in-explorer / open on completion.
 - **Themes & readability** — 17 palette families (light/dark) incl. Eye Care and E Ink; UI font scale 80–125%, two density levels, 13 terminal fonts; per-cell 4.5:1 contrast guard.
 - **Terminal quality** — Unicode 11 widths (CJK/emoji aligned), sixel & iTerm2 inline images, OSC 52 clipboard policy, clickable file paths, macOS IME fixes.
 - **Session restore** — encrypted snapshots on clean exit, replayed on next start through the full TOFU/2FA flow.
