@@ -13,7 +13,7 @@ TinySSH：人机协同终端（Tauri v2 桌面应用）——SSH 客户端 + 一
 ```bash
 # 前端 demo（纯浏览器，无需 Rust）
 cd ui && npm ci && npm run dev        # http://localhost:5183
-npm test                              # UI 套件 109 spec / 2725 断言（headless；109 spec / 2725 由 CI Linux runner 实证，run 46638278979，含 spec 112、115、116、117）
+npm test                              # UI 套件 110 spec / 2733 断言（headless；110 spec / 2733 由 CI Linux runner 实证，run 46650208852，含 spec 112、115、116、117、118）
 npm run build                         # tsc + vite build
 
 # 桌面 / Rust
