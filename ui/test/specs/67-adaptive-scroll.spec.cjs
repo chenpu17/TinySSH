@@ -248,18 +248,28 @@ module.exports = {
           deltaY: -1, deltaMode: 1, clientX: 500, clientY: 300, bubbles: true, cancelable: true,
         }));
       const reports = () => (events.join("").match(/\x1b\[<64;/g) || []).length;
+      // 排空是 16ms 一拍的计时器链：CI 负载下会晚拍，固定等待会读到「还差一条」的
+      // 半路值（曾红「期望 8 实得 7」并把尾条算进慢速段，连带「[1,2,3]→[2,3,4]」）。
+      // 轮询到目标再断言，上限仍由「等稳定后不得多出第 9 条」钉住。
+      const waitFor = async (pred, ms = 3000) => {
+        const dl = performance.now() + ms;
+        while (!pred() && performance.now() < dl) await sleep(20);
+        return pred();
+      };
       for (let i = 0; i < 30; i++) fire();
       const sync = reports();
-      await sleep(60);
+      await waitFor(() => reports() >= 1, 1500);
       const early = reports();
-      await sleep(240);
+      await waitFor(() => reports() >= 8, 3000);
+      // 队列上限 8：等到稳定（多等几拍）仍须恰好 8，多一条即上限失守
+      await sleep(150);
       const burst = reports();
-      // 慢速滚动（间隔远大于 16ms）：每次滚轮应立即 1:1 发出，不排队
+      // 慢速滚动（间隔远大于 16ms）：队列已空，每次滚轮应立即 1:1 发出，不排队
       events.length = 0;
       const slow = [];
       for (let i = 0; i < 3; i++) {
         fire();
-        await sleep(50);
+        await waitFor(() => reports() >= i + 1, 1500);
         slow.push(reports());
       }
       term.write("\x1b[?1000l\x1b[?1006l");
@@ -273,7 +283,7 @@ module.exports = {
       };
     });
     ck.eq("真实 xterm：同一任务内连发滚轮不得同步写出", real.sync, 0);
-    ck.eq("真实 xterm：节流泵已开始排空（60ms 内至少 1 条）", real.early >= 1, true);
+    ck.eq("真实 xterm：节流泵已开始排空（首条异步发出）", real.early >= 1, true);
     ck.eq("真实 xterm：甩动超出队列上限，只发最新 8 条", real.burst, 8);
     ck.eq("真实 xterm：慢速滚动仍逐条立即发出（1:1）",
       JSON.stringify(real.slow), JSON.stringify([1, 2, 3]));
