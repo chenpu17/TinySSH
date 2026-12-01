@@ -299,6 +299,10 @@ pub struct SessionHandle {
     /// 本是前端纯内存态、按 sid 键控，恢复重建新 sid 后丢失；落到句柄后随退出快照
     /// （RestoreEntry.tab_name）带走，恢复回填。None=未改名（展示退回 host_name）。
     pub tab_name: StdMutex<Option<String>>,
+    /// 本地终端建会话时选的 shell 可执行路径（仅 local 会话；None=默认解析）。
+    /// 写入 `SessionInfo.local_shell` 与退出快照：工作空间存档据此记住每个本机标签
+    /// 用的 shell，恢复时原样新开（本地终端一等公民轮）。
+    pub local_shell: StdMutex<Option<String>>,
     pub channel: Arc<dyn ChannelHandle>,
     pub screen: AsyncMutex<Screen>,
     pub output_tx: broadcast::Sender<OutputEvent>,
@@ -466,6 +470,7 @@ impl SessionHandle {
             kind,
             created_at: chrono::Utc::now(),
             tab_name: StdMutex::new(None),
+            local_shell: StdMutex::new(None),
             channel,
             screen: AsyncMutex::new(screen),
             output_tx,

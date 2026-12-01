@@ -5320,6 +5320,7 @@ export default function App() {
       return {
         hostId: s.host_id,
         title: tabStateRef.current.names[s.id] ?? null,
+        shell: s.kind === "local" ? s.local_shell ?? null : null,
         tmux: attached,
         panes: names.slice(0, PANE_MAX),
         layout: sanitizeLayoutTree(viewStateRef.current.layout.get(s.id) ?? null),
@@ -8671,7 +8672,8 @@ export default function App() {
     };
     // 每条恢复直接持有 attempt ID：普通连接 20s 无进展即取消；门等待不计时；取消恢复
     // 会结算在途 attempt，不留下迟到会话（KI-104）。
-    const restoreConnect = async (host: Host): Promise<{ sid: string | null; timedOut: boolean }> => {
+    // shell：本机面板建会话时选的 shell（存档/快照按标签记）；null = 默认解析
+    const restoreConnect = async (host: Host, shell: string | null): Promise<{ sid: string | null; timedOut: boolean }> => {
       let attemptId: string | null = null;
       let closed = false;
       let resolveSid: (sid: string | null) => void = () => {};
@@ -8681,7 +8683,7 @@ export default function App() {
         closed = true;
         resolveSid(sid);
       };
-      void createSession(host, false, undefined, undefined, true, {
+      void createSession(host, false, undefined, shell ?? undefined, true, {
         onAttempt: (id) => {
           attemptId = id;
           restoreAttemptsRef.current.add(id);
@@ -8827,7 +8829,7 @@ export default function App() {
           const spec = queue[i];
           busy++;
           progress();
-          const r = await restoreConnect(host);
+          const r = await restoreConnect(host, spec.shell);
           busy--;
           if (!r.sid || r.timedOut || restoreCancelRef.current) {
             // 超时/取消时核心已经（或将）结算取消；若恰逢已 Ready，cancel_connection 的

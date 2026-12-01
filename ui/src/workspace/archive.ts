@@ -30,6 +30,8 @@ export interface ArchivePanelInput {
   zoom: string | null;
   /** 上次落焦的 tmux 会话名；null = 主视图 */
   focus: string | null;
+  /** 本机面板建会话时选的 shell 路径；null = 默认解析/非本机 */
+  shell: string | null;
 }
 export interface ArchiveSplitInput {
   dir: SplitDir;
@@ -76,6 +78,9 @@ const normFrac = (v: unknown): number =>
 const normSlot = (v: unknown): "main" | "second" | null => (typeof v === "string" && SLOT.has(v) ? (v as "main" | "second") : null);
 const normDir = (v: unknown): SplitDir => (v === "tb" ? "tb" : "lr");
 
+const normShell = (v: unknown): string | null =>
+  typeof v === "string" && v.trim() ? Array.from(v.trim()).slice(0, 1024).join("") : null;
+
 const normPanel = (p: WorkspacePanel): WorkspacePanel => {
   const panes = normList(p.panes, PANE_LIMIT);
   // attach 与格子重名不成立（核心防呆保证），兜底过滤——两路视图撞车不变式
@@ -88,6 +93,8 @@ const normPanel = (p: WorkspacePanel): WorkspacePanel => {
     layout: p.layout ?? null,
     zoom: p.zoom ?? null,
     focus: p.focus ?? null,
+    // 只有本机面板才有 shell 选择；别的面板写了也不认（不虚构本机语义）
+    shell: p.host_id === "local" ? normShell(p.shell) : null,
   };
 };
 
@@ -110,6 +117,7 @@ export function buildWorkspaceTabs(input: ArchiveInput, now: number): WorkspaceT
         layout: p.layout ?? null,
         zoom: p.zoom ?? null,
         focus: p.focus ?? null,
+        shell: p.shell ?? null,
       }))
       .filter((p) => !!p.host_id);
     if (panels.length === 0) continue;
@@ -144,6 +152,7 @@ export function sanitizeWorkspaceTabs(raw: unknown): WorkspaceTabs | null {
         layout: pan.layout && typeof pan.layout === "object" ? (pan.layout as PaneLayoutNode) : null,
         zoom: typeof pan.zoom === "string" && pan.zoom ? pan.zoom : null,
         focus: typeof pan.focus === "string" && pan.focus ? pan.focus : null,
+        shell: normShell(pan.shell),
       }));
       if (panels.length === 2) break;
     }

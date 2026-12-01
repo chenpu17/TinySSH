@@ -39,6 +39,11 @@ pub struct RestoreEntry {
     /// 采集时随条目带走，恢复后 FE 回填——名字与快照条目同生同灭。旧快照无此字段。
     #[serde(default)]
     pub tab_name: Option<String>,
+    /// 本地会话建会话时选的 shell 可执行路径（仅本机标签；None=默认解析/非本机）。
+    /// 恢复时原样新开：同一个人的两个本机标签可能一个 PowerShell、一个 Git Bash，
+    /// 都恢复成默认 shell 就换了现场。旧快照无此字段。
+    #[serde(default)]
+    pub local_shell: Option<String>,
     pub checkpoint: ScreenCheckpoint,
 }
 
@@ -107,6 +112,12 @@ impl SessionManager {
                 tmux_panes,
                 // KI-103：标签自定名（前端改名经 set_tab_name 同步到句柄）随快照带走
                 tab_name: h.tab_name.lock().unwrap().clone(),
+                // 本机标签的 shell 选择（仅 local）；恢复时原样新开
+                local_shell: if h.kind == "local" {
+                    h.local_shell.lock().unwrap().clone()
+                } else {
+                    None
+                },
                 checkpoint: checkpoint_tail(ck, TAIL_LINES),
             });
         }

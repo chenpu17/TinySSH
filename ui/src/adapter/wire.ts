@@ -111,6 +111,8 @@ export interface SessionInfo {
   tmux_bound?: string | null;
   /** tmux 面板（一标签多 tmux 会话）：会话内附加交互通道格子，顺序=格子顺序（缺省=无/旧后端）。 */
   panes?: PaneInfo[];
+  /** 本地终端建会话时选的 shell 路径（仅本机、显式选过；存档按标签记它）。 */
+  local_shell?: string | null;
 }
 
 /** tmux 面板：单个格子快照。pane_id 会话内单调（重建换新号——id 变即换装信号）；
@@ -722,6 +724,8 @@ export interface RestoreEntry {
   tmux_panes?: string[];
   /** 快照时用户给标签起的自定名（KI-103）；恢复后回填，名字不再因重建新 sid 丢失。旧快照/未改名 = null */
   tab_name?: string | null;
+  /** 本机标签建会话时选的 shell（仅 local；恢复时原样新开）。旧快照/非本机 = null */
+  local_shell?: string | null;
   checkpoint: ScreenCheckpoint;
 }
 
@@ -810,6 +814,8 @@ export interface WorkspacePanel {
   zoom?: string | null;
   /** 上次落焦的叶子键；null = 主视图 */
   focus?: string | null;
+  /** 本机面板的 shell 选择（仅 host_id=local 且显式选过；恢复时原样新开）。旧档/未选 = null */
+  shell?: string | null;
 }
 
 export interface HostbarPrefs {

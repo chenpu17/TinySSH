@@ -231,6 +231,7 @@ interface View {
 | 2 | 前端引入 Tab、Panel、View 实体与工作空间 store；分屏并入同一棵树；布局叶子改用 `viewId`（store 只放结构，不含绑定——绑定已在核心） | I、K、J | 部分：面板这一层已收成 `ui/src/workspace/view-state.ts` 的 `ViewState`（布局树、最大化、上次落焦、分屏组落焦——原先散在四个 ref，行为不变），标签这一层已收成 `ui/src/workspace/tab-state.ts` 的 `TabState`（分屏组、自增序号、自定名、手拖标签序、派生条目——原先散在五个 ref），`deriveTabEntries` 与 `TabEntry` 迁入；定向 specs 1090 断言回归。未做：真正的 Tab/Panel/View 身份（标签仍由会话与分屏组派生）、布局叶子改用 `viewId`（今天按 tmux 会话名） |
 | 3 | 核心把 tmux 目录改为按服务器聚合，加客户端登记；接入、切换、分离改成按视图操作 | 5.1 | 部分：按视图操作与客户端身份已落；目录仍按句柄各存一份 |
 | 4 | 工作空间副本成为结构的唯一存档，`restore.v1` 只留滚回；四个恢复入口收成一个 `restore(scope)` | 5.5 | 未做 |
+| 5 | 本机标签的 shell 选择随结构走：句柄 `local_shell` → `SessionInfo` / `RestoreEntry` → 工作空间面板 `shell`（仅本机）→ 恢复计划；旧存档缺字段退回快照、两者都缺退回默认解析 | D（本机 shell 部分） | **已做**（`local_shell` 字段三处下发；`archive.ts` 只为本机记、`restore.ts` 按「存档优先、快照兜底」；spec 117：右键「用 Git Bash 新开」→ 存档带壳 → 重连原样新开；旧存档 + 快照带壳 → 现场恢复退回快照的） |
 
 **Stage B 的验证方式**：`cargo test -p core-session --lib tmux_view`（不变量与生命周期的纯函数单测）、`cargo test -p core-session --lib`（句柄层）、`cargo test -p session-api -p tinyssh-mcp-server`（`ViewConflict` 的 wire 与 mcp 错误映射）、`cargo check -p tinyssh-app --tests`；UI 侧 spec 114（同主机两个标签：绑定属于视图、自动恢复只认绑定、新建接入本标签、跨标签标注与规则拒绝不留痕、敲键接管、显式分离清绑定）与改写后的 spec 61（重连后是首次 attach 而非 switch-client、前端不再按主机记「最后会话」）。真 tmux 链路的端到端验证要靠推送后的 CI tier 3。
 
@@ -250,6 +251,7 @@ interface View {
 | 自己已分离、别的标签还接着时，新建会话不动别的标签 | 1e，需真实 sshd 与 tmux（tier 3） | demo 域 spec 114 A–D 段；真 tmux 待 tier 3 |
 | 两个标签接同一个会话被拦，提示指向先占的那个标签 | 1f | spec 114 D / D2 / G 段 |
 | 分屏标签跨重启仍是分屏 | 2 | spec 113 |
+| 本机标签用了非默认 shell，重启/重连/现场恢复后仍是那个 shell | 5（D） | spec 117（右键「用 Git Bash 新开」→ 会话与存档都带 `local_shell` → 重连原样新开；旧存档缺字段时退回退出快照带的；核心 `capture_and_list_carry_local_shell` 钉住快照与列表两条下发，SSH 会话恒不带） |
 
 ## 8. 待核实
 

@@ -200,6 +200,9 @@ type DemoSession = {
   /** KI-103：标签自定名（前端 tabNames 经 set_tab_name 同步而来；真实 SessionHandle.tab_name
    * 同语义——随退出快照带走、恢复回填。null/缺省=未改名，展示退回 host_name）。 */
   tab_name?: string | null;
+  /** 本地终端建会话时选的 shell 路径（仅 local；真实 SessionHandle.local_shell 同语义——
+   * 前端工作空间存档按标签记它，恢复时原样新开。null/缺省=默认解析）。 */
+  local_shell?: string | null;
   // R42（§6.7）：是否曾被 Agent 持有控制权（人类建会话恒 false；委托/交还后 true，
   // 接管不抹掉历史）——UI 据此区分「交给 Agent」与「交还 Agent」入口措辞。
   ever_agent_owned: boolean;
@@ -1075,6 +1078,8 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         panes: s.kind === "ssh"
           ? (s.panes ?? []).map((p) => ({ pane_id: p.pane_id, tmux_session: p.tmux_session, alive: p.alive }))
           : [],
+        // 本机 shell 选择随列表下发（真实 SessionInfo.local_shell 同语义）
+        local_shell: s.kind === "local" ? (s.local_shell ?? null) : null,
       }));
     case "upsert_host": {
       const h = (args?.host ?? {}) as { id: string | null; name: string; address: string; port?: number; username: string; auth?: unknown; charset?: "utf-8" | "gbk"; tags?: string[]; jump_host_id?: string | null; startup_command?: string | null };
@@ -2504,7 +2509,7 @@ case "read_triggers": {
       } else {
         hid = args?.hostId as string;
       }
-      const opts = (args?.opts ?? {}) as { new_session?: boolean };
+      const opts = (args?.opts ?? {}) as { new_session?: boolean; local_shell?: string };
       const TERMINAL = ["Ready", "Failed", "Cancelled", "CancelCloseFailed"];
       if (!opts.new_session) {
         for (const a of demoState.attempts.values()) {
@@ -2559,7 +2564,7 @@ case "read_triggers": {
           if (h.address === "10.0.0.12") throw apiError("auth_failed", "AuthFailed（演示：认证失败）");
           // 与 create_session 同构建会话（同步快路径）
           const sid = "s-demo-" + String(demoSeq++).padStart(4, "0");
-          demoState.sessions.push({ id: sid, host_id: h.id, host_name: h.name, kind: h.address === "local" ? "local" : "ssh", state: "Connected", control_owner: "Human", created_at: new Date().toISOString(), host_snapshot: hostSnapOf(h), goal: null, ever_agent_owned: false, transitions: [], out: `ops@${h.name}:~$ `, handlers: [], seq: 0, ring: [], subs: new Set<string>(), lastOutAt: Date.now(), forwards: [] });
+          demoState.sessions.push({ id: sid, host_id: h.id, host_name: h.name, kind: h.address === "local" ? "local" : "ssh", state: "Connected", control_owner: "Human", created_at: new Date().toISOString(), host_snapshot: hostSnapOf(h), goal: null, ever_agent_owned: false, transitions: [], out: `ops@${h.name}:~$ `, handlers: [], seq: 0, ring: [], subs: new Set<string>(), lastOutAt: Date.now(), forwards: [], local_shell: h.address === "local" ? (opts.local_shell ?? null) : null });
           // tmux 联动镜像（attempt 路径，与 create_session 分支同构）：启动命令回显
           //（真实核心于提示符处执行、回显可见是设计使然）；SSH 会话预置 tmux fixture
           const sessNew = demoState.sessions.find((x) => x.id === sid)!;

@@ -868,6 +868,11 @@ pub struct SessionInfo {
     /// 顺序=前端自上而下堆叠序（core 按面板愿望清单产出）。serde default 防旧载荷。
     #[serde(default)]
     pub panes: Vec<PaneInfo>,
+    /// 本地终端建会话时选的 shell 可执行路径（本地终端一等公民轮；仅 local 会话、
+    /// 且用户显式选了非默认 shell 时非空）。前端写工作空间存档时据此记住每个本机
+    /// 标签用的 shell，恢复时原样新开。None=默认解析/非本机/旧后端。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_shell: Option<String>,
 }
 
 /// tmux 面板：单条附加通道的快照（pane_id 在会话内单调，重建不回绕——前端以

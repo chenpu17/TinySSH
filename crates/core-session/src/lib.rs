@@ -652,6 +652,11 @@ impl SessionManager {
             self.center.clone(),
             owner,
         );
+        // 本地终端一等公民轮：记下本会话选的 shell（与上面 spawn 用的是同一个值），
+        // 进 SessionInfo 与退出快照——工作空间存档按标签记，恢复时原样新开
+        if kind == "local" {
+            *handle.local_shell.lock().unwrap() = attempt.and_then(|a| a.local_shell.clone());
+        }
         // 先订阅再注入：远端回显/首个标记提示符不得落入无订阅者窗口
         // （broadcast 无接收者即丢——并发回归中集成标记迟到 10s+ 的根因）
         let pump_rx = handle.channel.subscribe_output();
@@ -2704,6 +2709,12 @@ impl SessionApi for SessionManager {
                         .collect()
                 } else {
                     Vec::new()
+                },
+                // 本机标签用的 shell（仅 local 且有显式选择）；前端存档按标签记
+                local_shell: if h.kind == "local" {
+                    h.local_shell.lock().unwrap().clone()
+                } else {
+                    None
                 },
             });
         }

@@ -242,6 +242,33 @@ pub(crate) async fn harness() -> (
     (m, h, writes)
 }
 
+/// 本机快照测试用：造一个 kind="local" 的会话并挂进 manager（local_shell 显式置位，
+/// 真实侧由 create_session_inner 从 attempt opts 写入）。
+pub(crate) fn add_local_handle(
+    m: &Arc<SessionManager>,
+    sid: &str,
+    shell: Option<&str>,
+) -> Arc<SessionHandle> {
+    let mut host = ssh_host();
+    host.id = "local".into();
+    host.name = "本机".into();
+    host.address = "local".into();
+    let h = SessionHandle::new(
+        sid.into(),
+        host,
+        "local".into(),
+        Arc::new(RecChannel {
+            writes: Arc::default(),
+        }),
+        screen(),
+        m.center.clone(),
+        ControlOwner::Human,
+    );
+    *h.local_shell.lock().unwrap() = shell.map(|s| s.to_string());
+    m.sessions.lock().unwrap().insert(h.id.clone(), h.clone());
+    h
+}
+
 /// 恢复序测试用：按指定 sid / 创建时刻造一个 SSH 会话并挂进 manager。
 /// 创建时刻构造后回填（SessionHandle 的 created_at 是构造期一次写入的 pub 字段）。
 pub(crate) fn add_handle(

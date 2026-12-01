@@ -48,6 +48,32 @@ async fn capture_roundtrip_contains_scene() {
     assert!(text.contains("scene-line-42"), "快照应含现场文本：{text}");
 }
 
+/// 本机标签的 shell 选择随快照与列表走：两个本机标签可能一个 PowerShell、
+/// 一个 Git Bash，恢复时按各自的选择原样新开（不都退回默认 shell）。
+#[tokio::test(flavor = "multi_thread")]
+async fn capture_and_list_carry_local_shell() {
+    let (m, _ssh) = harness().await;
+    let lh = super::triggers_tests::add_local_handle(&m, "s-local", Some("/usr/bin/fish"));
+    m.capture_restore_snapshots().await;
+    let entries = m.read_restore_snapshots().await;
+    let local = entries
+        .iter()
+        .find(|e| e.host_id == "local")
+        .expect("本机会话应有一条快照");
+    assert_eq!(local.local_shell.as_deref(), Some("/usr/bin/fish"));
+    // 非本机会话不携带（ssh 句柄即便误置也不下发）
+    let ssh = entries.iter().find(|e| e.host_id == "h-t").unwrap();
+    assert_eq!(ssh.local_shell, None);
+    // 列表面：本机会话的 SessionInfo 带 shell，SSH 会话恒 None
+    let infos = m.list_sessions(&Actor::Human).await.expect("list_sessions");
+    let li = infos.iter().find(|i| i.id == lh.id).unwrap();
+    assert_eq!(li.local_shell.as_deref(), Some("/usr/bin/fish"));
+    assert!(infos
+        .iter()
+        .filter(|i| i.kind == "ssh")
+        .all(|i| i.local_shell.is_none()));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn capture_orders_entries_by_creation_time() {
     // #43：sessions 是 HashMap，采集曾按随机迭代序出条目——恢复时标签顺序
@@ -244,6 +270,7 @@ fn entry_of(host: &str, huge: bool) -> RestoreEntry {
         tmux_session: None,
         tmux_panes: Vec::new(),
         tab_name: None,
+        local_shell: None,
         checkpoint: session_api::ScreenCheckpoint {
             cols: 80,
             rows: 24,

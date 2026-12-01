@@ -24,6 +24,8 @@ export interface RestorePanelSpec {
   zoom: string | null;
   /** 上次落焦的 tmux 会话名；null = 主视图 */
   focus: string | null;
+  /** 本机面板建会话时选的 shell 路径；null = 默认解析/非本机（恢复时原样新开） */
+  shell: string | null;
   /** 退出快照（「恢复上次现场」才有）；null = 只恢复结构 */
   content: RestoreEntry | null;
 }
@@ -56,6 +58,7 @@ function fromEntry(e: RestoreEntry): RestorePanelSpec {
     layout: null,
     zoom: null,
     focus: null,
+    shell: e.local_shell ?? null,
     content: e,
   };
 }
@@ -68,12 +71,15 @@ function fromPanel(p: WorkspacePanel): RestorePanelSpec {
     layout: p.layout ?? null,
     zoom: p.zoom ?? null,
     focus: p.focus ?? null,
+    shell: p.shell ?? null,
     content: null,
   };
 }
 /** 快照条目认领了存档面板：结构取存档（它至少与快照一样新），内容取快照。 */
 function fromClaimed(tab: WorkspaceTab, pi: number, e: RestoreEntry): RestorePanelSpec {
-  return { ...fromPanel(tab.panels[pi]), title: effTitle(tab, pi) ?? title_(e.tab_name), content: e };
+  const p = fromPanel(tab.panels[pi]);
+  // 结构的 shell 取存档（它至少与快照一样新）；旧存档没有这个字段时退回快照带的
+  return { ...p, title: effTitle(tab, pi) ?? title_(e.tab_name), shell: p.shell ?? e.local_shell ?? null, content: e };
 }
 
 /** 存档里一个面板的有效自定名：分屏成员取自己的；单面板标签取标签名。 */
