@@ -85,16 +85,21 @@ function fromClaimed(tab: WorkspaceTab, pi: number, e: RestoreEntry): RestorePan
 /** 存档里一个面板的有效自定名：分屏成员取自己的；单面板标签取标签名。 */
 const effTitle = (tab: WorkspaceTab, pi: number): string | null =>
   title_(tab.panels[pi].title) ?? (tab.split ? null : title_(tab.title));
-/** 结构签名：主机 + 主视图接着的 tmux 会话 + 格子序 + 有效自定名。 */
-const sig = (x: { host_id: string; tmux?: string | null; panes?: string[]; title?: string | null }) =>
-  JSON.stringify([x.host_id, x.tmux ?? null, x.panes ?? [], title_(x.title)]);
+/** 结构签名：主机 + 主视图接着的 tmux 会话 + 格子序 + 有效自定名 + 本机 shell。
+ *  shell 进签名是为了同主机的两张本机标签各用各的 shell 时，即使手拖过标签序，
+ *  快照条目也能认回自己那张（否则同为「无 tmux、无格子、未改名」，签名全等）。 */
+const sig = (x: { host_id: string; tmux?: string | null; panes?: string[]; title?: string | null; shell?: string | null }) =>
+  JSON.stringify([x.host_id, x.tmux ?? null, x.panes ?? [], title_(x.title), x.shell ?? null]);
 const sigOfPanel = (tab: WorkspaceTab, pi: number) =>
-  sig({ host_id: tab.panels[pi].host_id, tmux: tab.panels[pi].tmux, panes: tab.panels[pi].panes, title: effTitle(tab, pi) });
+  sig({ host_id: tab.panels[pi].host_id, tmux: tab.panels[pi].tmux, panes: tab.panels[pi].panes, title: effTitle(tab, pi), shell: tab.panels[pi].shell });
 const sigOfEntry = (e: RestoreEntry) =>
-  sig({ host_id: e.host_id, tmux: e.tmux_session, panes: e.tmux_panes, title: e.tab_name });
-/** 宽松匹配：主机与主视图接着的会话相同（自定名或格子有出入）。 */
+  sig({ host_id: e.host_id, tmux: e.tmux_session, panes: e.tmux_panes, title: e.tab_name, shell: e.local_shell });
+/** 宽松匹配：主机、主视图接着的会话、本机 shell 都相容（自定名或格子有出入）。
+ *  shell 只在两边都有值时要求相等——升级前的旧存档没有这个字段，不能因此拒认；
+ *  两边都有且不同则是另一个本机标签（各用各的 shell），不许张冠李戴。 */
 const loose = (p: WorkspacePanel, e: RestoreEntry) =>
-  p.host_id === e.host_id && (p.tmux ?? null) === (e.tmux_session ?? null);
+  p.host_id === e.host_id && (p.tmux ?? null) === (e.tmux_session ?? null)
+  && (!p.shell || !e.local_shell || p.shell === e.local_shell);
 
 const latestEntryMs = (entries: RestoreEntry[]): number => {
   let max = 0;

@@ -259,11 +259,33 @@ ok("单面板标签被认领：存档里的名字优先（它至少与快照一�
     .tabs[0].panels[0].title === "存档名");
 ok("本机 shell：快照自带的 shell 进计划（旧存档没有字段也能恢复）",
   planSceneRestore(null, [entry("local", { local_shell: "/usr/bin/fish" })]).tabs[0].panels[0].shell === "/usr/bin/fish");
-ok("本机 shell：被认领时存档缺省取快照的，存档有则存档优先",
+ok("本机 shell：被认领时存档缺省取快照的；名字漂移仍按 shell 认回同一张",
   planSceneRestore(buildWorkspaceTabs({ tabs: [{ title: null, panels: [panel("local")] }] }, NOW),
     [entry("local", { local_shell: "/usr/bin/fish" })]).tabs[0].panels[0].shell === "/usr/bin/fish"
   && planSceneRestore(buildWorkspaceTabs({ tabs: [{ title: null, panels: [panel("local", { shell: "/bin/zsh" })] }] }, NOW),
-    [entry("local", { local_shell: "/usr/bin/fish" })]).tabs[0].panels[0].shell === "/bin/zsh");
+    [entry("local", { local_shell: "/bin/zsh", tab_name: "旧名" })]).tabs[0].panels[0].shell === "/bin/zsh");
+// 同主机两张本机标签各用各的 shell：两者都「无 tmux、无格子、未改名」，签名只差 shell。
+// 手拖过标签序后条目序与存档序不同，必须靠 shell 各认各的（认错 = 滚回画面串台）
+const twoShells = buildWorkspaceTabs({
+  tabs: [
+    { title: null, split: null, panels: [panel("local", { shell: "/bin/zsh" })] },
+    { title: null, split: null, panels: [panel("local", { shell: "/usr/bin/fish" })] },
+  ],
+}, NOW);
+eq("两张本机标签各用各的 shell：快照逆序也各归各位",
+  planSceneRestore(twoShells, [
+    entry("local", { local_shell: "/usr/bin/fish", checkpoint: { tag: "fish" } }),
+    entry("local", { local_shell: "/bin/zsh", checkpoint: { tag: "zsh" } }),
+  ]).tabs.map((t) => [t.panels[0].shell, t.panels[0].content?.checkpoint.tag]),
+  [["/bin/zsh", "zsh"], ["/usr/bin/fish", "fish"]]);
+ok("宽松匹配不跨不同 shell：两边都有值且不同 = 另一张本机标签",
+  (() => {
+    const p = planSceneRestore(buildWorkspaceTabs({
+      tabs: [{ title: null, panels: [panel("local", { shell: "/bin/zsh" })] }],
+    }, NOW), [entry("local", { local_shell: "/usr/bin/fish" })]);
+    return p.tabs.length === 1 && p.tabs[0].panels[0].shell === "/usr/bin/fish"
+      && p.tabs[0].panels[0].content?.local_shell === "/usr/bin/fish";
+  })());
 ok("重连计划照存档带 shell",
   planWorkspaceRestore(buildWorkspaceTabs({ tabs: [{ title: null, panels: [panel("local", { shell: "/opt/homebrew/bin/fish" })] }] }, NOW))
     .tabs[0].panels[0].shell === "/opt/homebrew/bin/fish");
