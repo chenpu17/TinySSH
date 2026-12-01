@@ -8989,8 +8989,15 @@ export default function App() {
   // 预置又都是远端标签——spec 113 要验「已有活动标签时后台恢复、既有标签不动」，
   // 真实域靠启动自动本机标签占着首屏进入这条路径，demo 里经此直接调入口
   if (import.meta.env.DEV) {
-    (window as unknown as { __t_workspace?: { reconnect: () => void } }).__t_workspace = {
+    (window as unknown as { __t_workspace?: { reconnect: () => void; autolocal: () => void } }).__t_workspace = {
       reconnect: () => { void restoreLastWorkspace(); },
+      // 启动自动本机（§ 首装 effect）的等价调用：同一条 createSession，localNew=false
+      // 不武装存档写入。effect 本身有 inTauri 门（demo 不跑），spec 116 经此验
+      // 「自动本机不冲掉上次的标签结构」
+      autolocal: () => {
+        const lh = hosts.find((h) => h.id === "local");
+        if (lh) void createSession(lh, false, undefined, undefined, false);
+      },
     };
   }
 

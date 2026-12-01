@@ -356,6 +356,10 @@ const demoState = {
   // 输出订阅瞬时失败复现：demo_fail_subscribe 预置次数；验证前端撤销半建终端、
   // 释放 WebGL 并允许重试。真实面对应 subscribe_output 的 IPC/核心失败。
   failSubscribeCalls: 0,
+  // 建连失败复现：demo_fail_connect 按主机预置剩余次数，建连 attempt 落 Failed
+  //（不建会话，先于指纹/双因素门）。真实面对应主机不可达/认证失败——恢复事务的
+  // 部分失败路径用它造现场。
+  failConnectHosts: new Map<string, number>(),
   // R26（§6.4）：每会话最近一条状态事件（session_state_feed 轮询面；真实核心走
   // session-state 事件通道——C1 connection-event/demo 轮询双路的同款镜像）
   stateEvents: new Map<string, SessionStateEvent>(),
@@ -1842,6 +1846,15 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       demoState.failSubscribeCalls = Math.max(1, Number(args?.times ?? 1));
       return null;
     }
+    // 演示专用：让指定主机的后续建连失败（默认 1 次，不建会话）
+    case "demo_fail_connect": {
+      const hid = args?.hostId as string;
+      if (!demoState.hosts.some((x) => x.id === hid) && !demoState.quickHosts.has(hid)) {
+        throw apiError("invalid_input", "HostNotFound（演示）");
+      }
+      demoState.failConnectHosts.set(hid, Math.max(1, Number(args?.times ?? 1)));
+      return null;
+    }
     // 演示专用：设置远端 tmux 会话清单（spec 造多会话场景；真实侧由探针产出）
     case "demo_tmux_fixture": {
       const s = demoState.sessions.find((x) => x.id === (args?.sid as string));
@@ -2506,6 +2519,13 @@ case "read_triggers": {
         try {
           const h = demoState.hosts.find((x) => x.id === hid) ?? demoState.quickHosts.get(hid);
           if (!h) throw apiError("invalid_input", "HostNotFound（演示）");
+          // 演示专用：预置的建连失败（恢复事务部分失败场景）——先于指纹/双因素门，
+          // 与「主机不可达」同口径：attempt 落 Failed，不建会话
+          const failLeft = demoState.failConnectHosts.get(h.id) ?? 0;
+          if (failLeft > 0) {
+            demoState.failConnectHosts.set(h.id, failLeft - 1);
+            throw apiError("connect_failed", "连接失败: 主机不可达（演示）");
+          }
           // ProxyJump 镜像：逐跳 TOFU——跳板卡先于目标卡挂起（真实门序同构）
           await jumpHopTofuMirror(h.id, aid, setPhase);
           if (h.address !== "local" && !demoState.trusted.has(h.address)) {
