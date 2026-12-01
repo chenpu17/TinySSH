@@ -407,13 +407,17 @@ async fn journey2_reconnect_reconfirm() {
 
     // 断线：重启 sshd（容器=docker restart，本机=net stop+start；sshd 重启 <2s；
     // 核心 3 次重连机会，间隔 2s）
+    let bounced_at = std::time::Instant::now();
     tinyssh_testbed::bounce_sshd();
+    let bounce_took = bounced_at.elapsed();
 
     // 等待核心完成重连并进入 Reconfirming
     let mut reached = false;
+    let mut last_state = None;
     for _i in 0..450 {
         let sessions = m.list_sessions(&human).await.unwrap();
         if let Some(s) = sessions.iter().find(|s| s.id == sid) {
+            last_state = Some(format!("{:?}", s.state));
             if s.state == SessionState::Reconfirming {
                 reached = true;
                 break;
@@ -421,7 +425,10 @@ async fn journey2_reconnect_reconfirm() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(reached, "未进入 Reconfirming");
+    assert!(
+        reached,
+        "未进入 Reconfirming（bounce 耗时 {bounce_took:?}，最后状态 {last_state:?}）"
+    );
 
     // 简报：cwd 降级 NeedsRecheck；运行中任务 Unobservable
     let brief = m.get_session_brief(&human, sid.clone()).await.unwrap();
@@ -698,16 +705,20 @@ async fn journey4_reconnect_with_dirty_typing_state() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     // 容器重启（2s 内回来）→ 自动重连路径
+    let bounced_at = std::time::Instant::now();
     let _ = std::process::Command::new("docker")
         .args(["restart", "tinyssh-e2e"])
         .output()
         .expect("docker restart");
+    let bounce_took = bounced_at.elapsed();
     let _container_guard = ContainerStartGuard;
 
     let mut reconfirmed = false;
+    let mut last_state = None;
     for _ in 0..600 {
         let sessions = m.list_sessions(&human).await.unwrap();
         if let Some(s) = sessions.iter().find(|s| s.id == sid) {
+            last_state = Some(format!("{:?}", s.state));
             if s.state == SessionState::Reconfirming {
                 reconfirmed = true;
                 break;
@@ -715,7 +726,10 @@ async fn journey4_reconnect_with_dirty_typing_state() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(reconfirmed, "自动重连后未进入 Reconfirming");
+    assert!(
+        reconfirmed,
+        "自动重连后未进入 Reconfirming（restart 耗时 {bounce_took:?}，最后状态 {last_state:?}）"
+    );
 
     // ① 屏上不得残留注入片段明文（V2 起含探针行：标记 __T= 同批被尾清屏抹掉）
     let snap = m.read_screen(&human, sid.clone()).await.unwrap();
