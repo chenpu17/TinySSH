@@ -122,7 +122,7 @@ import {
   type RestorePanelSpec, type RestorePlan, type RestoreTabSpec,
 } from "./workspace/restore";
 import { createViewState, type ViewState } from "./workspace/view-state";
-import { createTabState, deriveTabEntries, type TabEntry, type TabState } from "./workspace/tab-state";
+import { adoptViewId, createTabState, deriveTabEntries, forgetViewId, type TabEntry, type TabState } from "./workspace/tab-state";
 import { localeNow, resolveInitialLocale, setLocale, SETTING_LOCALE, t, type Locale } from "./i18n";
 import { WinControls } from "./components/window-controls";
 import { QuickConnectForm } from "./components/quick-connect";
@@ -5321,6 +5321,8 @@ export default function App() {
         hostId: s.host_id,
         title: tabStateRef.current.names[s.id] ?? null,
         shell: s.kind === "local" ? s.local_shell ?? null : null,
+        // 视图身份（会话建立时定，恢复后回填）：存档与退出快照据此对齐面板
+        viewId: tabStateRef.current.viewIds[s.id] ?? null,
         tmux: attached,
         panes: names.slice(0, PANE_MAX),
         layout: sanitizeLayoutTree(viewStateRef.current.layout.get(s.id) ?? null),
@@ -6991,6 +6993,7 @@ export default function App() {
       entry.el.remove();
       termsRef.current.delete(id);
       viewStateRef.current.focus.delete(id);
+      forgetViewId(tabStateRef.current, id);
       scrollbackWarnRef.current.delete(id);
       if (viewStateRef.current.zoom?.sid === id) viewStateRef.current.zoom = null;
     }
@@ -8423,7 +8426,7 @@ export default function App() {
     draft?: HostDraft,
     localShellPath?: string,
     localNew = true,
-    observer?: { onAttempt?: (attemptId: string) => void; onDone?: (sid: string | null) => void },
+    observer?: { onAttempt?: (attemptId: string) => void; onDone?: (sid: string | null) => void; viewId?: string | null },
   ) => {
     // KI-059：保活前台服务的常驻通知需要 POST_NOTIFICATIONS（Android 13+）。
     // 在用户点连接（前台）这一帧申请，每进程一次；拒绝/失败不阻塞建连——
@@ -8496,6 +8499,11 @@ export default function App() {
         : await waitForAttempt(a.attempt_id);
       if (final.phase === "Ready" && final.session_id) {
         setLastFailed(null);
+        // 视图身份：每个面板的主视图在会话建立时确定一个稳定 id（恢复事务带计划里的
+        // id 回来，普通建连新生成），并同步到核心——退出快照随条目带走，下次恢复按
+        // 身份把滚回认回面板（同主机分屏两半结构签名全等时，只有 id 认得出谁是谁）。
+        const vid = adoptViewId(tabStateRef.current, final.session_id, observer?.viewId ?? null);
+        void invoke("set_view_id", { sid: final.session_id, viewId: vid }).catch(() => {});
         // 标签结构存档的武装点——只有用户主动建连成功才武装；启动自动本机（localNew=
         // false）不武装，否则一启动就用「只有一个本机标签」覆盖上次运行的结构。恢复
         // 事务建的会话由事务收尾统一裁决（完整成功才武装），这里 wsArmRef 自己会让路。
@@ -8612,6 +8620,7 @@ export default function App() {
   };
   const closeSessionForFailedRestore = async (sid: string) => {
     try { await invoke("close_session", { sid }); } catch { /* 已取消/关闭 */ }
+    forgetViewId(tabStateRef.current, sid);
     await refreshLists();
   };
 
@@ -8673,7 +8682,7 @@ export default function App() {
     // 每条恢复直接持有 attempt ID：普通连接 20s 无进展即取消；门等待不计时；取消恢复
     // 会结算在途 attempt，不留下迟到会话（KI-104）。
     // shell：本机面板建会话时选的 shell（存档/快照按标签记）；null = 默认解析
-    const restoreConnect = async (host: Host, shell: string | null): Promise<{ sid: string | null; timedOut: boolean }> => {
+    const restoreConnect = async (host: Host, shell: string | null, viewId: string | null): Promise<{ sid: string | null; timedOut: boolean }> => {
       let attemptId: string | null = null;
       let closed = false;
       let resolveSid: (sid: string | null) => void = () => {};
@@ -8691,6 +8700,8 @@ export default function App() {
           if (restoreCancelRef.current) void invoke("cancel_connection", { attemptId: id }).catch(() => {});
         },
         onDone: close,
+        // 恢复的面板沿用存档里的视图 id（旧存档没有则建连时新生成）
+        viewId,
       });
       const t0 = Date.now();
       let gateMs = 0;
@@ -8829,7 +8840,7 @@ export default function App() {
           const spec = queue[i];
           busy++;
           progress();
-          const r = await restoreConnect(host, spec.shell);
+          const r = await restoreConnect(host, spec.shell, spec.viewId);
           busy--;
           if (!r.sid || r.timedOut || restoreCancelRef.current) {
             // 超时/取消时核心已经（或将）结算取消；若恰逢已 Ready，cancel_connection 的

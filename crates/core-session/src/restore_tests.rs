@@ -137,10 +137,13 @@ fn old_snapshot_json_defaults_tmux_fields() {
     obj.remove("tmux_panes");
     // KI-103 兼容：旧快照同样没有 tab_name 字段，读回须为 None 而非解析失败
     obj.remove("tab_name");
+    // 视图身份同样始于本轮，旧快照没有该字段
+    obj.remove("view_id");
     let back: RestoreEntry = serde_json::from_value(v).unwrap();
     assert_eq!(back.tmux_session, None);
     assert!(back.tmux_panes.is_empty());
     assert_eq!(back.tab_name, None);
+    assert_eq!(back.view_id, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -183,6 +186,41 @@ async fn set_tab_name_flows_into_capture() {
     );
     let back = m.read_restore_snapshots().await.remove(0).tab_name.unwrap();
     assert_eq!(back.chars().count(), 120, "截断到 120 字符");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_view_id_flows_into_capture() {
+    // 视图身份：前端给面板主视图生成稳定 id，建会话/恢复后经 set_view_id 下发；
+    // 退出快照随条目带走，前端恢复时按 id 把「哪条滚回属于哪个面板」认准——
+    // 同主机分屏两半结构签名全等时，只有身份能区分。
+    let (m, h) = harness().await;
+    h.screen.lock().await.feed(b"scene\r\n");
+    // 未下发：快照不带身份（旧前端/旧快照路径，前端退回结构签名认领）
+    assert_eq!(m.capture_restore_snapshots().await, 1);
+    assert_eq!(m.read_restore_snapshots().await[0].view_id, None);
+    // 下发后采集：id 随快照带走；前后空白 trim
+    m.set_view_id("s-trg", Some("  v-panel-1  ".into()));
+    assert_eq!(m.capture_restore_snapshots().await, 1);
+    assert_eq!(
+        m.read_restore_snapshots().await[0].view_id.as_deref(),
+        Some("v-panel-1")
+    );
+    // 显式 None = 清除；空串/纯空白同理
+    m.set_view_id("s-trg", None);
+    assert_eq!(m.capture_restore_snapshots().await, 1);
+    assert_eq!(m.read_restore_snapshots().await[0].view_id, None);
+    m.set_view_id("s-trg", Some("   ".into()));
+    assert_eq!(m.capture_restore_snapshots().await, 1);
+    assert_eq!(m.read_restore_snapshots().await[0].view_id, None);
+    // 会话已不在（竞态）：静默 no-op
+    m.set_view_id("s-gone", Some("v-ghost".into()));
+    assert_eq!(m.capture_restore_snapshots().await, 1);
+    assert_eq!(m.read_restore_snapshots().await[0].view_id, None);
+    // 超长 id 截断到 64 字符（同 tab_name 的条目上限纪律）
+    m.set_view_id("s-trg", Some("v".repeat(500)));
+    assert_eq!(m.capture_restore_snapshots().await, 1);
+    let back = m.read_restore_snapshots().await.remove(0).view_id.unwrap();
+    assert_eq!(back.chars().count(), 64, "截断到 64 字符");
 }
 
 #[test]
@@ -271,6 +309,7 @@ fn entry_of(host: &str, huge: bool) -> RestoreEntry {
         tmux_panes: Vec::new(),
         tab_name: None,
         local_shell: None,
+        view_id: None,
         checkpoint: session_api::ScreenCheckpoint {
             cols: 80,
             rows: 24,

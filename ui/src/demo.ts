@@ -203,6 +203,9 @@ type DemoSession = {
   /** 本地终端建会话时选的 shell 路径（仅 local；真实 SessionHandle.local_shell 同语义——
    * 前端工作空间存档按标签记它，恢复时原样新开。null/缺省=默认解析）。 */
   local_shell?: string | null;
+  /** 视图身份（前端经 set_view_id 同步；真实 SessionHandle.view_id 同语义——随退出
+   *  快照带走、恢复按 id 对齐面板。null/缺省=未下发，恢复退回结构签名认领）。 */
+  view_id?: string | null;
   // R42（§6.7）：是否曾被 Agent 持有控制权（人类建会话恒 false；委托/交还后 true，
   // 接管不抹掉历史）——UI 据此区分「交给 Agent」与「交还 Agent」入口措辞。
   ever_agent_owned: boolean;
@@ -2133,6 +2136,18 @@ case "read_triggers": {
       const raw = args?.name as string | null | undefined;
       const trimmed = raw == null ? null : raw.trim();
       s.tab_name = trimmed ? trimmed : null;
+      return null;
+    }
+    case "set_view_id": {
+      // 视图身份同步到会话（真实 SessionManager.set_view_id 同语义）：trim、空串归一
+      // null（清除）、截断到 64 字符；会话已不在（竞态）静默 no-op。demo 无退出采集，
+      // read_restore 透传种子快照里的 view_id。
+      const sid = args?.sid as string;
+      const s = demoState.sessions.find((x) => x.id === sid);
+      if (!s) return null;
+      const raw = args?.viewId as string | null | undefined;
+      const trimmed = raw == null ? null : Array.from(raw.trim()).slice(0, 64).join("");
+      s.view_id = trimmed ? trimmed : null;
       return null;
     }
     case "list_approvals": {

@@ -161,6 +161,18 @@ pub(crate) fn set_tab_name(
     Ok(())
 }
 
+/// 视图身份同步到会话句柄（前端建会话/恢复回填后即调）。工作空间存档与退出快照
+/// 按它对齐面板——同主机分屏两半结构签名全等时，结构认不出谁是谁。同步即可。
+#[tauri::command]
+pub(crate) fn set_view_id(
+    state: ApiState<'_>,
+    sid: String,
+    view_id: Option<String>,
+) -> CmdResult<()> {
+    state.api.set_view_id(&sid, view_id);
+    Ok(())
+}
+
 /// R26：会话状态快照（demo/兜底轮询面；真实 UI 走 session-state 事件）。
 #[tauri::command]
 pub(crate) async fn session_state_feed(state: ApiState<'_>) -> CmdResult<Vec<SessionStateEvent>> {

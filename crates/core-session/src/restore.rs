@@ -44,6 +44,11 @@ pub struct RestoreEntry {
     /// 都恢复成默认 shell 就换了现场。旧快照无此字段。
     #[serde(default)]
     pub local_shell: Option<String>,
+    /// 快照时这个面板主视图的稳定 id（前端经 set_view_id 同步到会话句柄）。恢复按
+    /// 身份对齐存档面板与快照——同主机分屏两半结构签名全等时，结构认不出谁是谁；
+    /// 旧快照/旧前端无此字段，退回结构签名认领。与 tab_name 同生同灭。
+    #[serde(default)]
+    pub view_id: Option<String>,
     pub checkpoint: ScreenCheckpoint,
 }
 
@@ -118,6 +123,8 @@ impl SessionManager {
                 } else {
                     None
                 },
+                // 视图身份：前端建会话/恢复后即下发，随快照带走
+                view_id: h.view_id.lock().unwrap().clone(),
                 checkpoint: checkpoint_tail(ck, TAIL_LINES),
             });
         }
@@ -157,6 +164,25 @@ impl SessionManager {
         let sessions = self.sessions.lock().unwrap();
         if let Some(h) = sessions.get(sid) {
             *h.tab_name.lock().unwrap() = name;
+        }
+    }
+
+    /// 视图身份同步到会话句柄（前端建会话、恢复回填后即调）。纯内存态落句柄，
+    /// 随退出快照（RestoreEntry.view_id）带走——工作空间存档按它把「哪条快照属于
+    /// 哪个面板」认准。空串/纯空白归一 None（清除语义）。会话已不在（竞态）静默
+    /// no-op；超长按字符截断（同 tab_name，别让 id 把整条现场顶出条目上限）。
+    pub fn set_view_id(&self, sid: &str, view_id: Option<String>) {
+        let id = view_id.and_then(|v| {
+            let t = v.trim().to_string();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.chars().take(64).collect())
+            }
+        });
+        let sessions = self.sessions.lock().unwrap();
+        if let Some(h) = sessions.get(sid) {
+            *h.view_id.lock().unwrap() = id;
         }
     }
 }

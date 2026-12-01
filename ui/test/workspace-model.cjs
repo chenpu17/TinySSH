@@ -80,17 +80,25 @@ eq("分屏标签：组名去空白、占比越界回 0.5、至多两个面板（
   title: "构建",
   split: { dir: "tb", frac: 0.5, maximized: "second", focus: "main" },
   panels: [
-    { host_id: "local", title: "x".repeat(120), tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null },
-    { host_id: "h-prod1", title: null, tmux: "deploy", panes: ["logs", "build"], layout, zoom: ":main", focus: "logs", shell: null },
+    { host_id: "local", title: "x".repeat(120), tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, view_id: null },
+    { host_id: "h-prod1", title: null, tmux: "deploy", panes: ["logs", "build"], layout, zoom: ":main", focus: "logs", shell: null, view_id: null },
   ],
 });
 eq("attach 与格子重名时 attach 作废（两路视图撞车不变式，写入与读回两个出口同口径）",
   [buildWorkspaceTabs({ tabs: [{ panels: [panel("h", { tmux: "w", panes: ["w", "x"] })] }] }, NOW).tabs[0].panels[0].tmux,
     sanitizeWorkspaceTabs({ v: 1, tabs: [{ panels: [{ host_id: "h", tmux: "w", panes: ["w", "x"] }] }] }).tabs[0].panels[0].tmux],
   [null, null]);
+// 视图 id：写入与读回同口径（trim、至多 64 字符）；非字符串/空白 = 未下发
+const vidBuilt = buildWorkspaceTabs({ tabs: [{ panels: [panel("local", { viewId: `  ${"v".repeat(80)}  ` })] }] }, NOW);
+ok("视图 id 写入截断到 64 字符",
+  vidBuilt.tabs[0].panels[0].view_id.length === 64 && vidBuilt.tabs[0].panels[0].view_id.startsWith("vvvv"));
+ok("视图 id 读回保留；脏值归一 null",
+  sanitizeWorkspaceTabs({ v: 1, tabs: [{ panels: [{ host_id: "h", panes: [], view_id: " v-1 " }] }] }).tabs[0].panels[0].view_id === "v-1"
+  && sanitizeWorkspaceTabs({ v: 1, tabs: [{ panels: [{ host_id: "h", panes: [], view_id: 7 }] }] }).tabs[0].panels[0].view_id === null
+  && sanitizeWorkspaceTabs({ v: 1, tabs: [{ panels: [{ host_id: "h", panes: [], view_id: "   " }] }] }).tabs[0].panels[0].view_id === null);
 eq("单面板标签：自定名与面板原样落盘", built.tabs[1], {
   title: "staging", split: null,
-  panels: [{ host_id: "h-staging1", title: "旧名", tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null }],
+  panels: [{ host_id: "h-staging1", title: "旧名", tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, view_id: null }],
 });
 ok("活动标签越界回 null", built.active === null);
 // 本机 shell（本地终端一等公民轮）：只有本机面板记 shell；非本机写了也不认，读回同口径
@@ -128,8 +136,8 @@ eq("逐项过滤：坏标签跳过、面板超两个截断、attach 撞格子作
   }),
   {
     v: 1, saved_at: 7, active: null, tabs: [
-      { title: "ok", split: null, panels: [{ host_id: "a", title: null, tmux: null, panes: ["w"], layout: null, zoom: null, focus: null, shell: null }, { host_id: "b", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null }] },
-      { title: "split-with-one", split: null, panels: [{ host_id: "d", title: null, tmux: null, panes: ["p"], layout: null, zoom: null, focus: null, shell: null }] },
+      { title: "ok", split: null, panels: [{ host_id: "a", title: null, tmux: null, panes: ["w"], layout: null, zoom: null, focus: null, shell: null, view_id: null }, { host_id: "b", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, view_id: null }] },
+      { title: "split-with-one", split: null, panels: [{ host_id: "d", title: null, tmux: null, panes: ["p"], layout: null, zoom: null, focus: null, shell: null, view_id: null }] },
     ],
   });
 ok("一个合法标签都没有 → null（调用方落回旧形状）",
@@ -173,9 +181,9 @@ const alone = planSceneRestore(null, [e1, e2, e3]);
 eq("没有存档：每条快照一张单面板标签，按快照序，结构取快照自带的", alone, {
   active: null,
   tabs: [
-    { title: null, split: null, panels: [{ hostId: "h-prod1", title: "构建", tmux: "work", panes: ["logs"], layout: null, zoom: null, focus: null, shell: null, content: e1 }] },
-    { title: null, split: null, panels: [{ hostId: "h-staging1", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, content: e2 }] },
-    { title: null, split: null, panels: [{ hostId: "h-other", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, content: e3 }] },
+    { title: null, split: null, panels: [{ hostId: "h-prod1", title: "构建", tmux: "work", panes: ["logs"], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: e1 }] },
+    { title: null, split: null, panels: [{ hostId: "h-staging1", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: e2 }] },
+    { title: null, split: null, panels: [{ hostId: "h-other", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: e3 }] },
   ],
 });
 ok("没有存档时快照带几个格子就是几个格子（至多上限）",
@@ -200,8 +208,8 @@ eq("分屏跨恢复不丢：被认领的分屏标签整张恢复，另一半没�
   title: "构建",
   split: { dir: "lr", frac: 0.62, maximized: "second", focus: "second" },
   panels: [
-    { hostId: "local", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, content: null },
-    { hostId: "h-prod1", title: "构建", tmux: "work", panes: ["logs"], layout, zoom: "logs", focus: "logs", shell: null, content: e1 },
+    { hostId: "local", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: null },
+    { hostId: "h-prod1", title: "构建", tmux: "work", panes: ["logs"], layout, zoom: "logs", focus: "logs", shell: null, viewId: null, content: e1 },
   ],
 });
 eq("标签序跟存档；活动标签指向被恢复的标签", [planned.tabs.length, planned.tabs[1].panels[0].hostId, planned.active], [2, "h-staging1", 1]);
@@ -246,6 +254,39 @@ eq("两张同主机同形状的分屏标签：四条快照各占一格，不增�
   twinSplits.tabs.map((t) => t.panels.map((p) => p.content?.checkpoint)),
   [[{ tag: "T1" }, { tag: "T2" }], [{ tag: "T3" }, { tag: "T4" }]]);
 
+// 视图身份：同主机分屏两半签名全等、各有稳定 id。快照按核心的采集序（创建时刻）
+// 回来，与存档面板序不必一致；只有 id 能把「右半的滚回」认回右半——按结构首适认领
+// 会让第一格拿走第一条条目，两半画面串台。
+const idSplit = planSceneRestore(buildWorkspaceTabs({
+  tabs: [{ title: null, split: { dir: "lr", frac: 0.5, maximized: null, focus: null },
+    panels: [panel("local", { viewId: "v-left" }), panel("local", { viewId: "v-right" })] }],
+}, NOW), [
+  entry("local", { view_id: "v-right", checkpoint: { tag: "RIGHT" } }),
+  entry("local", { view_id: "v-left", checkpoint: { tag: "LEFT" } }),
+]);
+eq("视图身份认领：同签名分屏两半按 id 各回各位（逆序快照也不串台），计划带上 id",
+  [idSplit.tabs.length, idSplit.tabs[0].panels.map((p) => p.content?.checkpoint), idSplit.tabs[0].panels.map((p) => p.viewId)],
+  [1, [{ tag: "LEFT" }, { tag: "RIGHT" }], ["v-left", "v-right"]]);
+// 身份优先于签名：名字在两次运行间漂移过，id 仍把它认回同一格
+const idDrift = planSceneRestore(buildWorkspaceTabs({
+  tabs: [{ title: null, panels: [panel("h-prod1", { viewId: "v-a", title: "新名字", panes: ["build"] })] }],
+}, NOW), [entry("h-prod1", { view_id: "v-a", tab_name: "旧名字", checkpoint: { tag: "kept" } })]);
+eq("身份优先于结构签名：名字/格子有出入也按 id 认回，结构取存档",
+  [idDrift.tabs.length, idDrift.tabs[0].panels[0].title, idDrift.tabs[0].panels[0].panes, idDrift.tabs[0].panels[0].content?.checkpoint],
+  [1, "新名字", ["build"], { tag: "kept" }]);
+// 存档没有这个 id（旧档/升级中）：退回结构签名，不被陌生 id 挡掉
+const idGhost = planSceneRestore(buildWorkspaceTabs({
+  tabs: [{ title: null, panels: [panel("h-prod1", { panes: ["logs"] })] }],
+}, NOW), [entry("h-prod1", { view_id: "v-ghost", tmux_panes: ["logs"] })]);
+eq("身份认不到（旧档无 id）时退回结构签名认领", [idGhost.tabs.length, !!idGhost.tabs[0].panels[0].content], [1, true]);
+// id 与主机都要对得上：跨主机脏档撞 id 不许张冠李戴
+const idCrossHost = planSceneRestore(buildWorkspaceTabs({
+  tabs: [{ title: null, panels: [panel("h-a", { viewId: "v-x" })] }],
+}, NOW), [entry("h-b", { view_id: "v-x" })]);
+eq("身份须连同主机：跨主机的同 id 条目不被认领（自成标签）",
+  [idCrossHost.tabs.length, idCrossHost.tabs[0].panels.length, idCrossHost.tabs[0].panels[0].hostId, !!idCrossHost.tabs[0].panels[0].content],
+  [1, 1, "h-b", true]);
+
 // 存档定不了的条目追加在后；没被认领的标签不恢复
 const partial = planSceneRestore(sameRun, [e1, e3]);
 eq("认不到的快照条目按自带形状追加在后；没被认领的标签不恢复",
@@ -258,7 +299,7 @@ const drifted = buildWorkspaceTabs({
 }, NOW);
 const loosePlan = planSceneRestore(drifted, [entry("h-prod1", { tmux_session: "work", tmux_panes: ["logs"], tab_name: "旧名字" })]);
 eq("宽松匹配（主机与主视图会话相同）：结构取存档", loosePlan.tabs[0].panels[0], {
-  hostId: "h-prod1", title: "新名字", tmux: "work", panes: ["logs", "build"], layout, zoom: null, focus: "build", shell: null,
+  hostId: "h-prod1", title: "新名字", tmux: "work", panes: ["logs", "build"], layout, zoom: null, focus: "build", shell: null, viewId: null,
   content: entry("h-prod1", { tmux_session: "work", tmux_panes: ["logs"], tab_name: "旧名字" }),
 });
 ok("宽松匹配不许跨主视图会话：快照记着接 work、存档是普通 shell → 条目自成标签",
@@ -316,10 +357,10 @@ eq("照存档逐标签重建，不带内容；分屏与自定名原样", wsPlan,
   tabs: [
     { title: "构建", split: { dir: "lr", frac: 0.62, maximized: "second", focus: "second" },
       panels: [
-        { hostId: "local", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, content: null },
-        { hostId: "h-prod1", title: "构建", tmux: "work", panes: ["logs"], layout, zoom: "logs", focus: "logs", shell: null, content: null },
+        { hostId: "local", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: null },
+        { hostId: "h-prod1", title: "构建", tmux: "work", panes: ["logs"], layout, zoom: "logs", focus: "logs", shell: null, viewId: null, content: null },
       ] },
-    { title: null, split: null, panels: [{ hostId: "h-staging1", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, content: null }] },
+    { title: null, split: null, panels: [{ hostId: "h-staging1", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: null }] },
   ],
 });
 eq("单面板标签的自定名落在面板上", planWorkspaceRestore(twins).tabs.map((t) => t.panels[0].title), ["build", "logs"]);

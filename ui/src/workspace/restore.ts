@@ -26,6 +26,8 @@ export interface RestorePanelSpec {
   focus: string | null;
   /** 本机面板建会话时选的 shell 路径；null = 默认解析/非本机（恢复时原样新开） */
   shell: string | null;
+  /** 面板主视图的稳定 id；null = 无（旧存档/旧前端，认领退回结构签名） */
+  viewId: string | null;
   /** 退出快照（「恢复上次现场」才有）；null = 只恢复结构 */
   content: RestoreEntry | null;
 }
@@ -59,6 +61,7 @@ function fromEntry(e: RestoreEntry): RestorePanelSpec {
     zoom: null,
     focus: null,
     shell: e.local_shell ?? null,
+    viewId: e.view_id ?? null,
     content: e,
   };
 }
@@ -72,14 +75,22 @@ function fromPanel(p: WorkspacePanel): RestorePanelSpec {
     zoom: p.zoom ?? null,
     focus: p.focus ?? null,
     shell: p.shell ?? null,
+    viewId: p.view_id ?? null,
     content: null,
   };
 }
 /** 快照条目认领了存档面板：结构取存档（它至少与快照一样新），内容取快照。 */
 function fromClaimed(tab: WorkspaceTab, pi: number, e: RestoreEntry): RestorePanelSpec {
   const p = fromPanel(tab.panels[pi]);
-  // 结构的 shell 取存档（它至少与快照一样新）；旧存档没有这个字段时退回快照带的
-  return { ...p, title: effTitle(tab, pi) ?? title_(e.tab_name), shell: p.shell ?? e.local_shell ?? null, content: e };
+  // 结构的 shell 取存档（它至少与快照一样新）；旧存档没有这个字段时退回快照带的。
+  // 视图 id 同理：存档优先，旧存档缺字段时沿用快照身份（下次退出起存档就有 id 了）。
+  return {
+    ...p,
+    title: effTitle(tab, pi) ?? title_(e.tab_name),
+    shell: p.shell ?? e.local_shell ?? null,
+    viewId: p.viewId ?? e.view_id ?? null,
+    content: e,
+  };
 }
 
 /** 存档里一个面板的有效自定名：分屏成员取自己的；单面板标签取标签名。 */
@@ -140,8 +151,24 @@ export function planSceneRestore(arch: WorkspaceTabs | null, entries: RestoreEnt
       }
     }
   };
-  // 第一遍全等（两个同主机、同形状的标签各认各的条目）；第二遍才放宽
-  for (const e of entries) take(e, true);
+  // 身份优先：两边都有 view_id 且相等（主机也须相同，防跨运行脏档撞 id）就是同一个
+  // 面板——同主机分屏两半签名全等时，结构签名认不出谁是谁，只有 id 认得出。
+  const takeByIdentity = (e: RestoreEntry) => {
+    if (!e.view_id) return;
+    for (let ti = 0; ti < arch.tabs.length; ti++) {
+      for (let pi = 0; pi < arch.tabs[ti].panels.length; pi++) {
+        const p = arch.tabs[ti].panels[pi];
+        if (claims[ti].has(pi) || p.view_id !== e.view_id || p.host_id !== e.host_id) continue;
+        claims[ti].set(pi, e);
+        matched.add(e);
+        return;
+      }
+    }
+  };
+  // 第一遍按身份、第二遍全等（两个同主机、同形状的标签各认各的条目）、最后才放宽；
+  // 身份认不到的条目仍走结构签名——旧存档/旧快照没有 id 的路径不变。
+  for (const e of entries) takeByIdentity(e);
+  for (const e of entries) if (!matched.has(e)) take(e, true);
   for (const e of entries) if (!matched.has(e)) take(e, false);
 
   const tabs: RestoreTabSpec[] = [];

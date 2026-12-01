@@ -726,6 +726,10 @@ export interface RestoreEntry {
   tab_name?: string | null;
   /** 本机标签建会话时选的 shell（仅 local；恢复时原样新开）。旧快照/非本机 = null */
   local_shell?: string | null;
+  /** 快照时这个面板主视图的稳定 id（前端经 set_view_id 同步到会话句柄）。恢复按
+   *  身份把快照认回面板——同主机分屏两半结构签名全等时，结构认不出谁是谁；
+   *  旧快照/旧前端无此字段，退回结构签名认领。 */
+  view_id?: string | null;
   checkpoint: ScreenCheckpoint;
 }
 
@@ -816,6 +820,9 @@ export interface WorkspacePanel {
   focus?: string | null;
   /** 本机面板的 shell 选择（仅 host_id=local 且显式选过；恢复时原样新开）。旧档/未选 = null */
   shell?: string | null;
+  /** 面板主视图的稳定 id（前端生成、核心随会话记一份、快照带回）。恢复按它把滚回
+   *  认回面板；旧档无此字段时退回结构签名认领。 */
+  view_id?: string | null;
 }
 
 export interface HostbarPrefs {

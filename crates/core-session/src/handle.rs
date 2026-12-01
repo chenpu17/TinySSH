@@ -303,6 +303,11 @@ pub struct SessionHandle {
     /// 写入 `SessionInfo.local_shell` 与退出快照：工作空间存档据此记住每个本机标签
     /// 用的 shell，恢复时原样新开（本地终端一等公民轮）。
     pub local_shell: StdMutex<Option<String>>,
+    /// 视图身份（设计文档 §5.3）：前端给这个面板的主视图生成的稳定 id，经
+    /// set_view_id 同步。前端存档按它认得「这条快照属于哪个面板」——同主机分屏的
+    /// 两半结构签名可能全等（都是未改名的纯 shell），签名认不出谁是谁。随退出快照
+    /// （RestoreEntry.view_id）带走、恢复后重新附着。None=旧前端/未下发。
+    pub view_id: StdMutex<Option<String>>,
     pub channel: Arc<dyn ChannelHandle>,
     pub screen: AsyncMutex<Screen>,
     pub output_tx: broadcast::Sender<OutputEvent>,
@@ -471,6 +476,7 @@ impl SessionHandle {
             created_at: chrono::Utc::now(),
             tab_name: StdMutex::new(None),
             local_shell: StdMutex::new(None),
+            view_id: StdMutex::new(None),
             channel,
             screen: AsyncMutex::new(screen),
             output_tx,
