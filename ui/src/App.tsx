@@ -3727,8 +3727,12 @@ export default function App() {
     for (const [s, e] of termsRef.current) {
       if (s !== active || byKey.size === 0) place(e.el, null);
     }
-    for (const s of [...viewStateRef.current.layout.keys()]) {
-      if (!sessionsRef.current.some((x) => x.id === s)) viewStateRef.current.layout.delete(s);
+    // 摘树按「会话已不在」认，但恢复事务进行中会话表还没补齐（恢复出的新 sid 尚在
+    // 路上）——此间摘会把刚播种的布局当成已关闭会话删掉，切回该标签只能退回自动平铺
+    if (wsSuspendRef.current === 0) {
+      for (const s of [...viewStateRef.current.layout.keys()]) {
+        if (!sessionsRef.current.some((x) => x.id === s)) viewStateRef.current.layout.delete(s);
+      }
     }
     mount?.classList.toggle("has-tmux-panes", byKey.size > 0);
     if (!mount || !active || byKey.size === 0) {
