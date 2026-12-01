@@ -72,6 +72,7 @@ const panel = (hostId, extra = {}) => ({
 });
 const seedBlob = (tabs) => ({ schema_version: 1, chrome: "dark", hostbar: null, terminal: null, transfers: null, tabs });
 const GIT_BASH = "C:\\Program Files\\Git\\bin\\bash.exe";
+const POWERSHELL = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
 const ckOf = (lineText) => ({
   cols: 80, rows: 24,
   buffers: [
@@ -125,22 +126,42 @@ module.exports = {
       }, GIT_BASH, 8000),
       JSON.stringify((await blob(page))?.tabs?.tabs));
 
-    // ── B. reload → 「重连上次会话」仍按存档里的 shell 新开 ──
+    // 同一个人的两个本机标签各用各的 shell（问题的真实形态）：再开一个 PowerShell
+    await localShellNew(page, "Windows PowerShell");
+    ck.check("A：第二个本机标签建起来",
+      await poll(page, () => document.querySelectorAll(".tab").length === 2, null, 8000),
+      JSON.stringify(await tabsInfo(page)));
+    ck.check("A：两个会话各带各的 shell（Git Bash / PowerShell）",
+      await poll(page, async (wants) => {
+        const got = (await window.__demoInvoke("list_sessions", {})).filter((s) => s.host_id === "local").map((s) => s.local_shell);
+        return got.length === 2 && wants.every((w) => got.includes(w));
+      }, [GIT_BASH, POWERSHELL], 8000), JSON.stringify(await locals(page)));
+    ck.check("A：存档逐标签记各自的 shell",
+      await poll(page, (wants) => {
+        const t = JSON.parse(localStorage.getItem("ui.v2.workspace") ?? "{}")?.tabs;
+        const got = (t?.tabs ?? []).map((x) => x.panels?.[0]?.shell);
+        return got.length === 2 && wants.every((w) => got.includes(w));
+      }, [GIT_BASH, POWERSHELL], 8000),
+      JSON.stringify((await blob(page))?.tabs?.tabs));
+
+    // ── B. reload → 「重连上次会话」仍按存档里的 shell 各自新开 ──
     await reloadAndClear(page);
     const baselineB = JSON.stringify((await blob(page)).tabs?.tabs);
-    ck.check("B 准备：存档里仍是带 Git Bash 的本机标签",
-      JSON.parse(baselineB ?? "[]")?.[0]?.panels?.[0]?.shell === GIT_BASH, baselineB);
+    ck.check("B 准备：存档里仍是两张带各自 shell 的本机标签",
+      JSON.parse(baselineB ?? "[]")?.length === 2
+      && [GIT_BASH, POWERSHELL].every((w) => JSON.parse(baselineB).some((x) => x.panels?.[0]?.shell === w)),
+      baselineB);
     ck.check("B：欢迎页有「重连上次会话」入口",
       await poll(page, () => !!document.querySelector('[data-testid="reconnect-last"]'), null, 6000), "");
     await page.evaluate(() => document.querySelector('[data-testid="reconnect-last"]')?.click());
-    ck.check("B：本机标签恢复回来",
-      await poll(page, () => document.querySelectorAll(".tab").length === 1, null, 10000),
+    ck.check("B：两张本机标签都恢复回来",
+      await poll(page, () => document.querySelectorAll(".tab").length === 2, null, 10000),
       JSON.stringify(await tabsInfo(page)));
-    ck.check("B：恢复出的本机会话仍用 Git Bash（没退回默认 shell）",
-      await poll(page, async (want) => {
-        const ss = (await window.__demoInvoke("list_sessions", {})).filter((s) => s.host_id === "local");
-        return ss.length === 1 && ss[0].local_shell === want;
-      }, GIT_BASH, 8000), JSON.stringify(await locals(page)));
+    ck.check("B：恢复出的两个会话各用各的 shell（没都退回默认）",
+      await poll(page, async (wants) => {
+        const got = (await window.__demoInvoke("list_sessions", {})).filter((s) => s.host_id === "local").map((s) => s.local_shell);
+        return got.length === 2 && wants.every((w) => got.includes(w));
+      }, [GIT_BASH, POWERSHELL], 8000), JSON.stringify(await locals(page)));
 
     // ── C. 旧存档（面板无 shell 字段）+ 快照带 local_shell → 现场恢复退回快照的 ──
     const seedC = seedBlob({
