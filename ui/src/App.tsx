@@ -122,6 +122,7 @@ import {
   type RestorePanelSpec, type RestorePlan, type RestoreTabSpec,
 } from "./workspace/restore";
 import { createViewState, type ViewState } from "./workspace/view-state";
+import { createTabState, deriveTabEntries, type TabEntry, type TabState } from "./workspace/tab-state";
 import { localeNow, resolveInitialLocale, setLocale, SETTING_LOCALE, t, type Locale } from "./i18n";
 import { WinControls } from "./components/window-controls";
 import { QuickConnectForm } from "./components/quick-connect";
@@ -183,32 +184,6 @@ const SETTING_TMUX_PREFS = "tmux.v1.prefs";
  *  「不用了」的主机时间戳。只记按主机成立的偏好——「哪个标签接着哪个会话」是核心的
  *  视图记录（SessionInfo.tmux_attached / tmux_bound），前端不另存一份。 */
 type TmuxPrefs = { auto: Set<string>; declined: Record<string, number> };
-
-/** 标签条条目（一组一标签，Termius 式）：独立会话=一个标签；分屏组=一个组标签，
- *  成员不再单独占位。组标签落在该组最早成员在 sessions 中的位置——拖拽重排后
- *  组内成员被摊平成相邻项（见 reorderTabEntries），位置即为条目序。 */
-type TabEntry =
-  | { key: string; kind: "session"; session: SessionInfo }
-  | { key: string; kind: "group"; group: SplitGroup; members: SessionInfo[] };
-
-function deriveTabEntries(sessions: SessionInfo[], groups: SplitGroup[]): TabEntry[] {
-  const bySid = new Map(sessions.map((s) => [s.id, s] as const));
-  const groupOfSid = new Map<string, SplitGroup>();
-  for (const g of groups) { groupOfSid.set(g.main, g); groupOfSid.set(g.second, g); }
-  const seen = new Set<string>();
-  const out: TabEntry[] = [];
-  for (const s of sessions) {
-    const g = groupOfSid.get(s.id);
-    if (!g) { out.push({ key: `s:${s.id}`, kind: "session", session: s }); continue; }
-    if (seen.has(g.id)) continue;
-    seen.add(g.id);
-    const members = [g.main, g.second]
-      .map((id) => bySid.get(id))
-      .filter((m): m is SessionInfo => !!m);
-    out.push({ key: `g:${g.id}`, kind: "group", group: g, members });
-  }
-  return out;
-}
 
 /** 两份存档是否同一结构（只比标签与活动下标；写入时刻每次都变，不参与）。 */
 const sameTabs = (a: WorkspaceTabs | null, b: WorkspaceTabs): boolean =>
@@ -487,6 +462,9 @@ export default function App() {
   // 子窗口会丢失）。focusin 事件维护，切标签的 focusSession 消费。
   // 与窗格布局、最大化、分屏组落焦同放一处：workspace/view-state.ts。
   const viewStateRef = useRef<ViewState>(createViewState());
+  // 标签结构（分屏组、自定名、手拖顺序、派生条目）：workspace/tab-state.ts 的 TabState。
+  // React state 仍是渲染真源，这里是同一份数据的 ref 镜像。
+  const tabStateRef = useRef<TabState>(createTabState());
   const panesSnapAtRef = useRef(0);
   // ---- tmux 联动（恢复现场轮）----
   // 恢复动作经 ref 供 applyStateEvent 调用（该回调定义在组件顶部、函数体晚于
@@ -572,55 +550,54 @@ export default function App() {
   const wsArmRef = useRef<() => void>(() => {});
   // 分屏（T19；本轮起每标签独立分组）：一个 SplitGroup = 一次两格分屏，组内保存
   // 方向/占比/组名/最大化态；一个 session 至多属于一个组。A|B、C|D 可共存，切标签
-  // 只切「当前显示哪一组」，不替换任何窗格。state 与 ref 并行（ref 供 fitTerminal/
-  // 指针回调读最新值）；所有写操作只经 commitSplitGroups。
+  // 只切「当前显示哪一组」，不替换任何窗格。state 与 ref 镜像并行（ref 供 fitTerminal/
+  // 指针回调读最新值，放在 workspace/tab-state.ts 的 TabState）；所有写操作只经
+  // commitSplitGroups。
   const [splitGroups, setSplitGroups] = useState<SplitGroup[]>([]);
-  const splitGroupsRef = useRef<SplitGroup[]>([]);
-  const splitGroupSeqRef = useRef(0);
   // 组标签点击时恢复「上次焦点格」——focusSession 是唯一写点；组解散/剪除时随 gid 回收
   const commitSplitGroups = useCallback((next: SplitGroup[]) => {
-    splitGroupsRef.current = next;
+    tabStateRef.current.groups = next;
     setSplitGroups(next);
   }, []);
   const groupOf = useCallback((sessionSid: string | null | undefined): SplitGroup | null => {
     if (!sessionSid) return null;
-    return splitGroupsRef.current.find((g) => g.main === sessionSid || g.second === sessionSid) ?? null;
+    return tabStateRef.current.groups.find((g) => g.main === sessionSid || g.second === sessionSid) ?? null;
   }, []);
   const groupById = useCallback((gid: string): SplitGroup | null =>
-    splitGroupsRef.current.find((g) => g.id === gid) ?? null, []);
+    tabStateRef.current.groups.find((g) => g.id === gid) ?? null, []);
   const slotOf = (g: SplitGroup, sessionSid: string): "main" | "second" | null =>
     g.main === sessionSid ? "main" : g.second === sessionSid ? "second" : null;
   const patchGroup = useCallback((gid: string, patch: Partial<Omit<SplitGroup, "id">>) => {
-    if (!splitGroupsRef.current.some((g) => g.id === gid)) return;
+    if (!tabStateRef.current.groups.some((g) => g.id === gid)) return;
     wsArmRef.current();
-    commitSplitGroups(splitGroupsRef.current.map((g) => (g.id === gid ? { ...g, ...patch } : g)));
+    commitSplitGroups(tabStateRef.current.groups.map((g) => (g.id === gid ? { ...g, ...patch } : g)));
   }, [commitSplitGroups]);
   // 建组前先把两个成员从各自旧组移出（跨组移动=旧组解散，其伴侣回单窗格）
   const createGroup = useCallback((main: string, second: string, dir: SplitDir, frac = 0.5): SplitGroup | null => {
     if (!main || !second || main === second) return null;
     wsArmRef.current();
-    const rest = splitGroupsRef.current.filter(
+    const rest = tabStateRef.current.groups.filter(
       (g) => !(g.main === main || g.second === main || g.main === second || g.second === second),
     );
-    const g: SplitGroup = { id: `sg-${++splitGroupSeqRef.current}`, main, second, dir, frac, name: null, maximized: null };
+    const g: SplitGroup = { id: `sg-${++tabStateRef.current.seq}`, main, second, dir, frac, name: null, maximized: null };
     commitSplitGroups([...rest, g]);
     return g;
   }, [commitSplitGroups]);
   const dissolveGroup = useCallback((gid: string) => {
-    if (!splitGroupsRef.current.some((g) => g.id === gid)) return;
+    if (!tabStateRef.current.groups.some((g) => g.id === gid)) return;
     viewStateRef.current.groupFocus.delete(gid);
-    commitSplitGroups(splitGroupsRef.current.filter((g) => g.id !== gid));
+    commitSplitGroups(tabStateRef.current.groups.filter((g) => g.id !== gid));
   }, [commitSplitGroups]);
   const detachFromAllGroups = useCallback((sessionSid: string): SplitGroup | null => {
     const g = groupOf(sessionSid);
     if (!g) return null;
     viewStateRef.current.groupFocus.delete(g.id);
-    commitSplitGroups(splitGroupsRef.current.filter((x) => x.id !== g.id));
+    commitSplitGroups(tabStateRef.current.groups.filter((x) => x.id !== g.id));
     return g;
   }, [commitSplitGroups, groupOf]);
   const pruneGroups = useCallback((dead: Set<string>) => {
-    const next = splitGroupsRef.current.filter((g) => !dead.has(g.main) && !dead.has(g.second));
-    if (next.length !== splitGroupsRef.current.length) {
+    const next = tabStateRef.current.groups.filter((g) => !dead.has(g.main) && !dead.has(g.second));
+    if (next.length !== tabStateRef.current.groups.length) {
       const alive = new Set(next.map((g) => g.id));
       for (const gid of viewStateRef.current.groupFocus.keys()) if (!alive.has(gid)) viewStateRef.current.groupFocus.delete(gid);
       commitSplitGroups(next);
@@ -634,8 +611,7 @@ export default function App() {
   // 标签条条目：独立会话一项、分屏组一项（Termius 式工作区）
   const tabEntries = useMemo(() => deriveTabEntries(sessions, splitGroups), [sessions, splitGroups]);
   // 标签活跃度的节拍定时器要读最新条目（terminal/activity.ts 的 tick）：渲染期同步，免得为它再开一条依赖链
-  const tabEntriesRef = useRef<TabEntry[]>([]);
-  tabEntriesRef.current = tabEntries;
+  tabStateRef.current.entries = tabEntries;
   // 切到某组时，方向选择器跟随该组自己的方向（各组独立旋转）；改名编辑态只属于
   // 发起它的组，切走即取消（否则输入框会冒在新组胶囊上、Enter 写回旧组）
   useEffect(() => {
@@ -926,7 +902,7 @@ export default function App() {
   useEffect(() => {
     if (!sessions.length) return;
     const id = window.setInterval(() => activity.tick({
-      now: Date.now(), entries: tabEntriesRef.current, sessions: sessionsRef.current, activeSid: sidRef.current, bar: tabbarRef.current,
+      now: Date.now(), entries: tabStateRef.current.entries, sessions: sessionsRef.current, activeSid: sidRef.current, bar: tabbarRef.current,
     }), TICK_MS);
     return () => window.clearInterval(id);
   }, [sessions.length, activity]);
@@ -1193,9 +1169,8 @@ export default function App() {
   // 会话句柄，随退出快照（RestoreEntry.tab_name）带走、恢复现场后回填——名字不再因重建
   // 新 sid 而丢失（不入 vault 独立键，与快照条目同生同灭）。
   const [tabNames, setTabNames] = useState<Record<string, string>>({});
-  // 镜像（渲染期同步）：存档采集在写链里读最新自定名，不经渲染闭包
-  const tabNamesRef = useRef<Record<string, string>>({});
-  tabNamesRef.current = tabNames;
+  // 镜像（渲染期同步）：存档采集在写链里读最新自定名，不经渲染闭包（tab-state.ts 的 TabState）
+  tabStateRef.current.names = tabNames;
   // 会话增减不改 tabbar 盒子（RO 不触发）——单独补测一次，不再为此拆掉重建 observer。
   // 重命名（tabNames）同样只改标签宽高、不动容器盒子，必须并进依赖：否则「还有 N 个」
   // 箭头与边缘遮罩要等滚动或改窗宽才追上。
@@ -1264,7 +1239,7 @@ export default function App() {
   // 弃 HTML5 DnD 的原因：wry 为 onDragDropEvent（文件拖入上传）在 WebView2 HWND 上
   // RevokeDragDrop+RegisterDragDrop 换掉了系统 IDropTarget，页内 dragstart 走 OS 拖放
   // 循环根本发不起来——真机拖不动的根因；pointer 事件不进该循环，三端行为一致。
-  const tabOrderRef = useRef<string[]>([]);
+  // 手拖标签序存在 tab-state.ts 的 TabState（order），这里不再单开 ref
   // 拖拽源按条目 key 记（组标签=g:<gid>，会话标签=s:<sid>）——组标签是整体，不再有成员标签
   const [tabDragKey, setTabDragKey] = useState<string | null>(null);
   const tabDragRef = useRef<{
@@ -1337,15 +1312,15 @@ export default function App() {
   // pointermove 高频触发——同值复用旧引用，避免整树重渲染（tabDropHint 同款守卫）
   const [termDropHint, setTermDropHint] = useState<"l" | "r" | "t" | "b" | null>(null);
   function applyTabOrder<T extends { id: string }>(list: T[]): T[] {
-    const rank = tabOrderRef.current;
+    const rank = tabStateRef.current.order;
     if (!rank.length) return list;
     const pos = new Map(rank.map((id, i) => [id, i] as const));
     return [...list].sort((a, b) => (pos.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (pos.get(b.id) ?? Number.MAX_SAFE_INTEGER));
   }
-  // 标签条目级重排：组标签整体移动；落下后把每组成员摊平成相邻 id 写回 tabOrderRef，
+  // 标签条目级重排：组标签整体移动；落下后把每组成员摊平成相邻 id 写回标签序，
   // 下一次 deriveTabEntries 即按新条目序渲染（单标签场景与旧 reorderTabs 等价）。
   const reorderTabEntries = (fromKey: string, toKey: string, before: boolean) => {
-    const entries = deriveTabEntries(sessionsRef.current, splitGroupsRef.current);
+    const entries = deriveTabEntries(sessionsRef.current, tabStateRef.current.groups);
     const from = entries.findIndex((e) => e.key === fromKey);
     const to = entries.findIndex((e) => e.key === toKey);
     if (from < 0 || to < 0 || from === to) return;
@@ -1359,7 +1334,7 @@ export default function App() {
       if (e.kind === "session") ids.push(e.session.id);
       else for (const m of e.members) ids.push(m.id);
     }
-    tabOrderRef.current = ids;
+    tabStateRef.current.order = ids;
     setSessions(applyTabOrder(sessionsRef.current));
   };
   // R25 §185 宽度退化：每窗格至少 360 宽——空间不足时只呈现焦点窗格（另一个仍在
@@ -5344,7 +5319,7 @@ export default function App() {
       const zoom = viewStateRef.current.zoom;
       return {
         hostId: s.host_id,
-        title: tabNamesRef.current[s.id] ?? null,
+        title: tabStateRef.current.names[s.id] ?? null,
         tmux: attached,
         panes: names.slice(0, PANE_MAX),
         layout: sanitizeLayoutTree(viewStateRef.current.layout.get(s.id) ?? null),
@@ -5355,9 +5330,9 @@ export default function App() {
     const tabs: ArchiveTabInput[] = [];
     let active: number | null = null;
     const cur = sidRef.current;
-    tabEntriesRef.current.forEach((e, i) => {
+    tabStateRef.current.entries.forEach((e, i) => {
       if (e.kind === "session") {
-        tabs.push({ title: tabNamesRef.current[e.session.id] ?? null, split: null, panels: [sessionPanel(e.session)] });
+        tabs.push({ title: tabStateRef.current.names[e.session.id] ?? null, split: null, panels: [sessionPanel(e.session)] });
         if (e.session.id === cur) active = i;
         return;
       }
@@ -6206,14 +6181,14 @@ export default function App() {
         return true;
       case "tab-switch": {
         // 一组一标签：⌘1-9 按可见标签（组=一格）跳转，组标签落到上次焦点成员
-        const entries = deriveTabEntries(sessionsRef.current, splitGroupsRef.current);
+        const entries = deriveTabEntries(sessionsRef.current, tabStateRef.current.groups);
         const e = entries[a.index];
         if (!e) return false;
         void attachSession(entryFocusSid(e, viewStateRef.current.groupFocus)).catch((er) => pushToast("err", errMsg(er)));
         return true;
       }
       case "tab-cycle": {
-        const entries = deriveTabEntries(sessionsRef.current, splitGroupsRef.current);
+        const entries = deriveTabEntries(sessionsRef.current, tabStateRef.current.groups);
         if (!entries.length) return false;
         const cur = sidRef.current;
         let i0 = entries.findIndex((e) => (e.kind === "group"
@@ -6622,7 +6597,7 @@ export default function App() {
       isVisible: () => {
         const cur = sidRef.current;
         if (sessionSid === cur) return true;
-        const g = splitGroupsRef.current.find((gr) => gr.main === cur || gr.second === cur);
+        const g = tabStateRef.current.groups.find((gr) => gr.main === cur || gr.second === cur);
         return !!g && (g.main === sessionSid || g.second === sessionSid);
       },
       // 标签活跃度：输出帧到达即记账（后台合批降频不影响——记账在合批之前）
@@ -7093,7 +7068,7 @@ export default function App() {
     if (!dead.length) return;
     const deadSet = new Set(dead);
     // 任何成员死亡 → 该组解散；幸存者（若也还活着）优先接管焦点
-    const affected = splitGroupsRef.current.filter((g) => deadSet.has(g.main) || deadSet.has(g.second));
+    const affected = tabStateRef.current.groups.filter((g) => deadSet.has(g.main) || deadSet.has(g.second));
     const survivor = affected.flatMap((g) => [g.main, g.second]).find((id) => !deadSet.has(id)) ?? null;
     if (groupRenamingGidRef.current && affected.some((g) => g.id === groupRenamingGidRef.current)) {
       setGroupRenaming(null);
@@ -8894,7 +8869,7 @@ export default function App() {
         const newIds = new Set(created);
         const order: string[] = [];
         // 既有标签保持当前显示序在前，计划标签的面板按计划序接在后面
-        for (const en of deriveTabEntries(sessionsRef.current, splitGroupsRef.current)) {
+        for (const en of deriveTabEntries(sessionsRef.current, tabStateRef.current.groups)) {
           for (const id of en.kind === "session" ? [en.session.id] : en.members.map((m) => m.id)) {
             if (!newIds.has(id) && !order.includes(id)) order.push(id);
           }
@@ -8903,7 +8878,7 @@ export default function App() {
           const id = sidOf(p);
           if (live(p) && id && !order.includes(id)) order.push(id);
         }
-        tabOrderRef.current = order;
+        tabStateRef.current.order = order;
         setSessions((cur) => applyTabOrder(cur));
         // 落焦格：分屏取最大化格（没有则取上次落焦格），单面板标签就是它自己；选中的
         // 那格没恢复出来时退到同标签里恢复出来的那格
