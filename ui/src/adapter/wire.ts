@@ -785,6 +785,8 @@ export interface WorkspaceTabs {
 /** 一个标签：单面板（普通标签）或两面板（分屏标签）。单面板标签的自定名记在
  * `title`、面板 `title` 为空；分屏标签的 `title` 是组名，成员自定名在各自面板。 */
 export interface WorkspaceTab {
+  /** 标签身份（前端生成，跨重启不变）：恢复后同一张标签沿用同一 id。旧档无此字段 = null */
+  tab_id?: string | null;
   title?: string | null;
   /** null = 单面板 */
   split?: WorkspaceSplit | null;

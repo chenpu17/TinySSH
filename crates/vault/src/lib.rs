@@ -2133,11 +2133,18 @@ mod tests {
     fn workspace_tabs_roundtrip_through_sqlite() {
         let (_dir, v) = vault();
         let ws_in: Workspace = serde_json::from_str(
-            r#"{"schema_version":1,"chrome":"dark","hostbar":null,"terminal":null,"transfers":null,"sessions":{"last":["h-a","local"],"panes":[]},"tabs":{"v":1,"saved_at":1700000000000,"active":0,"tabs":[{"title":"生产组","split":{"dir":"lr","frac":0.5,"maximized":null,"focus":"main"},"panels":[{"host_id":"h-a","title":"主","tmux":"work","panes":["logs"],"layout":{"dir":"row","w":1,"kids":[{"key":":main","w":3},{"key":"logs","w":1}]},"zoom":null,"focus":":main"},{"host_id":"local","panes":[]}]},{"title":"我的本机","panels":[{"host_id":"local","panes":[]}]}]}}"#,
+            r#"{"schema_version":1,"chrome":"dark","hostbar":null,"terminal":null,"transfers":null,"sessions":{"last":["h-a","local"],"panes":[]},"tabs":{"v":1,"saved_at":1700000000000,"active":0,"tabs":[{"tab_id":"t-group","title":"生产组","split":{"dir":"lr","frac":0.5,"maximized":null,"focus":"main"},"panels":[{"host_id":"h-a","title":"主","tmux":"work","panes":["logs"],"layout":{"dir":"row","w":1,"kids":[{"key":":main","w":3},{"key":"logs","w":1}]},"zoom":null,"focus":":main","view_id":"v-a"},{"host_id":"local","panes":[],"shell":"/bin/zsh","view_id":"v-b"}]},{"tab_id":"t-local","title":"我的本机","panels":[{"host_id":"local","panes":[]}]}]}}"#,
         )
         .unwrap();
         v.set_workspace(&ws_in).unwrap();
         assert_eq!(v.workspace().unwrap(), ws_in);
+        // 跨层身份/语义字段必须原样存回：Rust 结构体漏字段时 serde 会静默丢掉，
+        // 前端以为写进去了，下次读出却没有（view_id 认领、本机 shell 全靠它们）
+        let tabs = v.workspace().unwrap().tabs.unwrap();
+        assert_eq!(tabs.tabs[0].tab_id.as_deref(), Some("t-group"));
+        assert_eq!(tabs.tabs[0].panels[0].view_id.as_deref(), Some("v-a"));
+        assert_eq!(tabs.tabs[0].panels[1].shell.as_deref(), Some("/bin/zsh"));
+        assert_eq!(tabs.tabs[0].panels[1].view_id.as_deref(), Some("v-b"));
 
         v.set_setting(
             "ui.v2.workspace",

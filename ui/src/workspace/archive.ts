@@ -42,6 +42,8 @@ export interface ArchiveSplitInput {
   focus: "main" | "second" | null;
 }
 export interface ArchiveTabInput {
+  /** 标签身份（TabState.tabIds，运行态标签键 → id）；null = 尚未定（下次采集补上） */
+  tabId: string | null;
   /** 单面板标签 = 自定名；分屏标签 = 组名；null = 自动命名 */
   title: string | null;
   split: ArchiveSplitInput | null;
@@ -87,6 +89,9 @@ const normShell = (v: unknown): string | null =>
 const normViewId = (v: unknown): string | null =>
   typeof v === "string" && v.trim() ? Array.from(v.trim()).slice(0, 64).join("") : null;
 
+/** 标签 id：同视图 id 的归一（前端自生成的短标识） */
+const normTabId = normViewId;
+
 const normPanel = (p: WorkspacePanel): WorkspacePanel => {
   const panes = normList(p.panes, PANE_LIMIT);
   // attach 与格子重名不成立（核心防呆保证），兜底过滤——两路视图撞车不变式
@@ -130,7 +135,7 @@ export function buildWorkspaceTabs(input: ArchiveInput, now: number): WorkspaceT
       .filter((p) => !!p.host_id);
     if (panels.length === 0) continue;
     const split = panels.length === 2 && tab.split ? normSplit(tab.split) : null;
-    tabs.push({ title: normTitle(tab.title), split, panels });
+    tabs.push({ tab_id: normTabId(tab.tabId), title: normTitle(tab.title), split, panels });
   }
   const active = Number.isInteger(input.active) && input.active! >= 0 && input.active! < tabs.length ? input.active : null;
   return { v: WORKSPACE_TABS_VERSION, tabs, active, saved_at: now };
@@ -169,7 +174,7 @@ export function sanitizeWorkspaceTabs(raw: unknown): WorkspaceTabs | null {
     const split = panels.length === 2 && tab.split && typeof tab.split === "object"
       ? normSplit(tab.split as WorkspaceSplit)
       : null;
-    tabs.push({ title: normTitle(tab.title), split, panels });
+    tabs.push({ tab_id: normTabId(tab.tab_id), title: normTitle(tab.title), split, panels });
   }
   if (tabs.length === 0) return null;
   const active = typeof r.active === "number" && Number.isInteger(r.active) && r.active >= 0 && r.active < tabs.length

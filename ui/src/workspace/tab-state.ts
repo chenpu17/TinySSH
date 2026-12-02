@@ -40,6 +40,9 @@ export function deriveTabEntries(sessions: SessionInfo[], groups: SplitGroup[]):
 export interface TabState {
   /** 分屏组（结构）：一个 session 至多属于一个组 */
   groups: SplitGroup[];
+  /** 标签键（`s:<sid>` / `g:<gid>`）→ 标签 id。标签身份跨重启不变：分屏并入/退出
+   *  只改标签的键，身份跟着「这张标签」走（见 reconcileTabIds 的迁移规则）。 */
+  tabIds: Record<string, string>;
   /** 会话 sid → 自定标签名；后端也记一份（快照带名，同生同灭） */
   names: Record<string, string>;
   /** 会话 sid → 视图 id（面板主视图的稳定身份）。这是「结构」而非展示态：工作空间
@@ -55,7 +58,7 @@ export interface TabState {
 }
 
 export function createTabState(): TabState {
-  return { groups: [], names: {}, order: [], entries: [], seq: 0, viewIds: {} };
+  return { groups: [], tabIds: {}, names: {}, order: [], entries: [], seq: 0, viewIds: {} };
 }
 
 let viewSeq = 0;
@@ -79,4 +82,65 @@ export function adoptViewId(st: TabState, sid: string, wanted?: string | null): 
 /** 会话已关闭：身份跟着消失（id 不复用；不删只是长期运行的一点内存）。 */
 export function forgetViewId(st: TabState, sid: string): void {
   delete st.viewIds[sid];
+}
+
+/** 标签条条目的键（与 deriveTabEntries 的 key 同口径） */
+export const tabKeyOfSid = (sid: string): string => `s:${sid}`;
+export const tabKeyOfGroup = (gid: string): string => `g:${gid}`;
+
+let tabSeq = 0;
+/** 新标签 id：取法与 newViewId 相同（crypto.randomUUID，旧 WebView 退回时间戳尾巴）。 */
+export function newTabId(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (c && typeof c.randomUUID === "function") return `t-${c.randomUUID()}`;
+  tabSeq += 1;
+  return `t-${Date.now().toString(36)}-${tabSeq.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** 给标签键确定 id：恢复计划带来的 wanted 优先（事务重试不能换 identity），其次沿用
+ *  已记的，最后新生成——首次采集时补上。 */
+export function adoptTabId(st: TabState, key: string, wanted?: string | null): string {
+  const id = (wanted && wanted.trim()) || st.tabIds[key] || newTabId();
+  st.tabIds[key] = id;
+  return id;
+}
+
+export function forgetTabId(st: TabState, key: string): void {
+  delete st.tabIds[key];
+}
+
+/** 分屏组结构变了以后，把标签身份迁到新键上。规则（设计文档 §5.4）：
+ *  - 并入：组标签继承「持有这张标签」的单标签身份——主格优先，主格没有（尚未采集
+ *    过）取副格；被并入的另几张单标签随并入结束，身份不复用。
+ *  - 解散：身份留给幸存的单标签成员——主格优先（组标签以主格为锚）；退出分屏两格
+ *    都幸存时，主格继承、副格成为新标签（下次采集生成新 id）。
+ *  - 现任组内成员不再占标签条，它们的单标签键清掉（避免旧 id 日后被误用）。
+ *  只在 commitSplitGroups 调用；没有结构变化时是清理型空操作。
+ *  成员死亡不是结构动作：关会话/后端剪除前，调用方先知道谁还活着，把组身份
+ *  交给幸存者（主格可能正是死掉的那个），再让这里做普通解散。 */
+export function reconcileTabIds(st: TabState, prev: SplitGroup[], next: SplitGroup[]): void {
+  const prevIds = new Set(prev.map((g) => g.id));
+  const nextIds = new Set(next.map((g) => g.id));
+  const added = next.filter((g) => !prevIds.has(g.id));
+  const gone = prev.filter((g) => !nextIds.has(g.id));
+  const memberOf = new Set<string>();
+  for (const g of next) { memberOf.add(g.main); memberOf.add(g.second); }
+
+  // 先记下新组的继承来源再清成员键
+  const inherits: Array<[string, string]> = [];
+  for (const g of added) {
+    const id = st.tabIds[tabKeyOfSid(g.main)] ?? st.tabIds[tabKeyOfSid(g.second)];
+    if (id) inherits.push([tabKeyOfGroup(g.id), id]);
+  }
+  for (const g of gone) {
+    const id = st.tabIds[tabKeyOfGroup(g.id)];
+    delete st.tabIds[tabKeyOfGroup(g.id)];
+    if (!id) continue;
+    const survivors = [g.main, g.second].filter((sid) => !memberOf.has(sid));
+    if (survivors.length === 0) continue;
+    const heir = survivors.includes(g.main) ? g.main : survivors[0];
+    st.tabIds[tabKeyOfSid(heir)] = id;
+  }
+  for (const sid of memberOf) delete st.tabIds[tabKeyOfSid(sid)];
+  for (const [key, id] of inherits) st.tabIds[key] = id;
 }

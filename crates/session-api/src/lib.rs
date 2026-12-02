@@ -1995,6 +1995,10 @@ pub struct WorkspaceTabs {
 /// 记在 `title`、面板 `title` 为空；分屏标签的 `title` 是组名，成员自定名在各自面板。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceTab {
+    /// 标签身份（前端生成）：结构存档里跨重启不变，恢复后按它重建同一张标签。
+    /// None = 旧档/旧前端（恢复时新生成，行为不变）。
+    #[serde(default)]
+    pub tab_id: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
     /// None = 单面板
@@ -2042,6 +2046,14 @@ pub struct WorkspacePanel {
     /// 上次落焦的叶子键；None = 主视图
     #[serde(default)]
     pub focus: Option<String>,
+    /// 本机面板建会话时选的 shell（仅 host_id=local 且显式选过）。None = 默认解析。
+    /// 核心整域存取时原样带回——漏字段等于把前端写进结构存档的语义静默丢在半路。
+    #[serde(default)]
+    pub shell: Option<String>,
+    /// 面板主视图的稳定 id（前端经 set_view_id 同步到会话句柄、退出快照带回）。
+    /// 恢复按它把滚回认回面板。None = 旧档/旧前端（退回结构签名）。
+    #[serde(default)]
+    pub view_id: Option<String>,
 }
 
 /// 终端偏好（§318）：粘贴保护默认开；选中即复制/响铃通知默认关（十五/十六轮）；

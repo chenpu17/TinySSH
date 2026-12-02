@@ -32,6 +32,8 @@ export interface RestorePanelSpec {
   content: RestoreEntry | null;
 }
 export interface RestoreTabSpec {
+  /** 标签身份：存档带回的 tabId；null = 旧存档（恢复后新生成） */
+  tabId: string | null;
   /** 分屏标签的组名；单面板标签恒 null（自定名落在面板上） */
   title: string | null;
   split: WorkspaceSplit | null;
@@ -46,6 +48,9 @@ export interface RestorePlan {
 }
 
 const title_ = (s: unknown): string | null => (typeof s === "string" && s.trim()) || null;
+/** 身份字段归一：trim、截 64（与 archive.ts 的写入口径一致） */
+const id_ = (s: unknown): string | null =>
+  typeof s === "string" && s.trim() ? Array.from(s.trim()).slice(0, 64).join("") : null;
 /** 快照与存档算同一时刻的容差：受控退出时存档先冲刷、快照随后由核心采集，
  *  两者相差「会话收口」的时长（核心侧有数秒到十余秒的预算）。超出即认为来自
  *  不同的运行，不能互相作证。 */
@@ -129,7 +134,7 @@ const latestEntryMs = (entries: RestoreEntry[]): number => {
  *  - 没有存档：同上。 */
 export function planSceneRestore(arch: WorkspaceTabs | null, entries: RestoreEntry[]): RestorePlan {
   const alone = (): RestorePlan => ({
-    tabs: entries.map((e) => ({ title: null, split: null, panels: [fromEntry(e)] })),
+    tabs: entries.map((e) => ({ tabId: null, title: null, split: null, panels: [fromEntry(e)] })),
     active: null,
   });
   if (!arch || arch.v !== WORKSPACE_TABS_VERSION || arch.tabs.length === 0) return alone();
@@ -186,9 +191,9 @@ export function planSceneRestore(arch: WorkspaceTabs | null, entries: RestoreEnt
       panels[0] = { ...panels[0], title: panels[0].title ?? tabTitle };
     }
     if (arch.active === ti) active = tabs.length;
-    tabs.push({ title: split ? tabTitle : null, split, panels });
+    tabs.push({ tabId: id_(tab.tab_id), title: split ? tabTitle : null, split, panels });
   });
-  for (const e of entries) if (!matched.has(e)) tabs.push({ title: null, split: null, panels: [fromEntry(e)] });
+  for (const e of entries) if (!matched.has(e)) tabs.push({ tabId: null, title: null, split: null, panels: [fromEntry(e)] });
   return { tabs, active };
 }
 
@@ -200,7 +205,7 @@ export function planWorkspaceRestore(arch: WorkspaceTabs | null): RestorePlan | 
     const split = tab.split && panels.length === 2 ? tab.split : null;
     const tabTitle = title_(tab.title);
     if (!split) panels[0] = { ...panels[0], title: panels[0].title ?? tabTitle };
-    return { title: split ? tabTitle : null, split, panels };
+    return { tabId: id_(tab.tab_id), title: split ? tabTitle : null, split, panels };
   });
   return { tabs, active: arch.active ?? null };
 }

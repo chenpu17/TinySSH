@@ -24,6 +24,7 @@ const load = (rel) => {
 };
 const { buildWorkspaceTabs, sanitizeWorkspaceTabs, legacySessionsOf, legacyTabs } = load("workspace/archive.ts");
 const { planSceneRestore, planWorkspaceRestore, planPanelCount } = load("workspace/restore.ts");
+const { adoptTabId, createTabState, forgetTabId, reconcileTabIds, tabKeyOfGroup, tabKeyOfSid } = load("workspace/tab-state.ts");
 
 let failed = 0;
 let passed = 0;
@@ -77,6 +78,7 @@ const built = buildWorkspaceTabs({
 }, NOW);
 eq("存档形状：版本、写入时刻与标签数", [built.v, built.saved_at, built.tabs.length], [1, NOW, 2]);
 eq("分屏标签：组名去空白、占比越界回 0.5、至多两个面板（第三个丢弃）、空标签不落盘", built.tabs[0], {
+  tab_id: null,
   title: "构建",
   split: { dir: "tb", frac: 0.5, maximized: "second", focus: "main" },
   panels: [
@@ -96,7 +98,75 @@ ok("视图 id 读回保留；脏值归一 null",
   sanitizeWorkspaceTabs({ v: 1, tabs: [{ panels: [{ host_id: "h", panes: [], view_id: " v-1 " }] }] }).tabs[0].panels[0].view_id === "v-1"
   && sanitizeWorkspaceTabs({ v: 1, tabs: [{ panels: [{ host_id: "h", panes: [], view_id: 7 }] }] }).tabs[0].panels[0].view_id === null
   && sanitizeWorkspaceTabs({ v: 1, tabs: [{ panels: [{ host_id: "h", panes: [], view_id: "   " }] }] }).tabs[0].panels[0].view_id === null);
+
+// 标签 id（TabState.tabIds）：存档写入/读回同口径，恢复计划原样带回
+const tidBuilt = buildWorkspaceTabs({ tabs: [{ tabId: `  ${"t".repeat(80)}  `, panels: [panel("h")] }] }, NOW);
+ok("标签 id 写入截断到 64 字符", tidBuilt.tabs[0].tab_id.length === 64 && tidBuilt.tabs[0].tab_id.startsWith("tttt"));
+ok("标签 id 读回保留；脏值归一 null",
+  sanitizeWorkspaceTabs({ v: 1, tabs: [{ tab_id: " t-1 ", panels: [{ host_id: "h", panes: [] }] }] }).tabs[0].tab_id === "t-1"
+  && sanitizeWorkspaceTabs({ v: 1, tabs: [{ tab_id: 7, panels: [{ host_id: "h", panes: [] }] }] }).tabs[0].tab_id === null
+  && sanitizeWorkspaceTabs({ v: 1, tabs: [{ tab_id: "   ", panels: [{ host_id: "h", panes: [] }] }] }).tabs[0].tab_id === null);
+ok("旧档没有标签 id：读回 null，恢复计划也 null（恢复后新生成，旧路径不变）",
+  sanitizeWorkspaceTabs({ v: 1, tabs: [{ panels: [{ host_id: "h", panes: [] }] }] }).tabs[0].tab_id === null
+  && planWorkspaceRestore(sanitizeWorkspaceTabs({ v: 1, tabs: [{ panels: [{ host_id: "h", panes: [] }] }] })).tabs[0].tabId === null);
+ok("恢复计划带回标签 id（分屏标签与单面板标签各带各的）",
+  planWorkspaceRestore(sanitizeWorkspaceTabs({ v: 1, tabs: [
+    { tab_id: " t-split ", split: { dir: "lr", frac: 0.5 }, panels: [{ host_id: "a", panes: [] }, { host_id: "b", panes: [] }] },
+    { tab_id: "t-solo", panels: [{ host_id: "c", panes: [] }] },
+  ] })).tabs.map((t) => t.tabId).join(",") === "t-split,t-solo");
+
+// 标签身份在分屏结构变化时的迁移（reconcileTabIds；App 的 commitSplitGroups 调用）
+const grp = (id, main, second) => ({ id, main, second, dir: "lr", frac: 0.5, name: null, maximized: null });
+{
+  const st = createTabState();
+  const first = adoptTabId(st, tabKeyOfSid("a"));
+  ok("标签 id 首次采集生成、再次采集沿用", !!first && adoptTabId(st, tabKeyOfSid("a")) === first);
+  ok("恢复计划带来的 id 优先于已记的", adoptTabId(st, tabKeyOfSid("a"), " wanted ") === "wanted");
+  forgetTabId(st, tabKeyOfSid("a"));
+  ok("标签关闭后身份随键消失（不复用）", !st.tabIds[tabKeyOfSid("a")]);
+}
+{
+  const st = createTabState();
+  st.tabIds[tabKeyOfSid("a")] = "t-a";
+  st.tabIds[tabKeyOfSid("b")] = "t-b";
+  reconcileTabIds(st, [], [grp("sg-1", "a", "b")]);
+  ok("分屏并入：组标签继承主格那张标签的身份，被并入标签的键清掉",
+    st.tabIds[tabKeyOfGroup("sg-1")] === "t-a" && !st.tabIds[tabKeyOfSid("a")] && !st.tabIds[tabKeyOfSid("b")]);
+}
+{
+  const st = createTabState();
+  st.tabIds[tabKeyOfSid("b")] = "t-b";
+  reconcileTabIds(st, [], [grp("sg-1", "a", "b")]);
+  ok("并入时主格尚未采集过身份：继承副格的（不丢这张标签的 id）", st.tabIds[tabKeyOfGroup("sg-1")] === "t-b");
+}
+{
+  const st = createTabState();
+  st.tabIds[tabKeyOfGroup("sg-1")] = "t-g";
+  reconcileTabIds(st, [grp("sg-1", "a", "b")], []);
+  ok("退出分屏：主格继承组身份，副格成为新标签（下次采集生成）",
+    st.tabIds[tabKeyOfSid("a")] === "t-g" && !st.tabIds[tabKeyOfSid("b")] && !st.tabIds[tabKeyOfGroup("sg-1")]);
+}
+{
+  const st = createTabState();
+  st.tabIds[tabKeyOfGroup("sg-1")] = "t-g";
+  st.tabIds[tabKeyOfSid("c")] = "t-c";
+  reconcileTabIds(st, [grp("sg-1", "a", "b")], [grp("sg-1", "a", "c")]);
+  ok("改组（换副格）：组身份不变，被移出的格成为新标签，移入格旧单标签身份作废",
+    st.tabIds[tabKeyOfGroup("sg-1")] === "t-g" && !st.tabIds[tabKeyOfSid("c")] && !st.tabIds[tabKeyOfSid("b")]);
+}
+{
+  const st = createTabState();
+  st.tabIds[tabKeyOfSid("a")] = "t-a";
+  st.tabIds[tabKeyOfSid("b")] = "t-b";
+  st.tabIds[tabKeyOfGroup("sg-2")] = "t-g2";
+  reconcileTabIds(st, [], [grp("sg-1", "a", "b"), grp("sg-2", "c", "d")]);
+  reconcileTabIds(st, [grp("sg-1", "a", "b"), grp("sg-2", "c", "d")], [grp("sg-2", "c", "d")]);
+  ok("两张分屏并存：只解散其中一张，另一张的身份不动",
+    st.tabIds[tabKeyOfGroup("sg-2")] === "t-g2" && !st.tabIds[tabKeyOfGroup("sg-1")]
+    && st.tabIds[tabKeyOfSid("a")] === "t-a" && !st.tabIds[tabKeyOfSid("b")]);
+}
 eq("单面板标签：自定名与面板原样落盘", built.tabs[1], {
+  tab_id: null,
   title: "staging", split: null,
   panels: [{ host_id: "h-staging1", title: "旧名", tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, view_id: null }],
 });
@@ -136,8 +206,8 @@ eq("逐项过滤：坏标签跳过、面板超两个截断、attach 撞格子作
   }),
   {
     v: 1, saved_at: 7, active: null, tabs: [
-      { title: "ok", split: null, panels: [{ host_id: "a", title: null, tmux: null, panes: ["w"], layout: null, zoom: null, focus: null, shell: null, view_id: null }, { host_id: "b", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, view_id: null }] },
-      { title: "split-with-one", split: null, panels: [{ host_id: "d", title: null, tmux: null, panes: ["p"], layout: null, zoom: null, focus: null, shell: null, view_id: null }] },
+      { tab_id: null, title: "ok", split: null, panels: [{ host_id: "a", title: null, tmux: null, panes: ["w"], layout: null, zoom: null, focus: null, shell: null, view_id: null }, { host_id: "b", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, view_id: null }] },
+      { tab_id: null, title: "split-with-one", split: null, panels: [{ host_id: "d", title: null, tmux: null, panes: ["p"], layout: null, zoom: null, focus: null, shell: null, view_id: null }] },
     ],
   });
 ok("一个合法标签都没有 → null（调用方落回旧形状）",
@@ -181,9 +251,9 @@ const alone = planSceneRestore(null, [e1, e2, e3]);
 eq("没有存档：每条快照一张单面板标签，按快照序，结构取快照自带的", alone, {
   active: null,
   tabs: [
-    { title: null, split: null, panels: [{ hostId: "h-prod1", title: "构建", tmux: "work", panes: ["logs"], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: e1 }] },
-    { title: null, split: null, panels: [{ hostId: "h-staging1", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: e2 }] },
-    { title: null, split: null, panels: [{ hostId: "h-other", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: e3 }] },
+    { tabId: null, title: null, split: null, panels: [{ hostId: "h-prod1", title: "构建", tmux: "work", panes: ["logs"], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: e1 }] },
+    { tabId: null, title: null, split: null, panels: [{ hostId: "h-staging1", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: e2 }] },
+    { tabId: null, title: null, split: null, panels: [{ hostId: "h-other", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: e3 }] },
   ],
 });
 ok("没有存档时快照带几个格子就是几个格子（至多上限）",
@@ -205,6 +275,7 @@ const sameRun = buildWorkspaceTabs({
 }, NOW);
 const planned = planSceneRestore(sameRun, [e1, e2]);
 eq("分屏跨恢复不丢：被认领的分屏标签整张恢复，另一半没有快照也照建（不带内容）", planned.tabs[0], {
+  tabId: null,
   title: "构建",
   split: { dir: "lr", frac: 0.62, maximized: "second", focus: "second" },
   panels: [
@@ -355,12 +426,12 @@ const wsPlan = planWorkspaceRestore(sameRun);
 eq("照存档逐标签重建，不带内容；分屏与自定名原样", wsPlan, {
   active: 1,
   tabs: [
-    { title: "构建", split: { dir: "lr", frac: 0.62, maximized: "second", focus: "second" },
+    { tabId: null, title: "构建", split: { dir: "lr", frac: 0.62, maximized: "second", focus: "second" },
       panels: [
         { hostId: "local", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: null },
         { hostId: "h-prod1", title: "构建", tmux: "work", panes: ["logs"], layout, zoom: "logs", focus: "logs", shell: null, viewId: null, content: null },
       ] },
-    { title: null, split: null, panels: [{ hostId: "h-staging1", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: null }] },
+    { tabId: null, title: null, split: null, panels: [{ hostId: "h-staging1", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: null }] },
   ],
 });
 eq("单面板标签的自定名落在面板上", planWorkspaceRestore(twins).tabs.map((t) => t.panels[0].title), ["build", "logs"]);
