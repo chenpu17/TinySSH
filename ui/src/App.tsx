@@ -35,7 +35,7 @@ import { useLongPress, swallowClickOnce } from "./touch";
 import { cellAtPoint, wordAt, applyRangeSelection, forgetLinkHoverCell, type CellPos } from "./terminal/touch-select";
 import { patchXtermImeGate } from "./terminal/xterm-ime-gate";
 import {
-  MAIN_KEY, defaultLayout, layoutRects, syncLayout, moveTile, resizeAt, equalizeAt, nodeAt, minExtent, dropZone, removeTile, treeHasKey,
+  MAIN_KEY, defaultLayout, layoutRects, syncLayout, moveTile, resizeAt, equalizeAt, nodeAt, minExtent, dropZone,
   type PaneNode, type PaneTile, type PaneDivider, type DropZone,
 } from "./terminal/pane-grid.mjs";
 import { imePunctToAscii } from "./terminal/ime-punct.mjs";
@@ -121,8 +121,8 @@ import {
   planPanelCount, planSceneRestore, planWorkspaceRestore,
   type RestorePanelSpec, type RestorePlan, type RestoreTabSpec,
 } from "./workspace/restore";
-import { createViewState, type ViewState } from "./workspace/view-state";
-import { adoptTabId, adoptViewId, createTabState, deriveTabEntries, forgetTabId, forgetViewId, reconcileTabIds, tabKeyOfGroup, tabKeyOfSid, type TabEntry, type TabState } from "./workspace/tab-state";
+import { createViewState, mapLayoutKeys, type ViewState } from "./workspace/view-state";
+import { adoptTabId, adoptViewId, createTabState, deriveTabEntries, forgetTabId, forgetViewId, newViewId, reconcileTabIds, tabKeyOfGroup, tabKeyOfSid, type TabEntry, type TabState } from "./workspace/tab-state";
 import { localeNow, resolveInitialLocale, setLocale, SETTING_LOCALE, t, type Locale } from "./i18n";
 import { WinControls } from "./components/window-controls";
 import { QuickConnectForm } from "./components/quick-connect";
@@ -221,6 +221,8 @@ const idleText = (mins: number): string =>
 /** tmux 面板格子实例（会话内附加交互通道的前端视图）。 */
 type PaneTermEntry = {
   sid: string; paneId: number; name: string;
+  /** 这个窗格视图的稳定身份（布局树/最大化/落焦按它记；改名不变，关格即消） */
+  viewId: string;
   term: Terminal; cell: HTMLDivElement; body: HTMLDivElement;
   zoomBtn: HTMLButtonElement; search: SearchAddon;
   webgl: WebglAddon | null; liga: LigaturesAddon | null; bornAt: number; alive: boolean; deadWarned: boolean;
@@ -232,17 +234,6 @@ type PaneTermEntry = {
 const PANE_ZOOM_OFF_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
 const PANE_ZOOM_ON_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
 const PANE_SWAP_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h13"/><polyline points="14 4 17 7 14 10"/><path d="M20 17H7"/><polyline points="10 14 7 17 10 20"/></svg>';
-
-/** 布局树叶子键原位改名（tmux 侧改名跟随）：树结构与占比不动，只换键——
- * 重命名不掉位置；from 不在树里是 no-op（该标签没拖过=自动平铺，无从改名）。 */
-function renameTileKey(node: PaneNode | null | undefined, from: string, to: string): void {
-  if (!node) return;
-  if (node.kids) {
-    for (const k of node.kids) renameTileKey(k, from, to);
-    return;
-  }
-  if (node.key === from) node.key = to;
-}
 
 /** 面板格数上限（真实核心 handle.rs PANE_MAX / demo DEMO_PANE_MAX 同值）。 */
 const PANE_MAX = 5;
@@ -441,7 +432,7 @@ export default function App() {
   }>>(new Map());
   // tmux 面板（一标签多 tmux 会话）：格子 xterm 实例表，键 = `${sid}:${paneId}`。
   // 与 termsRef 同纪律：命令式 DOM 挂进 #term，React 不渲染这些层；随会话快照对账
-  // 增删（bornAt 与 panesSnapAtRef 同为 performance.now()：快照请求晚于格子出生，
+  // 增删（bornAt 与 sessionsSnapAtRef 同为 performance.now()：快照起点晚于格子出生，
   // 缺席才算真缺席——乐观开格后才返回的在途旧快照不误杀，乱序到达同样成立）
   const paneTermsRef = useRef<Map<string, PaneTermEntry>>(new Map());
   // 「回滚已满」每会话只提示一次（P2）：调大/改小回滚行数时清空，允许重新提示。
@@ -457,15 +448,51 @@ export default function App() {
   // 进出（Tauri setFullscreen/绿灯/Esc）不走 DOM fullscreenchange，由窗口
   // resize 探针在检测到全屏态翻转时调用这里。
   const repaintAllRef = useRef<() => void>(() => {});
-  // 每个标签最后一次落焦的子窗口（键 = "main" 或 `${sid}:${paneId}`）：切走再切回时
-  // 恢复用户当时选中的 tmux 格子，而不是永远落回主视图（用户反馈：上次选定的
-  // 子窗口会丢失）。focusin 事件维护，切标签的 focusSession 消费。
-  // 与窗格布局、最大化、分屏组落焦同放一处：workspace/view-state.ts。
+  // 每个标签最后一次落焦的视图（主视图或窗格视图的 viewId）：切走再切回时恢复用户
+  // 当时选中的 tmux 格子，而不是永远落回主视图（用户反馈：上次选定的子窗口会丢失）。
+  // focusin 事件维护，切标签的 focusSession 消费。与窗格布局、最大化、分屏组落焦
+  // 同放一处：workspace/view-state.ts（布局/最大化/落焦一律按 viewId 记，改名不动它们）。
   const viewStateRef = useRef<ViewState>(createViewState());
   // 标签结构（分屏组、自定名、手拖顺序、派生条目）：workspace/tab-state.ts 的 TabState。
   // React state 仍是渲染真源，这里是同一份数据的 ref 镜像。
   const tabStateRef = useRef<TabState>(createTabState());
-  const panesSnapAtRef = useRef(0);
+  // ---- 视图身份小工具（布局叶子/最大化/落焦都用 viewId）----
+  /** 主视图的 viewId：会话 Ready 时确定（adoptViewId，经 set_view_id 落核心）。 */
+  const mainViewIdOf = (s: string): string | null => tabStateRef.current.viewIds[s] ?? null;
+  /** 主视图 id 的兜底：正常路径一定已有；没有时就地定一个（只在核心漏收 id 的
+   *  异常路径上发生，下次建连会重新同步，不影响存档里的面板对齐）。 */
+  const ensureMainViewId = (s: string): string => mainViewIdOf(s) ?? adoptViewId(tabStateRef.current, s);
+  /** 窗格视图的 viewId：按 `${sid}:${tmux 会话名}` 认领——名字是核心给的重连/重建
+   *  再挂载锚点，改名时随名搬运，所以改名不用动布局树（KI-163）。 */
+  const adoptPaneViewId = (s: string, name: string): string => {
+    const st = viewStateRef.current;
+    const k = `${s}:${name}`;
+    let id = st.paneViewIds.get(k);
+    if (!id) { id = newViewId(); st.paneViewIds.set(k, id); }
+    return id;
+  };
+  /** 关格/会话关闭：只忘掉仍指向这个视图的名映射（改名后旧名可能已归别的视图）。 */
+  const forgetPaneViewId = (s: string, name: string, viewId: string): void => {
+    const st = viewStateRef.current;
+    if (st.paneViewIds.get(`${s}:${name}`) === viewId) st.paneViewIds.delete(`${s}:${name}`);
+  };
+  const paneByViewId = (s: string, viewId: string): PaneTermEntry | null => {
+    for (const e of paneTermsRef.current.values()) if (e.sid === s && e.viewId === viewId) return e;
+    return null;
+  };
+  /** 该会话当前落焦的视图 id（缺省 = 主视图）。 */
+  const focusViewOf = (s: string): string | null => viewStateRef.current.focus.get(s) ?? mainViewIdOf(s);
+  // 每份会话列表的快照起点（performance.now()），按数组身份记账。守卫（applyPanes）
+  // 必须跟**手上这份数据**走而不是全局时刻：并行在飞的新一轮请求会在应答前就把全局
+  // 时刻推新，而 React 的 effect 还可能拿着旧数组在跑——恢复现场开格后 10ms 内被旧
+  // 快照误摘、视图身份与布局一起丢（spec 115）。任何派生数组都经 carrySessionsSnapAt
+  // 把起点带到新身份上。
+  const sessionsSnapAtRef = useRef<WeakMap<SessionInfo[], number>>(new WeakMap());
+  const carrySessionsSnapAt = (prev: SessionInfo[], next: SessionInfo[]): SessionInfo[] => {
+    const t = sessionsSnapAtRef.current.get(prev);
+    if (t !== undefined) sessionsSnapAtRef.current.set(next, t);
+    return next;
+  };
   // ---- tmux 联动（恢复现场轮）----
   // 恢复动作经 ref 供 applyStateEvent 调用（该回调定义在组件顶部、函数体晚于
   // 恢复函数声明执行——deps 不引用即无 TDZ；同 dispatchRef 惯例）。
@@ -485,7 +512,7 @@ export default function App() {
   // 终态（Reconfirming/Disconnected/Connected/Closed）清除本会话在途计数
   const applyStateEvent = useCallback((ev: SessionStateEvent) => {
     const prev = sessionsRef.current.find((x) => x.id === ev.session_id);
-    setSessions((cur) => applyTabOrder(cur.map((s) => (s.id === ev.session_id ? { ...s, state: ev.state } : s))));
+    setSessions((cur) => carrySessionsSnapAt(cur, applyTabOrder(cur.map((s) => (s.id === ev.session_id ? { ...s, state: ev.state } : s)))));
     setAutoReconn((cur) => {
       if (ev.state === "Reconnecting") {
         return { sid: ev.session_id, attempt: ev.attempt ?? 0, max: ev.max_attempts ?? 3 };
@@ -1346,7 +1373,7 @@ export default function App() {
       else for (const m of e.members) ids.push(m.id);
     }
     tabStateRef.current.order = ids;
-    setSessions(applyTabOrder(sessionsRef.current));
+    setSessions(carrySessionsSnapAt(sessionsRef.current, applyTabOrder(sessionsRef.current)));
   };
   // R25 §185 宽度退化：每窗格至少 360 宽——空间不足时只呈现焦点窗格（另一个仍在
   // 当前分屏组中），加宽自动恢复；退化时显示一次可关闭的布局提示
@@ -1878,7 +1905,9 @@ export default function App() {
       ]);
       if (sessionsRaw) {
         const nextSessions = applyTabOrder(sessionsRaw);
-        panesSnapAtRef.current = snapAt;
+        // 快照起点跟这份数组一起落账（请求起点是保守值：数据可能是请求发出后片刻的
+        // 状态，但不会早于起点；消费方见 applyPanes 的 bornAt 守卫）。
+        sessionsSnapAtRef.current.set(nextSessions, snapAt);
         setSessions((prev) => sameShape(prev, nextSessions));
       }
       if (nextHosts) {
@@ -2731,9 +2760,9 @@ export default function App() {
   // 最近一次排版结果（拖拽命中与像素换算用）：哪个标签、哪棵树、各格几何与分隔条
   const paneLayoutLastRef = useRef<{ sid: string; root: PaneNode; tiles: PaneTile[]; dividers: PaneDivider[] } | null>(null);
   const paneDivsRef = useRef<Map<string, HTMLDivElement>>(new Map());
-  // 窗格最大化（保留格子外框）：{ sid, name } 单值——一次只放大一格；换标签不套用
+  // 窗格最大化（保留格子外框）：{ sid, viewId } 单值——一次只放大一格；换标签不套用
   // （别的标签照常网格），切回自动恢复；格被关/掉线重建后不在清单即自然还原。
-  // name=MAIN_KEY 表示主视图；tmux 会话名不允许 ":"，不会与 MAIN_KEY 冲突。
+  // viewId = 该会话主视图的 id 表示放大主视图；改名不影响（KI-163）。
   // 建格监听里触发的重排走 ref（layoutTmuxPanes 定义在建格之后）
   const paneRelayoutRef = useRef<() => void>(() => {});
   // 最大化/还原只改 CSS 盒尺寸，xterm 不会自己跟——布局后必须显式 fit（主视图
@@ -2801,8 +2830,9 @@ export default function App() {
     zoomBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const cur = viewStateRef.current.zoom;
-      const same = cur && cur.sid === sessionSid && cur.name === MAIN_KEY;
-      viewStateRef.current.zoom = same ? null : { sid: sessionSid, name: MAIN_KEY };
+      const mainVid = ensureMainViewId(sessionSid);
+      const same = cur && cur.sid === sessionSid && cur.viewId === mainVid;
+      viewStateRef.current.zoom = same ? null : { sid: sessionSid, viewId: mainVid };
       wsSaveKickRef.current(); // 缩放态是 ref，随存档走：补一次防抖写
       paneRelayoutRef.current();
       paneFitRef.current();
@@ -2867,7 +2897,7 @@ export default function App() {
     });
     tag.append(splitMaxBtn, splitSwapBtn, splitExitBtn);
     el.appendChild(tag);
-    bindTileDrag(tag, MAIN_KEY, sessionSid, el);
+    bindTileDrag(tag, () => ensureMainViewId(sessionSid), sessionSid, el);
     // 分屏窗格状态遮罩（每格独立）：只有本格掉线/重连中时蒙住本格，另一格保持可用。
     // 只在分屏槽位下由 CSS 显示；单窗格断线仍走全局 .dead-overlay（分屏场景不再渲染它）。
     const scrim = document.createElement("div");
@@ -3305,11 +3335,15 @@ export default function App() {
   const makePaneTerm = useCallback((sid: string, paneId: number, name: string): PaneTermEntry | null => {
     const mount = termRef.current;
     if (!mount) return null;
+    // 视图身份先认领：同一 tmux 会话名重建/重连时沿用同一个 viewId，布局树/最大化/
+    // 落焦里的引用因此跨重连成立；改名走映射搬运（对账 effect），viewId 不变。
+    const viewId = adoptPaneViewId(sid, name);
     const cell = document.createElement("div");
     cell.className = "tmux-cell";
     cell.dataset.sid = sid;
     cell.dataset.paneId = String(paneId);
     cell.dataset.tmux = name;
+    cell.dataset.viewId = viewId;
     cell.setAttribute("data-testid", "tmux-cell");
     cell.style.display = "none";
     const head = document.createElement("div");
@@ -3331,8 +3365,8 @@ export default function App() {
     zoomBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const cur = viewStateRef.current.zoom;
-      const same = cur && cur.sid === sid && cur.name === entry.name;
-      viewStateRef.current.zoom = same ? null : { sid, name: entry.name };
+      const same = cur && cur.sid === sid && cur.viewId === viewId;
+      viewStateRef.current.zoom = same ? null : { sid, viewId };
       wsSaveKickRef.current(); // 同主视图缩放
       paneRelayoutRef.current();
       paneFitRef.current();
@@ -3484,7 +3518,7 @@ export default function App() {
       term, isVisible: () => cell.style.display !== "none",
       onOutput: (visible) => activity.note(sid, visible), // 标签活跃度：格子输出记在所属会话名下
     });
-    const entry: PaneTermEntry = { sid, paneId, name, term, cell, body, zoomBtn, search: searchAddon, webgl, liga, bornAt: performance.now(), alive: true, deadWarned: false, throttle };
+    const entry: PaneTermEntry = { sid, paneId, name, viewId, term, cell, body, zoomBtn, search: searchAddon, webgl, liga, bornAt: performance.now(), alive: true, deadWarned: false, throttle };
     // ⌘ 组合（mac）：复制/粘贴/全选作用于本格，其余 ⌘ 不进格子通道（主终端同口径）
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== "keydown" || !ev.metaKey) return true;
@@ -3534,7 +3568,7 @@ export default function App() {
       term.focus();
     });
     head.title = t("拖动标题栏可移动位置：落在格子中央互换，落在边缘对半分开");
-    bindTileDrag(head, () => entry.name, sid, cell);
+    bindTileDrag(head, viewId, sid, cell);
     // 调试/取证钩子（曾仅 DEV 注册——真机 release 排障读不到表，改为无条件注册；
     // 两行 Map 开销，disposePane 同步删除）
     const w = window as unknown as { __t_pane_terms?: Map<string, Terminal>; __t_pane_layout?: Map<string, PaneNode> };
@@ -3544,15 +3578,23 @@ export default function App() {
     return entry;
   }, []);
 
-  // 被摘的格子握着焦点时记一笔：同名格随后在本标签重建（掉线重连原位换装）→ 排版后焦点
-  // 交给新格，而不是留在兜底的主终端（用户以为还在原格里，接着打的字会进主视图）
-  const paneFocusHandoffRef = useRef<{ sid: string; name: string; at: number } | null>(null);
-  const disposePane = useCallback((key: string) => {
+  // 被摘的格子握着焦点时记一笔：同一视图随后在本标签重建（掉线重连原位换装）→ 排版后
+  // 焦点交给它，而不是留在兜底的主终端（用户以为还在原格里，接着打的字会进主视图）
+  const paneFocusHandoffRef = useRef<{ sid: string; viewId: string; at: number } | null>(null);
+  // forgetViewId=false：同名继任格马上要来（掉线重连换装，pane_id 变了但 tmux 会话还是
+  // 那一个）——「名 → 视图 id」映射留住，新格认领同一个视图 id，落焦交接与布局树才接得上。
+  // 只有视图真的走了（远端结束、用户关格、会话关闭）才忘。
+  const disposePane = useCallback((key: string, forgetViewId = true) => {
     const e = paneTermsRef.current.get(key);
     if (!e) return;
     const hadFocus = e.cell.contains(document.activeElement);
     paneTermsRef.current.delete(key);
-    if (viewStateRef.current.focus.get(e.sid) === key) viewStateRef.current.focus.set(e.sid, "main");
+    if (viewStateRef.current.focus.get(e.sid) === e.viewId) {
+      const m = mainViewIdOf(e.sid);
+      if (m) viewStateRef.current.focus.set(e.sid, m);
+      else viewStateRef.current.focus.delete(e.sid);
+    }
+    if (forgetViewId) forgetPaneViewId(e.sid, e.name, e.viewId);
     detachWebgl(e);
     e.throttle.dispose();
     try { e.term.dispose(); } catch { /* 已释放 */ }
@@ -3560,7 +3602,7 @@ export default function App() {
     // 被摘的格子握着焦点：元素移除不触发 focusout，焦点会悬空在 body（mac 原生 Ctrl
     // 拦截还会按残留的 pane_id 改投死格）——交还活动会话的主终端
     if (hadFocus && sidRef.current) {
-      paneFocusHandoffRef.current = { sid: e.sid, name: e.name, at: Date.now() };
+      paneFocusHandoffRef.current = { sid: e.sid, viewId: e.viewId, at: Date.now() };
       termsRef.current.get(sidRef.current)?.term.focus();
     }
     (window as unknown as { __t_pane_terms?: Map<string, Terminal> }).__t_pane_terms?.delete(key);
@@ -3659,7 +3701,7 @@ export default function App() {
     const active = sidRef.current;
     const main = active ? termsRef.current.get(active) : null;
     if (main) {
-      const on = z != null && z.sid === active && z.name === MAIN_KEY;
+      const on = z != null && z.sid === active && z.viewId === mainViewIdOf(active!);
       const title = on ? t("还原主视图（回到网格）") : t("最大化主视图（保留标题栏）");
       if (main.zoomBtn.title !== title) main.zoomBtn.title = title;
       if (main.zoomBtn.getAttribute("aria-label") !== title) main.zoomBtn.setAttribute("aria-label", title);
@@ -3667,7 +3709,7 @@ export default function App() {
       if (main.zoomBtn.innerHTML !== svg) main.zoomBtn.innerHTML = svg;
     }
     for (const e of paneTermsRef.current.values()) {
-      const on = z != null && z.sid === e.sid && z.name === e.name;
+      const on = z != null && z.sid === e.sid && z.viewId === e.viewId;
       const title = on ? t("还原窗格（回到网格）") : t("最大化窗格（保留标题栏）");
       // 等值跳过（找茬四轮 B6）：innerHTML setter 无条件「删子树+重解析」、
       // textContent 同值也重建文本节点——拖分隔条的 pointermove 热路径每帧
@@ -3705,9 +3747,10 @@ export default function App() {
       el.style.right = `${((1 - g.left - g.width) * 100).toFixed(4)}%`;
       el.style.bottom = `${((1 - g.top - g.height) * 100).toFixed(4)}%`;
     };
-    // 布局按 tmux 会话名认格：重建换装瞬间同名旧格可能尚未收掉——只排第一个（快照在册者在前）
+    // 布局按视图 id 认格（改名不改布局；同一视图重建/重连沿用同一 id，先到者排）
     const byKey = new Map<string, PaneTermEntry>();
-    for (const e of cells) if (!byKey.has(e.name)) byKey.set(e.name, e);
+    for (const e of cells) if (!byKey.has(e.viewId)) byKey.set(e.viewId, e);
+    const mainVid = active ? ensureMainViewId(active) : null;
     const shown = new Set(byKey.values());
     for (const e of paneTermsRef.current.values()) if (!shown.has(e)) e.cell.style.display = "none";
     for (const [s, e] of termsRef.current) {
@@ -3734,7 +3777,7 @@ export default function App() {
       syncAllZoomBtns();
       return;
     }
-    const keys = [MAIN_KEY, ...byKey.keys()];
+    const keys = mainVid ? [mainVid, ...byKey.keys()] : [...byKey.keys()];
     let root = viewStateRef.current.layout.get(active) ?? null;
     if (root) {
       const box = mount.getBoundingClientRect();
@@ -3765,11 +3808,11 @@ export default function App() {
     // 格暂隐、分隔条撤收、布局树冻结（还原时重算）。zoom 残记（格被关/掉线重建后
     // 不在清单）就地清掉自然还原。还原钮就在格子/主视图标题栏上。
     const zoom = viewStateRef.current.zoom;
-    const zoomMain = !!zoom && zoom.sid === active && zoom.name === MAIN_KEY;
-    const zoomEntry = zoom && zoom.sid === active && zoom.name !== MAIN_KEY
-      ? (byKey.get(zoom.name) ?? null)
+    const zoomMain = !!zoom && zoom.sid === active && zoom.viewId === mainVid;
+    const zoomEntry = zoom && zoom.sid === active && zoom.viewId !== mainVid
+      ? (byKey.get(zoom.viewId) ?? null)
       : null;
-    if (zoom && zoom.sid === active && !zoomMain && !byKey.has(zoom.name)) viewStateRef.current.zoom = null;
+    if (zoom && zoom.sid === active && !zoomMain && !byKey.has(zoom.viewId)) viewStateRef.current.zoom = null;
     if (zoomMain) {
       if (main) {
         main.el.style.display = "";
@@ -3795,19 +3838,19 @@ export default function App() {
     }
     if (main) main.el.style.display = "";
     for (const tl of tiles) {
-      if (tl.key === MAIN_KEY) { if (main) place(main.el, tl); continue; }
+      if (tl.key === mainVid) { if (main) place(main.el, tl); continue; }
       const e = byKey.get(tl.key);
       if (e) { e.cell.style.display = "flex"; place(e.cell, tl); }
     }
     syncPaneDividers(dividers);
     tileDragApiRef.current.sweep();
     syncAllZoomBtns();
-    // 焦点交接：握焦点的格子被摘后同名格在本标签重建（掉线原位换装）→ 焦点给新格。
-    // 只在焦点仍停在兜底的主终端时交接（用户已点去别处就不抢）；5s 内有效
+    // 焦点交接：握焦点的视图所在格被摘后同一视图在本标签重建（掉线原位换装）→ 焦点
+    // 给它。只在焦点仍停在兜底的主终端时交接（用户已点去别处就不抢）；5s 内有效
     const ho = paneFocusHandoffRef.current;
     if (ho && (Date.now() - ho.at > 5000 || ho.sid !== active)) paneFocusHandoffRef.current = null;
     else if (ho) {
-      const succ = byKey.get(ho.name);
+      const succ = byKey.get(ho.viewId);
       if (succ) {
         paneFocusHandoffRef.current = null;
         if (!document.activeElement || document.activeElement === document.body || main?.el.contains(document.activeElement)) succ.term.focus();
@@ -4010,22 +4053,22 @@ export default function App() {
     const onFocusIn = (e: FocusEvent) => {
       const t = e.target as HTMLElement | null;
       if (!t?.classList?.contains("xterm-helper-textarea")) return;
-      // 记住焦点所在的子窗口：主视图 = "main"，tmux 格子 = `${sid}:${paneId}`。
+      // 记住焦点所在的视图：主视图 = 该会话的 viewId，tmux 格子 = 格子自己的 viewId。
       // 切标签时 focusSession 按此恢复，用户不会每次都被送回主视图。
       const cell = t.closest(".tmux-cell") as HTMLElement | null;
       let focusedSid: string | null = null;
-      let focusedKey = "main";
-      if (cell?.dataset.sid && cell.dataset.paneId) {
-        focusedSid = cell.dataset.sid;
-        focusedKey = `${cell.dataset.sid}:${cell.dataset.paneId}`;
+      let focusedView: string | null = null;
+      if (cell?.dataset.viewId) {
+        focusedSid = cell.dataset.sid ?? null;
+        focusedView = cell.dataset.viewId;
       } else {
         const sess = t.closest(".term-session") as HTMLElement | null;
-        if (sess?.dataset.sid) focusedSid = sess.dataset.sid;
+        if (sess?.dataset.sid) { focusedSid = sess.dataset.sid; focusedView = mainViewIdOf(sess.dataset.sid); }
       }
-      if (focusedSid) {
-        // 落焦记录变了才补写（存档记「上次落焦的格子」；focusin 高频，防抖在实现侧）
-        if (viewStateRef.current.focus.get(focusedSid) !== focusedKey) wsSaveKickRef.current();
-        viewStateRef.current.focus.set(focusedSid, focusedKey);
+      if (focusedSid && focusedView) {
+        // 落焦记录变了才补写（存档记「上次落焦的视图」；focusin 高频，防抖在实现侧）
+        if (viewStateRef.current.focus.get(focusedSid) !== focusedView) wsSaveKickRef.current();
+        viewStateRef.current.focus.set(focusedSid, focusedView);
       }
       report(true, t);
     };
@@ -4386,39 +4429,39 @@ export default function App() {
     for (const [k, e] of [...paneTermsRef.current.entries()]) {
       const w = want.get(k);
       if (!w) {
-        if (panesSnapAtRef.current <= e.bornAt && sessions.some((x) => x.id === e.sid)) continue;
+        // 守卫用这份数据自己的快照起点（不是全局最新时刻）：出生晚于快照起点的格子
+        // 可能只是这份旧快照还没它，不等于远端没了（见 sessionsSnapAtRef 注释）
+        if ((sessionsSnapAtRef.current.get(sessions) ?? 0) <= e.bornAt && sessions.some((x) => x.id === e.sid)) continue;
         // 远端结束（格内 exit / C-b d / 会话被 kill / 重连后已不存在）：格子消失要给个
         // 交代。会话仍在且快照里没有同名新格（排除重建换装与关标签）才提示，附 tmux 的
         // 收尾提示行；用户点 × 关格不走这里（closeTmuxPane 已先行收格并自带提示）
         const sess = sessions.find((x) => x.id === e.sid);
-        if (sess && !(sess.panes ?? []).some((p) => p.tmux_session === e.name)) {
+        // 同名新格在清单里 = 重连换装（同一个 tmux 会话换了 pane_id 重新挂载）：给个
+        // toast 是误导，且视图没走——映射留着，新格认领同一视图 id。
+        const replaced = !!sess && (sess.panes ?? []).some((p) => p.tmux_session === e.name);
+        if (sess && !replaced) {
           const notice = lastTmuxNotice(e.term);
           pushToast("info", notice
             ? t("窗格已结束：{0} — {1}", e.name, notice)
             : t("窗格已结束：{0}（远端会话已退出、分离或不存在）", e.name));
         }
-        disposePane(k);
+        disposePane(k, !replaced);
         changed = true;
         continue;
       }
       if (e.name !== w.name) {
-        // 改名跟随：核心按不可变 tmux session_id 对账后快照带回新名——格子标题/
-        // 数据集/拖拽键全换，布局树叶子原位换键（重命名不掉位置）；主视图名牌随
-        // 下方 layoutTmuxPanes 重写。键是名字（重建换装靠同名活口），id 在核心侧认。
+        // 改名跟随：核心按不可变 tmux session_id 对账后快照带回新名——格子标题/数据集
+        // 换新名；布局树/最大化/落焦记的是 viewId，**不用动**（KI-163）。只有「名 →
+        // 视图 id」的再挂载映射随名搬运，下一次重建/重连还认得出同一个视图。
         const old = e.name;
         e.name = w.name;
         e.cell.dataset.tmux = w.name;
         const lbl = e.cell.querySelector<HTMLElement>(".tmux-cell-name");
         if (lbl) lbl.textContent = w.name;
-        const tree = viewStateRef.current.layout.get(e.sid);
-        if (tree && treeHasKey(tree, w.name)) {
-          // 树里已有新名的 stale 叶（同快照「B 格结束 + A 改名成 B」常落一起）：
-          // 先摘掉再换键——重复键 syncLayout 永不去重（两键都在 want），随开格繁殖
-          const pruned = removeTile(tree, w.name);
-          if (pruned) viewStateRef.current.layout.set(e.sid, pruned);
-          else viewStateRef.current.layout.delete(e.sid); // 摘空=树作废回自动平铺（语义正确）
-        }
-        renameTileKey(viewStateRef.current.layout.get(e.sid), old, w.name);
+        const st = viewStateRef.current;
+        const oldKey = `${e.sid}:${old}`;
+        if (st.paneViewIds.get(oldKey) === e.viewId) st.paneViewIds.delete(oldKey);
+        st.paneViewIds.set(`${e.sid}:${w.name}`, e.viewId);
         changed = true;
       }
       if (e.alive !== w.alive) {
@@ -5320,24 +5363,27 @@ export default function App() {
       for (const p of s.panes ?? []) if (!names.includes(p.tmux_session)) names.push(p.tmux_session);
       // attach 与格子重名不成立（核心防呆保证），这里兜底过滤——两路视图撞车不变式
       const attached = s.tmux_attached && !names.includes(s.tmux_attached) ? s.tmux_attached : null;
-      // 落焦记的是 paneId（只在本会话期内有意义）；存档按 tmux 会话名记，重启后才找得回
+      // 落焦/最大化/布局在运行态按 viewId 记；存档换成 tmux 会话名（主视图用 MAIN_KEY
+      // 哨兵）——重启后按名重新接入同一批视图，viewId 与名字对不上的一律不进存档。
+      const mainVid = mainViewIdOf(s.id);
+      const nameOfView = (viewId: string): string | null => {
+        if (mainVid && viewId === mainVid) return MAIN_KEY;
+        return paneByViewId(s.id, viewId)?.name ?? null;
+      };
       let focus: string | null = null;
       const last = viewStateRef.current.focus.get(s.id);
-      if (last && last !== "main") {
-        const pane = paneTermsRef.current.get(last);
-        if (pane?.sid === s.id && pane.name) focus = pane.name;
-      }
+      if (last && last !== mainVid) focus = nameOfView(last);
       const zoom = viewStateRef.current.zoom;
       return {
         hostId: s.host_id,
         title: tabStateRef.current.names[s.id] ?? null,
         shell: s.kind === "local" ? s.local_shell ?? null : null,
         // 视图身份（会话建立时定，恢复后回填）：存档与退出快照据此对齐面板
-        viewId: tabStateRef.current.viewIds[s.id] ?? null,
+        viewId: mainVid,
         tmux: attached,
         panes: names.slice(0, PANE_MAX),
-        layout: sanitizeLayoutTree(viewStateRef.current.layout.get(s.id) ?? null),
-        zoom: zoom?.sid === s.id ? zoom.name : null,
+        layout: sanitizeLayoutTree(mapLayoutKeys(viewStateRef.current.layout.get(s.id) ?? null, nameOfView)),
+        zoom: zoom?.sid === s.id ? nameOfView(zoom.viewId) : null,
         focus,
       };
     };
@@ -5699,20 +5745,20 @@ export default function App() {
     if (!entry) return null;
     let restored: PaneTermEntry | null = null;
     if (!groupOf(target)) {
+      const mainVid = mainViewIdOf(target);
       const zoom = viewStateRef.current.zoom;
-      if (zoom?.sid === target && zoom.name === MAIN_KEY) {
+      if (zoom?.sid === target && zoom.viewId === mainVid) {
         if (!isMobilePlatform() || hwkb) entry.term.focus();
         return null;
       }
       if (zoom?.sid === target) {
-        restored = [...paneTermsRef.current.values()].find(
-          (e) => e.sid === target && e.name === zoom.name && e.alive && e.cell.style.display !== "none",
-        ) ?? null;
+        const z = paneByViewId(target, zoom.viewId);
+        restored = z && z.alive && z.cell.style.display !== "none" ? z : null;
       }
       if (!restored) {
         const remembered = viewStateRef.current.focus.get(target);
-        if (remembered && remembered !== "main") {
-          const pane = paneTermsRef.current.get(remembered);
+        if (remembered && remembered !== mainVid) {
+          const pane = paneByViewId(target, remembered);
           if (pane && pane.alive && pane.cell.style.display !== "none") restored = pane;
         }
       }
@@ -5734,8 +5780,8 @@ export default function App() {
   const sendMobileKey = useCallback((data: string) => {
     const target = sidRef.current;
     if (!target) return;
-    const remembered = viewStateRef.current.focus.get(target) ?? "main";
-    const pane = remembered === "main" ? undefined : paneTermsRef.current.get(remembered);
+    const remembered = focusViewOf(target);
+    const pane = remembered && remembered !== mainViewIdOf(target) ? paneByViewId(target, remembered) : null;
     const entry = pane?.alive ? pane : termsRef.current.get(target);
     if (!entry) return;
     // 方向键与 Home/End 编码跟随 DECCKM（application cursor keys）：vim/tmux
@@ -5754,8 +5800,8 @@ export default function App() {
   const assistTerm = useCallback(() => {
     const target = sidRef.current;
     if (!target) return null;
-    const remembered = viewStateRef.current.focus.get(target) ?? "main";
-    const pane = remembered === "main" ? undefined : paneTermsRef.current.get(remembered);
+    const remembered = focusViewOf(target);
+    const pane = remembered && remembered !== mainViewIdOf(target) ? paneByViewId(target, remembered) : undefined;
     const entry = pane?.alive ? pane : termsRef.current.get(target);
     return entry?.term ?? null;
   }, []);
@@ -5811,11 +5857,12 @@ export default function App() {
   const assistPaste = useCallback(() => {
     const target = sidRef.current;
     if (!target) return;
-    const remembered = viewStateRef.current.focus.get(target) ?? "main";
-    const pane = remembered === "main" ? undefined : paneTermsRef.current.get(remembered);
+    const remembered = focusViewOf(target);
+    const pane = remembered && remembered !== mainViewIdOf(target) ? paneByViewId(target, remembered) : undefined;
     const entry = pane?.alive ? pane : termsRef.current.get(target);
     if (!entry) return;
-    const paneKey = pane?.alive ? remembered : undefined;
+    // 粘贴确认链按格子键（`${sid}:${paneId}`）找回格子终端——焦点记的是 viewId，这里换回来
+    const paneKey = pane?.alive ? `${pane.sid}:${pane.paneId}` : undefined;
     const read = inTauri ? clipboard.readText() : navigator.clipboard?.readText();
     if (!read) {
       pushToast("err", t("读取剪贴板失败（权限拒绝或窗口无焦点）"));
@@ -6560,7 +6607,9 @@ export default function App() {
       const target = pane?.dataset.sid;
       if (target) {
         // 点主视图本身 = 明确选择主视图，别让上一次格子记忆把焦点抢回去
-        viewStateRef.current.focus.set(target, "main");
+        const m = mainViewIdOf(target);
+        if (m) viewStateRef.current.focus.set(target, m);
+        else viewStateRef.current.focus.delete(target);
         focusSession(target);
       }
     };
@@ -7008,6 +7057,7 @@ export default function App() {
       termsRef.current.delete(id);
       viewStateRef.current.focus.delete(id);
       forgetViewId(tabStateRef.current, id);
+      for (const k of [...viewStateRef.current.paneViewIds.keys()]) if (k.startsWith(`${id}:`)) viewStateRef.current.paneViewIds.delete(k);
       forgetTabId(tabStateRef.current, tabKeyOfSid(id));
       scrollbackWarnRef.current.delete(id);
       if (viewStateRef.current.zoom?.sid === id) viewStateRef.current.zoom = null;
@@ -7085,6 +7135,7 @@ export default function App() {
       termsRef.current.delete(id);
       subscribedRef.current.delete(id);
       viewStateRef.current.focus.delete(id);
+      for (const k of [...viewStateRef.current.paneViewIds.keys()]) if (k.startsWith(`${id}:`)) viewStateRef.current.paneViewIds.delete(k);
       if (viewStateRef.current.zoom?.sid === id) viewStateRef.current.zoom = null;
       dead.push(id);
     }
@@ -8421,7 +8472,7 @@ export default function App() {
   const toggleSessionLog = async (s: SessionInfo) => {
     try {
       const r = await invoke("set_session_logging", { sid: s.id, enabled: !s.logging }) as string | null;
-      setSessions((cur) => cur.map((x) => (x.id === s.id ? { ...x, logging: !s.logging } : x)));
+      setSessions((cur) => carrySessionsSnapAt(cur, cur.map((x) => (x.id === s.id ? { ...x, logging: !s.logging } : x))));
       if (r) pushToast("ok", t("已开始记录会话日志：{0}", r));
       else pushToast("info", t("已停止记录会话日志"));
     } catch (e) {
@@ -8769,6 +8820,12 @@ export default function App() {
       return waitMountedTerminal(sid);
     };
     const dress = async (spec: RestorePanelSpec, sid: string) => {
+      // 存档里的名字（tmux 会话名 / MAIN_KEY 哨兵）→ 运行态的视图 id
+      const viewIdOfName = (name: string): string | null => {
+        if (name === MAIN_KEY) return mainViewIdOf(sid);
+        for (const p of paneTermsRef.current.values()) if (p.sid === sid && p.name === name) return p.viewId;
+        return null;
+      };
       // KI-103：回填自定名——恢复重建的是新 sid，名字须重新附着；同时再同步一次后端
       // 句柄：本次恢复的会话若再次受控退出，快照仍带名（同生同灭）。
       const title = spec.title;
@@ -8820,24 +8877,28 @@ export default function App() {
         panesOk += opened.length;
         // 播种布局：实开格子是保存树叶子（除主视图）的子集即套用——syncLayout 会摘掉
         // 没开成的键、权重在兄弟间重摊（全等才套用会让一格 Gone 连坐整棵树落自动
-        // 平铺）；后台标签的格子几何在切回该标签时由 layoutTmuxPanes 按播种树套用
+        // 平铺）；后台标签的格子几何在切回该标签时由 layoutTmuxPanes 按播种树套用。
+        // 存档叶键是 tmux 会话名，运行树按 viewId 记：名字 → 视图 id 在此翻译一次
+        //（实开的格子出生时已按名认领 id；主视图用会话的 viewId）。
         const layout = sanitizeLayoutTree(spec.layout);
         const want = layout ? layoutLeafKeys(layout).filter((k) => k !== MAIN_KEY) : [];
         if (layout && want.length > 0 && opened.length > 0 && opened.every((k) => want.includes(k))) {
-          viewStateRef.current.layout.set(sid, layout);
-          if (sidRef.current === sid) layoutTmuxPanes();
+          const zid = viewIdOfName(MAIN_KEY);
+          const tree = zid ? mapLayoutKeys(layout, (k) => viewIdOfName(k)) : null;
+          if (tree) {
+            viewStateRef.current.layout.set(sid, tree);
+            if (sidRef.current === sid) layoutTmuxPanes();
+          }
         }
       }
-      // 缩放与落焦按 tmux 会话名记（paneId 只在会话期内有意义）：目标还在才记，
-      // 格子在服务器上已没了就不指向空气
-      const paneIdOf = (name: string) =>
-        [...paneTermsRef.current.values()].find((p) => p.sid === sid && p.name === name)?.paneId ?? null;
-      if (spec.zoom && (spec.zoom === MAIN_KEY || paneIdOf(spec.zoom) !== null)) {
-        viewStateRef.current.zoom = { sid, name: spec.zoom };
+      // 缩放与落焦在运行态按 viewId 记（视图还在才指；格子在服务器上已没了就不指向空气）
+      const zoomId = spec.zoom ? viewIdOfName(spec.zoom) : null;
+      if (zoomId) {
+        viewStateRef.current.zoom = { sid, viewId: zoomId };
         if (sidRef.current === sid) { layoutTmuxPanes(); fitTerminal(); }
       }
-      const focusId = spec.focus ? paneIdOf(spec.focus) : null;
-      viewStateRef.current.focus.set(sid, focusId === null ? "main" : `${sid}:${focusId}`);
+      const focusId = (spec.focus ? viewIdOfName(spec.focus) : null) ?? mainViewIdOf(sid);
+      if (focusId) viewStateRef.current.focus.set(sid, focusId);
     };
     try {
       progress();
@@ -8912,7 +8973,7 @@ export default function App() {
           if (live(p) && id && !order.includes(id)) order.push(id);
         }
         tabStateRef.current.order = order;
-        setSessions((cur) => applyTabOrder(cur));
+        setSessions((cur) => carrySessionsSnapAt(cur, applyTabOrder(cur)));
         // 落焦格：分屏取最大化格（没有则取上次落焦格），单面板标签就是它自己；选中的
         // 那格没恢复出来时退到同标签里恢复出来的那格
         const focusSid = (tab: RestoreTabSpec): string | null => {
@@ -9262,7 +9323,7 @@ export default function App() {
       if (s.tmux?.available) continue; // 核心已带可用清单（重连保留语义）
       invoke("tmux_probe", { sid: s.id })
         .then((st: TmuxStatus) => {
-          setSessions((cur) => applyTabOrder(cur.map((x) => (x.id === s.id ? { ...x, tmux: st } : x))));
+          setSessions((cur) => carrySessionsSnapAt(cur, applyTabOrder(cur.map((x) => (x.id === s.id ? { ...x, tmux: st } : x)))));
         })
         .catch(() => { /* 保持无清单态，横幅按无 tmux 呈现 */ });
     }
@@ -9275,7 +9336,7 @@ export default function App() {
   const refreshTmuxList = (s: SessionInfo) => {
     invoke("tmux_probe", { sid: s.id })
       .then((st: TmuxStatus) => {
-        setSessions((cur) => applyTabOrder(cur.map((x) => (x.id === s.id ? { ...x, tmux: st } : x))));
+        setSessions((cur) => carrySessionsSnapAt(cur, applyTabOrder(cur.map((x) => (x.id === s.id ? { ...x, tmux: st } : x)))));
         // 顺手拉一次会话清单：菜单行上「另一标签」的标注读的是别的标签此刻接着
         // 什么（3s 轮询的快照）——开菜单这一刻对齐一次，少拿陈旧快照标人
         void refreshListsRef.current();

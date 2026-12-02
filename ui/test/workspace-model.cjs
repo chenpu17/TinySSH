@@ -25,6 +25,7 @@ const load = (rel) => {
 const { buildWorkspaceTabs, sanitizeWorkspaceTabs, legacySessionsOf, legacyTabs } = load("workspace/archive.ts");
 const { planSceneRestore, planWorkspaceRestore, planPanelCount } = load("workspace/restore.ts");
 const { adoptTabId, createTabState, forgetTabId, reconcileTabIds, tabKeyOfGroup, tabKeyOfSid } = load("workspace/tab-state.ts");
+const { mapLayoutKeys } = load("workspace/view-state.ts");
 
 let failed = 0;
 let passed = 0;
@@ -438,6 +439,31 @@ eq("单面板标签的自定名落在面板上", planWorkspaceRestore(twins).tab
 ok("没有可恢复的结构 → null", planWorkspaceRestore(null) === null
   && planWorkspaceRestore({ ...sameRun, v: 2 }) === null && planWorkspaceRestore({ ...sameRun, tabs: [] }) === null);
 eq("面板总数 = 进度分母（分屏算两个）", planPanelCount(wsPlan), 3);
+
+// ── mapLayoutKeys：运行时 viewId ↔ 存档 tmux 会话名的边界翻译 ─────────────
+// 布局树在运行态按视图 id 记（改名不动树，KI-163）；存档/恢复边界才换名字。
+const runtimeTree = {
+  dir: "row", w: 1, kids: [
+    { key: "v-main", w: 3 },
+    { dir: "col", w: 1, kids: [{ key: "v-work", w: 1 }, { key: "v-logs", w: 1 }] },
+  ],
+};
+const nameOf = (k) => ({ "v-main": ":main", "v-work": "work", "v-logs": "logs" }[k] ?? null);
+eq("导出：viewId 树翻成存档名树（结构与占比不动）", mapLayoutKeys(runtimeTree, nameOf), {
+  dir: "row", w: 1, kids: [
+    { key: ":main", w: 3 },
+    { dir: "col", w: 1, kids: [{ key: "work", w: 1 }, { key: "logs", w: 1 }] },
+  ],
+});
+eq("导入：存档名树翻回 viewId 树（恢复时按新会话的视图 id 套用）",
+  mapLayoutKeys({ dir: "row", w: 1, kids: [{ key: ":main", w: 3 }, { dir: "col", w: 1, kids: [{ key: "work", w: 1 }, { key: "logs", w: 1 }] }] },
+    (k) => ({ ":main": "v-main", work: "v-work", logs: "v-logs" }[k] ?? null)),
+  runtimeTree);
+eq("已不在的视图摘掉，权重让给兄弟（一格 Gone 不连坐整棵树）",
+  mapLayoutKeys({ dir: "row", w: 1, kids: [{ key: "v-main", w: 1 }, { key: "v-gone", w: 3 }] }, nameOf),
+  { key: ":main", w: 1 });
+eq("摘空 → null（整树作废，回自动平铺）", mapLayoutKeys({ key: "v-gone", w: 1 }, nameOf), null);
+eq("叶子翻不出名字 → null", mapLayoutKeys({ key: "v-x", w: 1 }, nameOf), null);
 
 console.log(`\nworkspace-model: ${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
