@@ -437,8 +437,9 @@ export default function App() {
   const paneTermsRef = useRef<Map<string, PaneTermEntry>>(new Map());
   // 「回滚已满」每会话只提示一次（P2）：调大/改小回滚行数时清空，允许重新提示。
   const scrollbackWarnRef = useRef<Set<string>>(new Set());
-  // Android 保活（KI-059）：通知权限每进程只在前台申请一次（首次建连那一帧）——
-  // Android 13+ 后台发起的权限请求可能根本不弹。
+  // Android 保活（KI-059）：通知权限每进程只在用户主动建连成功、终端已显示后申请
+  // 一次（KI-131：Android 上 request_permission 会阻塞一个 tokio worker，放在握手前
+  // 会把连接窗一起冻住；Android 13+ 后台发起的权限请求也可能根本不弹）。
   const keepalivePermAskedRef = useRef(false);
   // 分屏窗格遮罩的「重连」动作经 ref 取最新实现（makeTerm 早于 reconnectSession 声明）。
   const paneReconnectRef = useRef<(s: SessionInfo) => void>(() => {});
@@ -8479,6 +8480,20 @@ export default function App() {
     }
   };
 
+  // KI-131：保活通知权限只在连接落定、终端已显示之后申请。Android 上
+  // request_permission 经 run_mobile_plugin 做阻塞 recv（单核模拟器只有 1 个 tokio
+  // worker），放在 begin_connection 前会把握手、10s 连接窗与焦点判断一起冻住——首连
+  // 3/4 失败。拒答/插件不可用只影响通知可见性，保活服务照常运行。
+  const askKeepaliveNotifPermission = () => {
+    if (!inTauri || !isMobilePlatform() || keepalivePermAskedRef.current) return;
+    keepalivePermAskedRef.current = true;
+    void (async () => {
+      try {
+        if (!(await isPermissionGranted())) await requestPermission();
+      } catch { /* 权限插件不可用/被拒：保活降级为无通知，不打扰用户 */ }
+    })();
+  };
+
   const createSession = async (
     host: Host,
     intoSplit = false,
@@ -8487,17 +8502,6 @@ export default function App() {
     localNew = true,
     observer?: { onAttempt?: (attemptId: string) => void; onDone?: (sid: string | null) => void; viewId?: string | null },
   ) => {
-    // KI-059：保活前台服务的常驻通知需要 POST_NOTIFICATIONS（Android 13+）。
-    // 在用户点连接（前台）这一帧申请，每进程一次；拒绝/失败不阻塞建连——
-    // 通知被拒时服务仍可运行，只是通知不可见。
-    if (inTauri && isMobilePlatform() && !keepalivePermAskedRef.current) {
-      keepalivePermAskedRef.current = true;
-      void (async () => {
-        try {
-          if (!(await isPermissionGranted())) await requestPermission();
-        } catch { /* 权限插件不可用/被拒：保活降级为无通知，不打扰用户 */ }
-      })();
-    }
     // 同主机并发建连闸（主机卡/连接钮共用）：在 begin_connection 应答前
     // connectingIds 仍是空的，双击会真的发两次 begin；本机 new_session 又绕过
     // 核心幂等，最终出现两个终端。锁按 hostId 粒度且只在本次调用生命周期内持有，
@@ -8573,6 +8577,7 @@ export default function App() {
           // 挂起状态，非已退役的预武装模式）：这条连接就是副格，建好即进分屏
           await enterSplitWith(final.session_id);
           await attachSession(final.session_id);
+          if (localNew) askKeepaliveNotifPermission();
           observer?.onDone?.(final.session_id);
           pushToast("ok", t("已连接 {0}（{1}侧分屏）", host.name, splitDirRef.current === "tb" ? t("下") : t("右")));
           return;
@@ -8595,6 +8600,7 @@ export default function App() {
           pushToast("ok", t("已连接 {0}", host.name));
         } else if (focusGenRef.current === gen0 && !document.hidden && document.hasFocus() && !gatesBusy) {
           await attachSession(final.session_id);
+          if (localNew) askKeepaliveNotifPermission();
           pushToast("ok", t("已连接 {0}", host.name));
         } else {
           // 后台完成：只更新标签态，不切视图不抢焦点（点击标签进入）
@@ -9005,6 +9011,7 @@ export default function App() {
         const gatesBusy = hostKeyQueueRef.current.length > 0 || authPromptQueueRef.current.length > 0;
         if (target && focusGenRef.current === navGen && !document.hidden && document.hasFocus() && !gatesBusy) {
           await attachSession(target);
+          askKeepaliveNotifPermission();
           applyPanes();
           checkSplitWidthRef.current();
           fitTerminal();
