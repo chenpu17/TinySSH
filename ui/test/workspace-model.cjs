@@ -24,7 +24,7 @@ const load = (rel) => {
 };
 const { buildWorkspaceTabs, sanitizeWorkspaceTabs, legacySessionsOf, legacyTabs } = load("workspace/archive.ts");
 const { planSceneRestore, planWorkspaceRestore, planPanelCount } = load("workspace/restore.ts");
-const { adoptTabId, createTabState, forgetTabId, reconcileTabIds, tabKeyOfGroup, tabKeyOfSid } = load("workspace/tab-state.ts");
+const { adoptTabEntity, createTabState, deriveTabEntries, flattenTabOrder, forgetTabEntity, reconcileTabEntities, seedTabOrder, syncTabEntities, tabEntityOf } = load("workspace/tab-state.ts");
 const { mapLayoutKeys } = load("workspace/view-state.ts");
 
 let failed = 0;
@@ -116,55 +116,82 @@ ok("恢复计划带回标签 id（分屏标签与单面板标签各带各的）"
     { tab_id: "t-solo", panels: [{ host_id: "c", panes: [] }] },
   ] })).tabs.map((t) => t.tabId).join(",") === "t-split,t-solo");
 
-// 标签身份在分屏结构变化时的迁移（reconcileTabIds；App 的 commitSplitGroups 调用）
+// 标签实体表（TabState.tabs）：身份挂在实体上，分屏结构变化时迁移实体本身
 const grp = (id, main, second) => ({ id, main, second, dir: "lr", frac: 0.5, name: null, maximized: null });
 {
   const st = createTabState();
-  const first = adoptTabId(st, tabKeyOfSid("a"));
-  ok("标签 id 首次采集生成、再次采集沿用", !!first && adoptTabId(st, tabKeyOfSid("a")) === first);
-  ok("恢复计划带来的 id 优先于已记的", adoptTabId(st, tabKeyOfSid("a"), " wanted ") === "wanted");
-  forgetTabId(st, tabKeyOfSid("a"));
-  ok("标签关闭后身份随键消失（不复用）", !st.tabIds[tabKeyOfSid("a")]);
+  const first = adoptTabEntity(st, "session", "a");
+  ok("标签 id 首次采集生成、再次采集沿用", !!first && adoptTabEntity(st, "session", "a") === first);
+  ok("恢复计划带来的 id 优先于已记的", adoptTabEntity(st, "session", "a", " wanted ") === "wanted");
+  ok("实体表里同一结构只有一条", st.tabs.length === 1 && st.tabs[0].id === "wanted");
+  forgetTabEntity(st, "session", "a");
+  ok("标签关闭后实体消失（身份不复用）", st.tabs.length === 0 && !tabEntityOf(st, "session", "a"));
 }
 {
   const st = createTabState();
-  st.tabIds[tabKeyOfSid("a")] = "t-a";
-  st.tabIds[tabKeyOfSid("b")] = "t-b";
-  reconcileTabIds(st, [], [grp("sg-1", "a", "b")]);
-  ok("分屏并入：组标签继承主格那张标签的身份，被并入标签的键清掉",
-    st.tabIds[tabKeyOfGroup("sg-1")] === "t-a" && !st.tabIds[tabKeyOfSid("a")] && !st.tabIds[tabKeyOfSid("b")]);
+  adoptTabEntity(st, "session", "a", "t-a");
+  adoptTabEntity(st, "session", "b", "t-b");
+  reconcileTabEntities(st, [], [grp("sg-1", "a", "b")]);
+  ok("分屏并入：主格实体原位变成组实体（继承主格身份），被并入的副格实体清掉",
+    st.tabs.length === 1 && st.tabs[0].kind === "group" && st.tabs[0].ref === "sg-1" && st.tabs[0].id === "t-a");
 }
 {
   const st = createTabState();
-  st.tabIds[tabKeyOfSid("b")] = "t-b";
-  reconcileTabIds(st, [], [grp("sg-1", "a", "b")]);
-  ok("并入时主格尚未采集过身份：继承副格的（不丢这张标签的 id）", st.tabIds[tabKeyOfGroup("sg-1")] === "t-b");
+  adoptTabEntity(st, "session", "b", "t-b");
+  reconcileTabEntities(st, [], [grp("sg-1", "a", "b")]);
+  ok("并入时主格尚无实体：继承副格的（不丢这张标签的 id）", tabEntityOf(st, "group", "sg-1")?.id === "t-b");
 }
 {
   const st = createTabState();
-  st.tabIds[tabKeyOfGroup("sg-1")] = "t-g";
-  reconcileTabIds(st, [grp("sg-1", "a", "b")], []);
-  ok("退出分屏：主格继承组身份，副格成为新标签（下次采集生成）",
-    st.tabIds[tabKeyOfSid("a")] === "t-g" && !st.tabIds[tabKeyOfSid("b")] && !st.tabIds[tabKeyOfGroup("sg-1")]);
+  adoptTabEntity(st, "group", "sg-1", "t-g");
+  reconcileTabEntities(st, [grp("sg-1", "a", "b")], []);
+  const a = tabEntityOf(st, "session", "a");
+  const b = tabEntityOf(st, "session", "b");
+  ok("退出分屏：组实体变回主格实体保留身份，副格紧随其后成为新标签（新 id）",
+    a?.id === "t-g" && !!b && b.id !== "t-g"
+    && st.tabs.indexOf(b) === st.tabs.indexOf(a) + 1 && !tabEntityOf(st, "group", "sg-1"));
 }
 {
   const st = createTabState();
-  st.tabIds[tabKeyOfGroup("sg-1")] = "t-g";
-  st.tabIds[tabKeyOfSid("c")] = "t-c";
-  reconcileTabIds(st, [grp("sg-1", "a", "b")], [grp("sg-1", "a", "c")]);
-  ok("改组（换副格）：组身份不变，被移出的格成为新标签，移入格旧单标签身份作废",
-    st.tabIds[tabKeyOfGroup("sg-1")] === "t-g" && !st.tabIds[tabKeyOfSid("c")] && !st.tabIds[tabKeyOfSid("b")]);
+  adoptTabEntity(st, "group", "sg-1", "t-g");
+  adoptTabEntity(st, "session", "c", "t-c");
+  reconcileTabEntities(st, [grp("sg-1", "a", "b")], [grp("sg-1", "a", "c")]);
+  ok("改组（换副格）：组身份不变，被移出的格成为新标签，移入格旧单标签实体作废",
+    tabEntityOf(st, "group", "sg-1")?.id === "t-g" && !tabEntityOf(st, "session", "c")
+    && !tabEntityOf(st, "session", "b") && st.tabs.length === 1);
 }
 {
   const st = createTabState();
-  st.tabIds[tabKeyOfSid("a")] = "t-a";
-  st.tabIds[tabKeyOfSid("b")] = "t-b";
-  st.tabIds[tabKeyOfGroup("sg-2")] = "t-g2";
-  reconcileTabIds(st, [], [grp("sg-1", "a", "b"), grp("sg-2", "c", "d")]);
-  reconcileTabIds(st, [grp("sg-1", "a", "b"), grp("sg-2", "c", "d")], [grp("sg-2", "c", "d")]);
+  adoptTabEntity(st, "session", "a", "t-a");
+  adoptTabEntity(st, "session", "b", "t-b");
+  adoptTabEntity(st, "group", "sg-2", "t-g2");
+  reconcileTabEntities(st, [], [grp("sg-1", "a", "b"), grp("sg-2", "c", "d")]);
+  reconcileTabEntities(st, [grp("sg-1", "a", "b"), grp("sg-2", "c", "d")], [grp("sg-2", "c", "d")]);
   ok("两张分屏并存：只解散其中一张，另一张的身份不动",
-    st.tabIds[tabKeyOfGroup("sg-2")] === "t-g2" && !st.tabIds[tabKeyOfGroup("sg-1")]
-    && st.tabIds[tabKeyOfSid("a")] === "t-a" && !st.tabIds[tabKeyOfSid("b")]);
+    tabEntityOf(st, "group", "sg-2")?.id === "t-g2" && !tabEntityOf(st, "group", "sg-1")
+    && tabEntityOf(st, "session", "a")?.id === "t-a" && !!tabEntityOf(st, "session", "b"));
+}
+{
+  const s = (id) => ({ id });
+  const st = createTabState();
+  adoptTabEntity(st, "session", "a", "t-a");
+  adoptTabEntity(st, "session", "c", "t-c");
+  syncTabEntities(st, [s("a"), s("b"), s("c")], []);
+  ok("sync 给新会话补实体，按会话表位置插入（不是一律追加到末尾）",
+    st.tabs.map((e) => e.ref).join(",") === "a,b,c");
+  eq("flattenTabOrder 按实体顺序摊平", flattenTabOrder(st), ["a", "b", "c"]);
+  const entries = deriveTabEntries([s("a"), s("b"), s("c")], [], st.tabs);
+  ok("标签条条目按实体顺序出、每条带标签身份",
+    entries.map((e) => e.key).join(",") === "s:a,s:b,s:c" && entries[0].tabId === "t-a"
+    && entries.every((e) => !!e.tabId));
+}
+{
+  const st = createTabState();
+  adoptTabEntity(st, "group", "sg-1", "t-g");
+  adoptTabEntity(st, "session", "x", "t-x");
+  seedTabOrder(st, [grp("sg-1", "a", "b")], ["x", "a", "b"]);
+  ok("恢复组装按计划序摆实体（组按最早成员定位），缺实体的会话先补上",
+    st.tabs.map((e) => e.kind + ":" + e.ref).join(",") === "session:x,group:sg-1");
 }
 eq("单面板标签：自定名与面板原样落盘", built.tabs[1], {
   tab_id: null,

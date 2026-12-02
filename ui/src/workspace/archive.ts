@@ -42,7 +42,7 @@ export interface ArchiveSplitInput {
   focus: "main" | "second" | null;
 }
 export interface ArchiveTabInput {
-  /** 标签身份（TabState.tabIds，运行态标签键 → id）；null = 尚未定（下次采集补上） */
+  /** 标签身份（TabEntity.id，运行态实体表的 id）；null = 尚未定（下次采集补上） */
   tabId: string | null;
   /** 单面板标签 = 自定名；分屏标签 = 组名；null = 自动命名 */
   title: string | null;
