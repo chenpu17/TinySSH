@@ -1,0 +1,23 @@
+--- a/src/android/main_pipe.rs
++++ b/src/android/main_pipe.rs
+@@ -24,10 +24,19 @@
+ static CHANNEL: Lazy<(
+   Sender<(ActivityId, WebViewMessage)>,
+   Receiver<(ActivityId, WebViewMessage)>,
+-)> = Lazy::new(|| bounded(8));
++// TinySSH 本地补丁（KI-129）：主线程在 onCreate/onWebviewDestroy 里也向本管道发送，
++// bounded(8) 会在重建窗口积压时把主线程卡死在等自己取件上（黑屏 ANR）。
++// 改为无界通道后发送永不阻塞；消费端仍按 fd 回调逐条 drain。
++)> = Lazy::new(|| unbounded());
+ pub static MAIN_PIPE: Lazy<[OwnedFd; 2]> = Lazy::new(|| {
+   let mut pipe: [RawFd; 2] = Default::default();
+   unsafe { libc::pipe(pipe.as_mut_ptr()) };
++  // 写端设非阻塞：即使管道缓冲被极端积压写满，发送方（含主线程）也不会阻塞；
++  // 管道里已有字节时 Java looper 必有一次待处理的唤醒，drain 会取走全部消息。
++  unsafe {
++    let flags = libc::fcntl(pipe[1], libc::F_GETFL);
++    libc::fcntl(pipe[1], libc::F_SETFL, flags | libc::O_NONBLOCK);
++  }
+   unsafe { pipe.map(|fd| OwnedFd::from_raw_fd(fd)) }
+ });
+ 

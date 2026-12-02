@@ -129,3 +129,10 @@ debug = false
 
 [profile.dev.package."*"]
 debug = false
+
+[patch.crates-io]
+# KI-129：wry 0.57.0 的 Android 主线程管道是 bounded(8) 阻塞发送，导航形态切换
+# （Activity 重建）时主线程会在 android_setup 里卡死等自己取件——整屏纯黑 + ANR。
+# vendor/wry 是 0.57.0 的本地副本，只改了 src/android/main_pipe.rs（见该目录下
+# ki-129-main-pipe.patch）。升级 tauri/wry 时需同步复制新版并重打该补丁。
+wry = { path = "vendor/wry" }

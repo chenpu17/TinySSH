@@ -57,6 +57,10 @@ Android 模拟器验证：装 `adb install -r src-tauri/gen/android/app/build/ou
 
 `crates/agent-host` 以 git 依赖钉 rev 引用 TinyAgent 内核（v0.4.2 tag 是 kernel 拆分前的旧单体布局，不含 `crates/core`，故钉 rev；待上游出含 kernel 的 0.4.3 tag 后改钉 tag）。升级流程：改 rev → `cargo update -p tiny-agent-core` → agent-host 与全工作区测试。本机 GitHub https 不通：已配全局 `url."git@github.com:".insteadOf` 覆写 + 仓库 `.cargo/config.toml` 的 `net.git-fetch-with-cli`，cargo 经 ssh 拉取；依赖镜像用 npmmirror/rsproxy。
 
+## wry 本地补丁
+
+`vendor/wry` 是 wry 0.57.0 的本地副本，只改 `src/android/main_pipe.rs`（KI-129：Android 主线程管道 bounded→unbounded + 写端 O_NONBLOCK），根 `Cargo.toml` 以 `[patch.crates-io] wry = { path = "vendor/wry" }` 接入。**升级 tauri/wry 时必须同步升级该副本并重打 `vendor/wry/ki-129-main-pipe.patch`**，流程与回归方式见 `vendor/wry/TINYSSH.md`；漏掉会让导航形态切换的黑屏 ANR 回归。
+
 ## CI（.github/workflows/ci.yml）
 
 push/PR 双跑：ubuntu（fmt + clippy + 除 `tinyssh-app` 外全 crate 测试 + ui build——tauri 壳在 linux 需 webkit2gtk 系统库，故排除）与 windows（全工作区测试 + ui build）。tier2（PR/手动）加 UI specs；tier3（手动）docker e2e。本地同款门禁：`scripts/ci/run.sh`。
