@@ -64,7 +64,7 @@ No code-signing certificate is behind these builds, so the OS warns on first lau
 - **Built-in MCP server** — 24 tools, subscribable resources, and prompts on `127.0.0.1`; any MCP-capable agent plugs in (self-serve docs at `/integration.md`).
 - **Bilingual UI** — English / 中文 (Simplified), switchable instantly without interrupting sessions.
 - **Android, SSH + tmux in your pocket** — touch assist key ball (arrows/Home/End/PgUp/PgDn/^B, font zoom, drag to dock), landscape / tablet / external-keyboard first, foreground keep-alive while sessions or transfers run, and a native startup recovery page with an explicit local-data reset.
-- **Portable, private, self-updating** — single exe on Windows; credentials, keys, records, and snapshots encrypted in the vault; built-in update check, with one click to the release page when a new version is out; one-click auto-update on macOS/Windows is available in builds that carry an update signing key.
+- **Portable, private, self-updating** — single exe on Windows; credentials, keys, records, and snapshots encrypted in the vault; built-in update check, with signed one-click auto-update on macOS/Windows (download and restart); Linux/Android download from the release page.
 
 ## Screenshots
 
