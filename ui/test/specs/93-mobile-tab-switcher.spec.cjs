@@ -74,8 +74,11 @@ module.exports = {
 
     // ── 下拉：列出会话，当前行高亮（demo 预置会话数不固定，按实际行数断言） ──
     await openMenu(page);
-    const rows0 = await page.locator('[data-testid="m-tabs-menu"] .tm-row').count();
+    const rows0 = await page.locator('[data-testid="m-tabs-menu"] .tm-row[data-sid]').count();
     ck.check("下拉列出全部会话", rows0 >= 1, String(rows0));
+    // 移动端标签条被隐藏：收纳没有可见表现，切换器菜单与长按菜单都不应暴露入口
+    ck.eq("移动端切换器菜单不暴露收纳批量入口",
+      await page.locator('[data-testid="m-tabs-menu"] .tm-batch').count(), 0);
     ck.eq("每行都有「关闭」动作",
       await page.locator('[data-testid="m-tabs-menu"] .tm-close').count(), rows0);
     ck.check("当前会话行高亮", await page.locator('[data-testid="m-tabs-menu"] .tm-row.tm-active').count() === 1);
@@ -89,6 +92,8 @@ module.exports = {
     ck.check("右键切换器出会话菜单（重命名/分屏/关闭仍在）",
       await page.locator('.ctx-menu button:has-text("重命名标签")').count() === 1 &&
       await page.locator('.ctx-menu button:has-text("关闭会话")').count() === 1);
+    ck.eq("移动端会话菜单不暴露收纳入口（标签条在移动端隐藏）",
+      await page.locator('.ctx-menu [data-testid="ctx-tab-collapse"], .ctx-menu [data-testid="ctx-tab-expand"]').count(), 0);
     await page.click('.ctx-menu button:has-text("复制标签页")');
     await page.waitForTimeout(1200);
     await openMenu(page);

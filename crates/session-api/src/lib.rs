@@ -2007,6 +2007,10 @@ pub struct WorkspaceTab {
     /// 恢复按此序建连：第一个面板是分屏的主格
     #[serde(default)]
     pub panels: Vec<WorkspacePanel>,
+    /// 收纳（暂不关注）：前端把短胶囊排到标签条右侧，跨重启保留。
+    /// None = 旧档/未收纳（行为不变）；只写 true，未收纳不落字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collapsed: Option<bool>,
 }
 
 /// 分屏几何与状态。`maximized` / `focus` 取 `"main"` / `"second"`（指 `panels` 下标）。

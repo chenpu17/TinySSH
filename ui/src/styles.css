@@ -618,6 +618,10 @@ button.ghost.attn:not(:disabled):hover { color: var(--warn); background: var(--p
 .tools-menu .tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tools-menu .tm-row { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
 .tools-menu .tm-main { flex: 1; }
+/* 标签列表里的批量动作（收纳其余/展开全部）：不是会话行，用独立类以免被
+   「会话数/关闭动作」类断言误计 */
+.tools-menu .tm-batch { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
+.tools-menu .tm-batch .tm-main { flex: 1; }
 /* 标签列表：状态字不折行（窄行曾把「已断开」挤成两行），名称让位省略；当前会话行
    accent 软底（旧值 panel2 与菜单底同色，等于没标） */
 .tools-menu.tm-right { min-width: 240px; }
@@ -1524,6 +1528,32 @@ button.tab-scroll:not(:disabled):hover { background: var(--panel2); color: var(-
   font-size: calc(9px * var(--ui-font-scale)); font-weight: 600; line-height: 1; color: var(--dim);
   background: var(--panel2); font-variant-numeric: tabular-nums;
 }
+/* 收纳（暂不关注）：胶囊缩成「状态点 + 前两个字」，稳定排在标签条右侧；会话照常
+   在线，点击仍可打开。底色比关注区淡一档（激活态仍用 accent 底，不因缩短褪色），
+   关闭钮与窗格角标收起——完整名称在悬停提示里 */
+.tab.tab-collapsed {
+  min-width: calc(50px * var(--ui-font-scale));
+  max-width: calc(64px * var(--ui-font-scale));
+  padding: 0 7px; gap: 5px;
+}
+.tab.tab-collapsed:not(.tab-active) { background: color-mix(in srgb, var(--panel) 28%, transparent); }
+/* 同特异度时上面的收纳底色在源序上晚于基础 hover 规则，会盖掉悬停浮起；
+   补一条同权重的 hover，手感与展开标签一致 */
+.tab.tab-collapsed:not(.tab-active):hover { background: var(--panel2); }
+.tab.tab-collapsed .tab-label { flex: none; }
+.tab.tab-collapsed .tab-x,
+.tab.tab-collapsed .tab-count { display: none; }
+/* 收纳区分隔钮：一条细竖线 + 收纳数量（│N）——同一行里标记分区，点击全部展开 */
+.tab-collapse-gate {
+  flex: none; align-self: center; display: inline-flex; align-items: center;
+  height: 20px; margin: 0 1px; padding: 0 6px;
+  background: transparent; border: none; border-left: 1px solid var(--border); border-radius: 0 6px 6px 0;
+  box-shadow: none; /* 基础 button 的控制投影会把这枚分隔钮变成圆角方框 */
+  color: var(--dim); cursor: pointer;
+  font-size: calc(10px * var(--ui-font-scale)); font-weight: 600; line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+button.tab-collapse-gate:hover { background: var(--panel2); color: var(--text); }
 /* 十四轮：标签行内重命名框——占住标签文字位，描边用 accent 标示编辑态 */
 .tab-rename {
   width: 96px; min-width: 0; height: 18px; padding: 0 4px; font-size: calc(12px * var(--ui-font-scale));

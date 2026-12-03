@@ -13,6 +13,7 @@ import type { SplitDir, SplitGroup } from "../app-data";
 import { resetMouseReporting } from "../terminal/mouse-mode-guard";
 import { repaintAll } from "../terminal/repaint";
 import { COPY_KEY_LABEL, PASTE_KEY_LABEL, isMacPlatform } from "../actions";
+import { isMobilePlatform } from "../platform";
 import { IconX } from "../icons";
 
 // 按钮美化轮：右键菜单宽度随内容（200–340px，styles.css .ctx-menu），挂载即测量——越出视口
@@ -64,6 +65,10 @@ export interface CtxMenusProps {
   stopRetry: (s: SessionInfo) => Promise<void>;
   reconnectSession: (s: SessionInfo) => Promise<void>;
   setRenaming: (v: { sid: string; value: string }) => void;
+  /** 会话所属标签是否已收纳（短胶囊，排在标签条右侧） */
+  sessionCollapsed: (sid: string) => boolean;
+  /** 收纳/展开会话所属标签（分屏成员落到组标签） */
+  setSessionCollapsed: (sid: string, collapsed: boolean) => void;
   toggleSessionLog: (s: SessionInfo) => Promise<void>;
   openSessionLogFolder: (sid: string) => Promise<void>;
   openSessionDetail: (s: SessionInfo | null | undefined) => Promise<void>;
@@ -117,6 +122,7 @@ export function CtxMenus({
   groupOf, splitGroupLabelOf, rotateSplitGroup, beginGroupRename,
   splitMenu, setSplitMenu, enterSplitWith, splitDir, setSplitDir,
   tabMenu, setTabMenu, exitSplit, stopRetry, reconnectSession, setRenaming,
+  sessionCollapsed, setSessionCollapsed,
   toggleSessionLog, openSessionLogFolder, openSessionDetail, requestCloseSession,
   hostMenu, setHostMenu, recentMenu, setRecentMenu, createSession, toggleFavorite,
   localShells, onLocalShell,
@@ -282,6 +288,7 @@ export function CtxMenus({
                       title={t("自定义分屏组名（清空恢复自动命名：成员名相连）")}
                       onClick={() => {
                         close();
+                        if (sessionCollapsed(s.id)) setSessionCollapsed(s.id, false);
                         beginGroupRename(g!.id, splitGroupLabelOf(g!), "tab");
                       }}
                     >{t("重命名分组…")}</button>
@@ -324,8 +331,24 @@ export function CtxMenus({
                 {!inSplit && (
                   <button className="sm-item" role="menuitem"
                     title={t("自定义标签显示名（清空恢复主机名）；也可双击标签")}
-                    onClick={() => { close(); setRenaming({ sid: s.id, value: tabNames[s.id] ?? s.host_name }); }}
+                    onClick={() => {
+                      close();
+                      if (sessionCollapsed(s.id)) setSessionCollapsed(s.id, false);
+                      setRenaming({ sid: s.id, value: tabNames[s.id] ?? s.host_name });
+                    }}
                   >{t("重命名标签…")}</button>
+                )}
+                {/* 收纳（暂不关注）：短胶囊排到右侧，会话照常在线、点击仍可打开；
+                    双击改名/重命名菜单会先展开。分屏成员落在组标签上。
+                    移动端标签条被隐藏，收纳没有可见表现——不渲染这个入口 */}
+                {!isMobilePlatform() && (
+                  <button className="sm-item" role="menuitem"
+                    data-testid={sessionCollapsed(s.id) ? "ctx-tab-expand" : "ctx-tab-collapse"}
+                    title={sessionCollapsed(s.id)
+                      ? t("恢复完整长度的胶囊并回到关注区")
+                      : t("缩短胶囊并排到标签条右侧；会话保持在线，点击仍可打开")}
+                    onClick={() => { close(); setSessionCollapsed(s.id, !sessionCollapsed(s.id)); }}
+                  >{sessionCollapsed(s.id) ? t("展开标签（恢复完整长度）") : t("收纳标签（缩短并移到右侧）")}</button>
                 )}
                 {/* 十八轮：会话日志——pump tap 落盘，开关态随 SessionInfo 下发不漂移 */}
                 <button className="sm-item" role="menuitem" data-testid="ctx-session-log"

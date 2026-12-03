@@ -39,6 +39,8 @@ export interface RestoreTabSpec {
   split: WorkspaceSplit | null;
   /** 1–2 个面板；[0] 是分屏的主格 */
   panels: RestorePanelSpec[];
+  /** 收纳（暂不关注）：恢复后仍是短胶囊；缺省 = 未收纳（旧档天然兼容） */
+  collapsed: boolean;
 }
 export interface RestorePlan {
   /** 标签按恢复后的次序 */
@@ -134,7 +136,7 @@ const latestEntryMs = (entries: RestoreEntry[]): number => {
  *  - 没有存档：同上。 */
 export function planSceneRestore(arch: WorkspaceTabs | null, entries: RestoreEntry[]): RestorePlan {
   const alone = (): RestorePlan => ({
-    tabs: entries.map((e) => ({ tabId: null, title: null, split: null, panels: [fromEntry(e)] })),
+    tabs: entries.map((e) => ({ tabId: null, title: null, split: null, panels: [fromEntry(e)], collapsed: false })),
     active: null,
   });
   if (!arch || arch.v !== WORKSPACE_TABS_VERSION || arch.tabs.length === 0) return alone();
@@ -191,9 +193,9 @@ export function planSceneRestore(arch: WorkspaceTabs | null, entries: RestoreEnt
       panels[0] = { ...panels[0], title: panels[0].title ?? tabTitle };
     }
     if (arch.active === ti) active = tabs.length;
-    tabs.push({ tabId: id_(tab.tab_id), title: split ? tabTitle : null, split, panels });
+    tabs.push({ tabId: id_(tab.tab_id), title: split ? tabTitle : null, split, panels, collapsed: tab.collapsed === true });
   });
-  for (const e of entries) if (!matched.has(e)) tabs.push({ tabId: null, title: null, split: null, panels: [fromEntry(e)] });
+  for (const e of entries) if (!matched.has(e)) tabs.push({ tabId: null, title: null, split: null, panels: [fromEntry(e)], collapsed: false });
   return { tabs, active };
 }
 
@@ -205,7 +207,7 @@ export function planWorkspaceRestore(arch: WorkspaceTabs | null): RestorePlan | 
     const split = tab.split && panels.length === 2 ? tab.split : null;
     const tabTitle = title_(tab.title);
     if (!split) panels[0] = { ...panels[0], title: panels[0].title ?? tabTitle };
-    return { tabId: id_(tab.tab_id), title: split ? tabTitle : null, split, panels };
+    return { tabId: id_(tab.tab_id), title: split ? tabTitle : null, split, panels, collapsed: tab.collapsed === true };
   });
   return { tabs, active: arch.active ?? null };
 }

@@ -792,6 +792,8 @@ export interface WorkspaceTab {
   split?: WorkspaceSplit | null;
   /** 恢复按此序建连：第一个面板是分屏的主格 */
   panels: WorkspacePanel[];
+  /** 收纳（暂不关注）：胶囊缩短并排到右侧；缺省 = 未收纳（旧档天然兼容） */
+  collapsed?: boolean | null;
 }
 
 export interface WorkspaceSplit {

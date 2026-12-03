@@ -22,13 +22,16 @@ export interface TabEntity {
   id: string;
   kind: "session" | "group";
   ref: string;
+  /** 收纳（暂不关注）：胶囊缩短并稳定排到标签条右侧；会话照常在线，
+   *  点击仍可打开视图。跟着实体走，并入/解散时随身份迁移；缺省 = 未收纳。 */
+  collapsed?: boolean;
 }
 
 /** 标签条条目（一组一标签，Termius 式）：独立会话=一个标签；分屏组=一个组标签，
  *  成员不再单独占位。条目顺序来自实体表（`TabState.tabs`）。 */
 export type TabEntry =
-  | { key: string; tabId: string; kind: "session"; session: SessionInfo }
-  | { key: string; tabId: string; kind: "group"; group: SplitGroup; members: SessionInfo[] };
+  | { key: string; tabId: string; kind: "session"; session: SessionInfo; collapsed: boolean }
+  | { key: string; tabId: string; kind: "group"; group: SplitGroup; members: SessionInfo[]; collapsed: boolean };
 
 /** 标签条条目的键（与实体口径一致）：结构键，拖拽/落点提示用；身份看 `tabId`。 */
 export const tabKeyOfSid = (sid: string): string => `s:${sid}`;
@@ -42,7 +45,7 @@ export function deriveTabEntries(sessions: SessionInfo[], groups: SplitGroup[], 
   for (const e of tabs) {
     if (e.kind === "session") {
       const s = bySid.get(e.ref);
-      if (s) out.push({ key: tabKeyOfSid(e.ref), tabId: e.id, kind: "session", session: s });
+      if (s) out.push({ key: tabKeyOfSid(e.ref), tabId: e.id, kind: "session", session: s, collapsed: e.collapsed === true });
       continue;
     }
     const g = byGid.get(e.ref);
@@ -50,9 +53,34 @@ export function deriveTabEntries(sessions: SessionInfo[], groups: SplitGroup[], 
     const members = [g.main, g.second]
       .map((id) => bySid.get(id))
       .filter((m): m is SessionInfo => !!m);
-    if (members.length) out.push({ key: tabKeyOfGroup(g.id), tabId: e.id, kind: "group", group: g, members });
+    if (members.length) out.push({ key: tabKeyOfGroup(g.id), tabId: e.id, kind: "group", group: g, members, collapsed: e.collapsed === true });
   }
   return out;
+}
+
+/** 标签条显示序：稳定分区——未收纳保持原序在前，已收纳保持原序在后。
+ *  底层实体表仍是唯一顺序真源；展开即回到原来的逻辑位置。 */
+export function displayTabEntries(entries: TabEntry[]): TabEntry[] {
+  return [...entries.filter((e) => !e.collapsed), ...entries.filter((e) => e.collapsed)];
+}
+
+/** 短胶囊上的两个字：按码点取（与存档截断同口径），空名安全返回空串。 */
+export function tabShortLabel(label: string): string {
+  return Array.from(label.trim()).slice(0, 2).join("");
+}
+
+/** 按会话 sid 找它所属的标签实体（分屏成员落到组实体上）。 */
+export function tabEntityOfSid(st: TabState, sid: string): TabEntity | null {
+  const g = st.groups.find((x) => x.main === sid || x.second === sid);
+  return g ? tabEntityOf(st, "group", g.id) : tabEntityOf(st, "session", sid);
+}
+
+/** 设置收纳状态；实体不存在返回 false。 */
+export function setTabCollapsed(st: TabState, tabId: string, collapsed: boolean): boolean {
+  const e = st.tabs.find((x) => x.id === tabId);
+  if (!e) return false;
+  e.collapsed = collapsed;
+  return true;
 }
 
 export interface TabState {

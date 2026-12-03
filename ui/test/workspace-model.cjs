@@ -24,7 +24,7 @@ const load = (rel) => {
 };
 const { buildWorkspaceTabs, sanitizeWorkspaceTabs, legacySessionsOf, legacyTabs } = load("workspace/archive.ts");
 const { planSceneRestore, planWorkspaceRestore, planPanelCount } = load("workspace/restore.ts");
-const { adoptTabEntity, createTabState, deriveTabEntries, flattenTabOrder, forgetTabEntity, reconcileTabEntities, seedTabOrder, syncTabEntities, tabEntityOf } = load("workspace/tab-state.ts");
+const { adoptTabEntity, createTabState, deriveTabEntries, displayTabEntries, flattenTabOrder, forgetTabEntity, reconcileTabEntities, seedTabOrder, setTabCollapsed, syncTabEntities, tabEntityOf, tabEntityOfSid, tabShortLabel } = load("workspace/tab-state.ts");
 const { mapLayoutKeys } = load("workspace/view-state.ts");
 
 let failed = 0;
@@ -116,6 +116,26 @@ ok("恢复计划带回标签 id（分屏标签与单面板标签各带各的）"
     { tab_id: "t-solo", panels: [{ host_id: "c", panes: [] }] },
   ] })).tabs.map((t) => t.tabId).join(",") === "t-split,t-solo");
 
+// 收纳（暂不关注）：只写 true；读回只认严格的 true；恢复计划原样带回，旧档缺字段 = 未收纳
+const colBuilt = buildWorkspaceTabs({ tabs: [
+  { tabId: "t-1", panels: [panel("h")], collapsed: true },
+  { tabId: "t-2", panels: [panel("h")], collapsed: false },
+] }, NOW);
+ok("收纳只写 true（未收纳不落字段，旧档形状不变）",
+  colBuilt.tabs[0].collapsed === true && !("collapsed" in colBuilt.tabs[1]));
+ok("收纳读回只认 true（false/脏值 = 未收纳）",
+  sanitizeWorkspaceTabs({ v: 1, tabs: [
+    { panels: [{ host_id: "h" }], collapsed: true },
+    { panels: [{ host_id: "h" }], collapsed: false },
+    { panels: [{ host_id: "h" }], collapsed: "true" },
+  ] }).tabs.map((t) => t.collapsed).join(",") === "true,,");
+ok("恢复计划带回收纳状态（两种入口一致，旧档缺字段 = false）",
+  planWorkspaceRestore(colBuilt).tabs.map((t) => t.collapsed).join(",") === "true,false"
+  && planSceneRestore(colBuilt, [entry("h")]).tabs.every((t) => t.collapsed === true)
+  && planWorkspaceRestore(sanitizeWorkspaceTabs({ v: 1, tabs: [{ panels: [{ host_id: "h" }] }] })).tabs[0].collapsed === false);
+ok("收纳短胶囊两个字按码点取（emoji/前缀空白不切半）",
+  tabShortLabel("  生产环境 ") === "生产" && tabShortLabel("🚀 部署") === "🚀 " && tabShortLabel("") === "");
+
 // 标签实体表（TabState.tabs）：身份挂在实体上，分屏结构变化时迁移实体本身
 const grp = (id, main, second) => ({ id, main, second, dir: "lr", frac: 0.5, name: null, maximized: null });
 {
@@ -192,6 +212,30 @@ const grp = (id, main, second) => ({ id, main, second, dir: "lr", frac: 0.5, nam
   seedTabOrder(st, [grp("sg-1", "a", "b")], ["x", "a", "b"]);
   ok("恢复组装按计划序摆实体（组按最早成员定位），缺实体的会话先补上",
     st.tabs.map((e) => e.kind + ":" + e.ref).join(",") === "session:x,group:sg-1");
+}
+{
+  const s = (id) => ({ id });
+  const st = createTabState();
+  adoptTabEntity(st, "session", "a", "t-a");
+  adoptTabEntity(st, "session", "b", "t-b");
+  adoptTabEntity(st, "session", "c", "t-c");
+  ok("setTabCollapsed 按标签 id 写；不存在的 id 返回 false",
+    setTabCollapsed(st, "t-b", true) && !setTabCollapsed(st, "nope", true));
+  const entries = deriveTabEntries([s("a"), s("b"), s("c")], [], st.tabs);
+  ok("条目带收纳状态（底层实体序不动）",
+    entries.map((e) => e.key).join(",") === "s:a,s:b,s:c" && !entries[0].collapsed && entries[1].collapsed);
+  eq("displayTabEntries 稳定分区：关注区原序在前，收纳区原序在后",
+    displayTabEntries(entries).map((e) => e.key), ["s:a", "s:c", "s:b"]);
+}
+{
+  const st = createTabState();
+  adoptTabEntity(st, "session", "a", "t-a");
+  adoptTabEntity(st, "session", "b", "t-b");
+  reconcileTabEntities(st, [], [grp("sg-1", "a", "b")]);
+  st.groups = [grp("sg-1", "a", "b")];
+  setTabCollapsed(st, "t-a", true);
+  ok("收纳状态跟着标签身份：分屏并入后成员按 sid 找到组实体",
+    tabEntityOfSid(st, "b")?.collapsed === true);
 }
 eq("单面板标签：自定名与面板原样落盘", built.tabs[1], {
   tab_id: null,
@@ -279,9 +323,9 @@ const alone = planSceneRestore(null, [e1, e2, e3]);
 eq("没有存档：每条快照一张单面板标签，按快照序，结构取快照自带的", alone, {
   active: null,
   tabs: [
-    { tabId: null, title: null, split: null, panels: [{ hostId: "h-prod1", title: "构建", tmux: "work", panes: ["logs"], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: e1 }] },
-    { tabId: null, title: null, split: null, panels: [{ hostId: "h-staging1", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: e2 }] },
-    { tabId: null, title: null, split: null, panels: [{ hostId: "h-other", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: e3 }] },
+    { tabId: null, title: null, split: null, collapsed: false, panels: [{ hostId: "h-prod1", title: "构建", tmux: "work", panes: ["logs"], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: e1 }] },
+    { tabId: null, title: null, split: null, collapsed: false, panels: [{ hostId: "h-staging1", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: e2 }] },
+    { tabId: null, title: null, split: null, collapsed: false, panels: [{ hostId: "h-other", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: e3 }] },
   ],
 });
 ok("没有存档时快照带几个格子就是几个格子（至多上限）",
@@ -306,6 +350,7 @@ eq("分屏跨恢复不丢：被认领的分屏标签整张恢复，另一半没�
   tabId: null,
   title: "构建",
   split: { dir: "lr", frac: 0.62, maximized: "second", focus: "second" },
+  collapsed: false,
   panels: [
     { hostId: "local", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: null },
     { hostId: "h-prod1", title: "构建", tmux: "work", panes: ["logs"], layout, zoom: "logs", focus: "logs", shell: null, viewId: null, content: e1 },
@@ -455,11 +500,12 @@ eq("照存档逐标签重建，不带内容；分屏与自定名原样", wsPlan,
   active: 1,
   tabs: [
     { tabId: null, title: "构建", split: { dir: "lr", frac: 0.62, maximized: "second", focus: "second" },
+      collapsed: false,
       panels: [
         { hostId: "local", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: null },
         { hostId: "h-prod1", title: "构建", tmux: "work", panes: ["logs"], layout, zoom: "logs", focus: "logs", shell: null, viewId: null, content: null },
       ] },
-    { tabId: null, title: null, split: null, panels: [{ hostId: "h-staging1", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: null }] },
+    { tabId: null, title: null, split: null, collapsed: false, panels: [{ hostId: "h-staging1", title: null, tmux: null, panes: [], layout: null, zoom: null, focus: null, shell: null, viewId: null, content: null }] },
   ],
 });
 eq("单面板标签的自定名落在面板上", planWorkspaceRestore(twins).tabs.map((t) => t.panels[0].title), ["build", "logs"]);

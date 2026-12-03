@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import {
   invoke, MkChannel, inTauri, listen, demoAgeOutput, APP_READY_EVENT,
 } from "./adapter/bridge";
@@ -122,7 +122,7 @@ import {
   type RestorePanelSpec, type RestorePlan, type RestoreTabSpec,
 } from "./workspace/restore";
 import { createViewState, mapLayoutKeys, type ViewState } from "./workspace/view-state";
-import { adoptTabEntity, adoptViewId, createTabState, deriveTabEntries, flattenTabOrder, forgetTabEntity, forgetViewId, newViewId, reconcileTabEntities, seedTabOrder, syncTabEntities, type TabEntry, type TabState } from "./workspace/tab-state";
+import { adoptTabEntity, adoptViewId, createTabState, deriveTabEntries, displayTabEntries, flattenTabOrder, forgetTabEntity, forgetViewId, newViewId, reconcileTabEntities, seedTabOrder, setTabCollapsed, syncTabEntities, tabEntityOfSid, tabShortLabel, type TabEntry, type TabState } from "./workspace/tab-state";
 import { localeNow, resolveInitialLocale, setLocale, SETTING_LOCALE, t, type Locale } from "./i18n";
 import { WinControls } from "./components/window-controls";
 import { QuickConnectForm } from "./components/quick-connect";
@@ -611,6 +611,9 @@ export default function App() {
     );
     const g: SplitGroup = { id: `sg-${++tabStateRef.current.seq}`, main, second, dir, frac, name: null, maximized: null };
     commitSplitGroups([...rest, g]);
+    // 建分屏 = 用户此刻的关注动作：组标签若继承了收纳态，展开回关注区
+    const ent = tabStateRef.current.tabs.find((e) => e.kind === "group" && e.ref === g.id);
+    if (ent) ent.collapsed = false;
     return g;
   }, [commitSplitGroups]);
   const dissolveGroup = useCallback((gid: string) => {
@@ -642,10 +645,16 @@ export default function App() {
   );
   // 标签条条目：由标签实体表 × 会话/分屏组拼出。渲染期先把实体表对齐到现场（新会话
   // 补实体、关掉的删掉），再按实体顺序出条目——实体表是标签身份与顺序的唯一真源。
+  // 收纳（collapsed）挂在实体上是 ref 态：切换后靠这个序号触发重算与重渲染。
+  const [tabCollapseRev, setTabCollapseRev] = useState(0);
   const tabEntries = useMemo(() => {
     syncTabEntities(tabStateRef.current, sessions, splitGroups);
     return deriveTabEntries(sessions, splitGroups, tabStateRef.current.tabs);
-  }, [sessions, splitGroups]);
+  }, [sessions, splitGroups, tabCollapseRev]);
+  // 显示序：未收纳保持原序在前，已收纳保持原序在后（同一行标签条，稳定分区）。
+  // 快捷切换/⌘1-9 也按这个序——提示里的序号与眼睛看到的一致。
+  const barEntries = useMemo(() => displayTabEntries(tabEntries), [tabEntries]);
+  const collapsedCount = useMemo(() => tabEntries.filter((e) => e.collapsed).length, [tabEntries]);
   // 标签活跃度的节拍定时器要读最新条目（terminal/activity.ts 的 tick）：渲染期同步，免得为它再开一条依赖链
   tabStateRef.current.entries = tabEntries;
   // 切到某组时，方向选择器跟随该组自己的方向（各组独立旋转）；改名编辑态只属于
@@ -728,7 +737,7 @@ export default function App() {
     const ro = new ResizeObserver(measureTabbar);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [measureTabbar]);
+  }, [measureTabbar, tabCollapseRev]);
   useEffect(() => {
     // 激活标签滚入视野（键盘循环切换时不再落到视野外）。两个补滚成因：
     // ① 滚动钮显隐（tabScroll 状态）翻转会改行内布局并回钳 scrollLeft，首滚可能
@@ -751,7 +760,7 @@ export default function App() {
       clearTimeout(t);
       ro?.disconnect();
     };
-  }, [sid]);
+  }, [sid, tabCollapseRev]);
   const scrollTabs = (dir: 1 | -1) => {
     const el = tabbarRef.current;
     if (el) el.scrollBy({ left: dir * el.clientWidth * 0.8, behavior: "smooth" });
@@ -1226,6 +1235,65 @@ export default function App() {
     void invoke("set_tab_name", { sid, name: v ? v : null }).catch(() => {});
     setRenaming(null);
   };
+  // ── 收纳（暂不关注）──
+  // 胶囊缩短、稳定排到标签条右侧；会话照常在线，点击只打开视图、不自动展开。
+  // 状态挂在标签实体（TabEntity.collapsed）上：跟着标签身份走，跨重启随存档保留。
+  // 实体是 ref 态，写后用 tabCollapseRev 触发条目重算与重渲染。
+  const applyTabCollapsed = useCallback((tabId: string, collapsed: boolean): boolean => {
+    if (!setTabCollapsed(tabStateRef.current, tabId, collapsed)) return false;
+    wsArmRef.current(); // 收纳是结构：跨重启要原样回来
+    setTabCollapseRev((n) => n + 1);
+    return true;
+  }, []);
+  // 单张标签的收纳/展开（带撤销）：胶囊右键与右键菜单共用
+  const toggleTabCollapsed = useCallback((tabId: string, collapsed: boolean, label: string) => {
+    if (!applyTabCollapsed(tabId, collapsed)) return;
+    pushToast("info", collapsed ? t("已收纳「{0}」", label) : t("已展开「{0}」", label), {
+      label: t("撤销"), title: t("恢复原样"), run: () => { applyTabCollapsed(tabId, !collapsed); },
+    });
+  }, [applyTabCollapsed, pushToast]);
+  // 右键菜单入口：按会话 sid 找所属标签（分屏成员落到组标签上）
+  const sessionCollapsed = useCallback((sessionSid: string): boolean =>
+    tabEntityOfSid(tabStateRef.current, sessionSid)?.collapsed === true, []);
+  const setSessionCollapsed = useCallback((sessionSid: string, collapsed: boolean) => {
+    const ent = tabEntityOfSid(tabStateRef.current, sessionSid);
+    if (!ent) return;
+    const s = sessionsRef.current.find((x) => x.id === sessionSid);
+    toggleTabCollapsed(ent.id, collapsed, tabNames[sessionSid] ?? s?.host_name ?? "");
+  }, [tabNames, toggleTabCollapsed]);
+  // 全部展开（分隔钮 / 右键菜单）：一次动作一条 toast，不逐张撤销
+  const expandAllCollapsedTabs = useCallback(() => {
+    let n = 0;
+    for (const e of tabStateRef.current.tabs) if (e.collapsed) { e.collapsed = false; n++; }
+    if (!n) return;
+    wsArmRef.current();
+    setTabCollapseRev((v) => v + 1);
+    pushToast("info", t("已展开 {0} 个收纳标签", n));
+  }, [pushToast]);
+  // 「收纳其余」：当前活动标签保持展开，其余全部缩短排到右侧
+  const collapseOtherTabs = useCallback(() => {
+    const st = tabStateRef.current;
+    const cur = sidRef.current;
+    let n = 0; // 本次新收纳的标签数（toast 用）
+    let changed = 0; // 实体实际变化的数量（提交用）
+    for (const e of st.tabs) {
+      const active = e.kind === "session"
+        ? e.ref === cur
+        : !!st.groups.find((g) => g.id === e.ref && (g.main === cur || g.second === cur));
+      const want = !active;
+      if ((e.collapsed === true) === want) continue;
+      e.collapsed = want;
+      changed++;
+      if (want) n++;
+    }
+    // 提交条件看「是否有变化」而不是「新收纳数」：活动标签本身已是短胶囊时，
+    // 这次动作只展开它（want=false），收起数仍为 0——旧写法会提前返回，
+    // 实体已改却不重渲染/不落盘，直到下一次无关重渲染才静默变长。
+    if (!changed) return;
+    wsArmRef.current();
+    setTabCollapseRev((v) => v + 1);
+    if (n) pushToast("info", t("已收纳其余 {0} 个标签——点右侧分隔钮可全部展开", n));
+  }, [pushToast]);
   // 分屏组重命名提交（键盘契约与标签重命名同款）：清空提交=退回自动命名。
   // gid 从 ref 取（编辑期间切换/解散组时 ref 会被清空，提交变成 no-op）。
   // 改名从最大化态发起时，胶囊所在的分割条被撤下——先临时还原两格，结束
@@ -1361,6 +1429,11 @@ export default function App() {
     const from = st.tabs.findIndex((e) => keyOf(e) === fromKey);
     const to = st.tabs.findIndex((e) => keyOf(e) === toKey);
     if (from < 0 || to < 0 || from === to) return;
+    // v1 收纳区与关注区各自排序：跨区拖拽不改收纳状态（展开/收纳走分隔钮或菜单），
+    // 免得一次拖动同时改顺序与归属
+    const fromEnt = st.entries.find((x) => x.key === fromKey);
+    const toEnt = st.entries.find((x) => x.key === toKey);
+    if (!fromEnt || !toEnt || fromEnt.collapsed !== toEnt.collapsed) return;
     wsArmRef.current(); // 标签序是结构
     const [moved] = st.tabs.splice(from, 1);
     let to2 = st.tabs.findIndex((e) => keyOf(e) === toKey);
@@ -5386,7 +5459,7 @@ export default function App() {
     // 标签身份随实体表走（一并入/解散就迁好），采集时原样取出
     tabStateRef.current.entries.forEach((e, i) => {
       if (e.kind === "session") {
-        tabs.push({ tabId: e.tabId, title: tabStateRef.current.names[e.session.id] ?? null, split: null, panels: [sessionPanel(e.session)] });
+        tabs.push({ tabId: e.tabId, title: tabStateRef.current.names[e.session.id] ?? null, split: null, panels: [sessionPanel(e.session)], collapsed: e.collapsed });
         if (e.session.id === cur) active = i;
         return;
       }
@@ -5402,10 +5475,11 @@ export default function App() {
             focus: viewStateRef.current.groupFocus.get(g.id) === g.second ? "second" : "main",
           },
           panels: [sessionPanel(main), sessionPanel(second)],
+          collapsed: e.collapsed,
         });
       } else if (main || second) {
         // 成员刚走、组尚未剪除的一瞬：按还在的那一格记
-        tabs.push({ tabId: e.tabId, title: null, split: null, panels: [sessionPanel((main ?? second)!)] });
+        tabs.push({ tabId: e.tabId, title: null, split: null, panels: [sessionPanel((main ?? second)!)], collapsed: e.collapsed });
       } else return;
       if (g.main === cur || g.second === cur) active = i;
     });
@@ -5431,7 +5505,7 @@ export default function App() {
   }, [persistWorkspace]);
   wsSaveKickRef.current = scheduleWsSave; // 排版/缩放/落焦路径的 ref 间接层（wsSaveKickRef 声明在前）
   // 会话集合/分屏/自定名一变即写；布局树、缩放、落焦是 ref 态，经 wsSaveKickRef 防抖补写
-  useEffect(() => { void persistWorkspace(); }, [sessions, splitGroups, tabNames, persistWorkspace]);
+  useEffect(() => { void persistWorkspace(); }, [sessions, splitGroups, tabNames, tabCollapseRev, persistWorkspace]);
   // 启动读一次存档。不再依赖「当前没有会话」：自动本机占着首屏时清单同样要就位，
   // 命令面板的恢复入口才出得来。tabs 域优先；升级前的库、或新版本从没武装过时
   // 盘上只有 sessions 域——换算成标签结构，入口照常出现。
@@ -6236,15 +6310,16 @@ export default function App() {
         setShowSettings(true);
         return true;
       case "tab-switch": {
-        // 一组一标签：⌘1-9 按可见标签（组=一格）跳转，组标签落到上次焦点成员
-        const entries = deriveTabEntries(sessionsRef.current, tabStateRef.current.groups, tabStateRef.current.tabs);
+        // 一组一标签：⌘1-9 按可见标签（组=一格）跳转，组标签落到上次焦点成员。
+        // 收纳后的短胶囊排在右侧：序号按显示序，与提示里的「⌘N」一致
+        const entries = displayTabEntries(deriveTabEntries(sessionsRef.current, tabStateRef.current.groups, tabStateRef.current.tabs));
         const e = entries[a.index];
         if (!e) return false;
         void attachSession(entryFocusSid(e, viewStateRef.current.groupFocus)).catch((er) => pushToast("err", errMsg(er)));
         return true;
       }
       case "tab-cycle": {
-        const entries = deriveTabEntries(sessionsRef.current, tabStateRef.current.groups, tabStateRef.current.tabs);
+        const entries = displayTabEntries(deriveTabEntries(sessionsRef.current, tabStateRef.current.groups, tabStateRef.current.tabs));
         if (!entries.length) return false;
         const cur = sidRef.current;
         let i0 = entries.findIndex((e) => (e.kind === "group"
@@ -9001,6 +9076,12 @@ export default function App() {
           const sid = hit ? sidOf(hit) : null;
           if (sid) adoptTabEntity(tabStateRef.current, "session", sid, tab.tabId);
         }
+        // 收纳状态按计划回填（身份可能刚由 adoptTabEntity 补上）
+        for (const tab of plan.tabs) {
+          if (!tab.collapsed || !tab.tabId) continue;
+          const ent = tabStateRef.current.tabs.find((x) => x.id === tab.tabId);
+          if (ent) ent.collapsed = true;
+        }
         applyPanes();
         fitTerminal();
         // 活动标签：计划记得的那张（它的面板都在）→ 否则计划序里最后一张有面板成功的
@@ -10347,6 +10428,27 @@ export default function App() {
           </div>
         );
       })}
+      {/* 收纳批量入口（随标签列表菜单）：收纳其余 / 展开全部。只在有意义时出现。
+          用 tm-batch 而不是 tm-row：它们不是会话行（不计入会话数/关闭动作）。
+          移动端标签条（.tabbar）被隐藏，收纳没有可见表现——与标签条显隐同源收起入口 */}
+      {!isMobilePlatform() && tabEntries.length > 1 && (
+        <div className="tm-batch">
+          <button className="tm-main" role="menuitem" data-testid="tm-collapse-others"
+            title={t("把除当前标签外的其余标签收成短胶囊，排到标签条右侧（会话保持在线）")}
+            onClick={() => { setTabsMenuOpen(false); collapseOtherTabs(); }}>
+            <span className="tab-label">{t("收纳其余 {0} 个标签", tabEntries.length - 1)}</span>
+          </button>
+        </div>
+      )}
+      {!isMobilePlatform() && collapsedCount > 0 && (
+        <div className="tm-batch">
+          <button className="tm-main" role="menuitem" data-testid="tm-expand-collapsed"
+            title={t("把已收纳的短胶囊恢复为完整长度")}
+            onClick={() => { setTabsMenuOpen(false); expandAllCollapsedTabs(); }}>
+            <span className="tab-label">{t("展开全部收纳（{0}）", collapsedCount)}</span>
+          </button>
+        </div>
+      )}
     </>
   );
 
@@ -10671,9 +10773,12 @@ export default function App() {
           <div className="tabbar" ref={tabbarRef} onScroll={measureTabbar}
             data-overflow={tabScroll.overflow} data-can-left={tabScroll.left} data-can-right={tabScroll.right}
             role="tablist" aria-label={t("会话标签")}>
-            {tabEntries.map((e, i) => {
+            {barEntries.map((e, i) => {
               // 一组一标签：组标签 = 一个工作区；成员不再单独占位
               const entryKey = e.key;
+              // 第一条收纳胶囊前放分隔钮（│N）：既是收纳区标记，也是「全部展开」入口。
+              // 仍在同一行标签条里，不折行
+              const firstCollapsed = e.collapsed && (i === 0 || !barEntries[i - 1].collapsed);
               const group = e.kind === "group" ? e.group : null;
               const sess = e.kind === "session" ? e.session : null;
               const members = e.kind === "group" ? e.members : [e.session];
@@ -10697,8 +10802,10 @@ export default function App() {
               const memberStatusText = group
                 ? members.map((m) => `${tabNames[m.id] ?? m.host_name} ${stateLabel(m.state).text}`).join(" · ")
                 : st.text;
-              // 十四轮：标签自定名（复制标签页后同名标签的区分），无则回退主机名
+              // 十四轮：标签自定名（复制标签页后同名标签的区分），无则回退主机名。
+              // 收纳态只显示前两个字，完整名称在悬停提示与可访问名称里
               const label = group ? splitGroupLabelOf(group) : tabNames[sess!.id] ?? sess!.host_name;
+              const shortLabel = tabShortLabel(label);
               const bellLit = members.some((m) => bellSids.has(m.id));
               // 久未输出（terminal/activity.ts）：全部成员都闲置才算组标签闲置，报最近
               // 活跃的那一格的时长；有成员断线 / 重连中时 idleMin 里没有它，整组不判
@@ -10706,12 +10813,20 @@ export default function App() {
                 ? Math.min(...members.map((m) => idleMin[m.id]))
                 : null;
               return (
+                <Fragment key={e.key}>
+                {firstCollapsed && (
+                  <button type="button" className="tab-collapse-gate" data-testid="tab-collapse-gate"
+                    title={t("已收纳 {0} 个标签——点击全部展开", collapsedCount)}
+                    aria-label={t("已收纳 {0} 个标签，点击全部展开", collapsedCount)}
+                    onClick={expandAllCollapsedTabs}>│{collapsedCount}</button>
+                )}
                 <div
-                  key={e.key}
                   data-key={e.key}
                   data-sid={rep}
                   data-gid={group?.id}
+                  data-collapsed={e.collapsed ? "true" : undefined}
                   className={"tab" + (active ? " tab-active" : "") + (group ? " tab-pane" : "")
+                    + (e.collapsed ? " tab-collapsed" : "")
                     + (bellLit ? " tab-bell" : "")
                     + (idleMins !== null ? " tab-idle" : "")
                     + (tabDragKey === e.key ? " tab-drag-src" : "")
@@ -10759,10 +10874,14 @@ export default function App() {
                     const inTerm = !!tr && e.clientX >= tr.left && e.clientX <= tr.right && e.clientY >= tr.top && e.clientY <= tr.bottom;
                     if (inStrip) {
                       const hit = tabAtPoint(e.clientX, e.clientY);
+                      // 插入位提示与落点裁决一致：跨收纳区不提示（v1 只在区内重排）
+                      const srcEnt = tabStateRef.current.entries.find((x) => x.key === drag.key);
+                      const hitEnt = hit ? tabStateRef.current.entries.find((x) => x.key === hit.key) : null;
+                      const sameZone = !!srcEnt && !!hitEnt && srcEnt.collapsed === hitEnt.collapsed;
                       setTermDropHint((cur) => (cur ? null : cur));
                       // 组标签也可在条内重排——插入位提示与落点裁决一致
                       setTabDropHint((cur) => {
-                        const next = hit && hit.key !== drag.key ? hit : null;
+                        const next = hit && hit.key !== drag.key && sameZone ? hit : null;
                         return next && cur?.key === next.key && cur?.before === next.before ? cur : next;
                       });
                     } else {
@@ -10819,9 +10938,10 @@ export default function App() {
                     const d = tabDragRef.current;
                     if (d?.key === entryKey && d.pointerId === ev.pointerId) cancelTabDrag();
                   }}
-                  // 闲置时长进提示与可访问名称：「正在输出」不进——它边沿频繁，为一句提示词整树重渲染不值
-                  title={`${label} · ${memberStatusText}${group ? ` · ${t("{0} 个窗格", members.length)}` : ""}${idleMins !== null ? ` · ${idleText(idleMins)}` : ""}${i < 9 ? ` · ${isMacPlatform() ? "⌘" : "Ctrl+"}${i + 1}` : ""}`}
-                  aria-label={`${t("{0}，{1}", label, memberStatusText)}${group ? t("，{0} 个窗格", members.length) : ""}${idleMins !== null ? t("，{0}", idleText(idleMins)) : ""}${i < 9 ? t("，{0}{1}", isMacPlatform() ? "⌘" : "Ctrl+", i + 1) : ""}`}
+                  // 闲置时长进提示与可访问名称：「正在输出」不进——它边沿频繁，为一句提示词整树重渲染不值。
+                  // 收纳态提示里给完整名称（胶囊上只有两个字）并说明点击行为
+                  title={`${label} · ${memberStatusText}${group ? ` · ${t("{0} 个窗格", members.length)}` : ""}${idleMins !== null ? ` · ${idleText(idleMins)}` : ""}${i < 9 ? ` · ${isMacPlatform() ? "⌘" : "Ctrl+"}${i + 1}` : ""}${e.collapsed ? ` · ${t("已收纳（点击仍可打开）")}` : ""}`}
+                  aria-label={`${t("{0}，{1}", label, memberStatusText)}${group ? t("，{0} 个窗格", members.length) : ""}${idleMins !== null ? t("，{0}", idleText(idleMins)) : ""}${i < 9 ? t("，{0}{1}", isMacPlatform() ? "⌘" : "Ctrl+", i + 1) : ""}${e.collapsed ? t("，已收纳（点击仍可打开）") : ""}`}
                   tabIndex={0}
                   role="tab"
                   aria-selected={active}
@@ -10854,6 +10974,8 @@ export default function App() {
                     const hit = ev.target as HTMLElement;
                     if (!(hit === ev.currentTarget || hit.classList.contains("tab-label") || hit.classList.contains("tab-dot") || hit.classList.contains("tab-count"))) return;
                     ev.stopPropagation();
+                    // 收纳态的短胶囊先展开再改名——输入框需要完整长度，改名后也自然回到关注区
+                    if (e.collapsed) applyTabCollapsed(e.tabId, false);
                     if (group) beginGroupRename(group.id, splitGroupLabelOf(group), "tab");
                     else setRenaming({ sid: rep, value: tabNames[rep] ?? repSession.host_name });
                   }}
@@ -10920,7 +11042,7 @@ export default function App() {
                       onBlur={() => commitTabRename(rep, renaming?.value ?? "")}
                     />
                   ) : (
-                    <span className="tab-label">{label}</span>
+                    <span className="tab-label">{e.collapsed ? shortLabel : label}</span>
                   )}
                   {group && <span className="tab-count" aria-hidden="true">{members.length}</span>}
                   {/* R27（§7.4）：关闭改真按钮——键盘 Tab 可达、focus-visible 可见、
@@ -10941,6 +11063,7 @@ export default function App() {
                     onClick={(ev) => { ev.stopPropagation(); requestCloseSession(repSession); }}
                   ><IconX size={11} /></button>
                 </div>
+                </Fragment>
               );
             })}
           </div>
@@ -11653,6 +11776,7 @@ export default function App() {
             splitDir={splitDir} setSplitDir={(d) => { splitDirRef.current = d; setSplitDir(d); }}
             tabMenu={tabMenu} setTabMenu={setTabMenu} exitSplit={exitSplit}
             stopRetry={stopRetry} reconnectSession={reconnectSession} setRenaming={setRenaming}
+            sessionCollapsed={sessionCollapsed} setSessionCollapsed={setSessionCollapsed}
             toggleSessionLog={toggleSessionLog} openSessionLogFolder={openSessionLogFolder}
             openSessionDetail={openSessionDetail} requestCloseSession={requestCloseSession}
             hostMenu={hostMenu} setHostMenu={setHostMenu}

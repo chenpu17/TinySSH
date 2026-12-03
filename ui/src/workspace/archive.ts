@@ -48,6 +48,8 @@ export interface ArchiveTabInput {
   title: string | null;
   split: ArchiveSplitInput | null;
   panels: ArchivePanelInput[];
+  /** 收纳（暂不关注）：只写 true，未收纳保持旧档形状（缺字段 = false） */
+  collapsed?: boolean;
 }
 export interface ArchiveInput {
   tabs: ArchiveTabInput[];
@@ -135,7 +137,10 @@ export function buildWorkspaceTabs(input: ArchiveInput, now: number): WorkspaceT
       .filter((p) => !!p.host_id);
     if (panels.length === 0) continue;
     const split = panels.length === 2 && tab.split ? normSplit(tab.split) : null;
-    tabs.push({ tab_id: normTabId(tab.tabId), title: normTitle(tab.title), split, panels });
+    tabs.push({
+      tab_id: normTabId(tab.tabId), title: normTitle(tab.title), split, panels,
+      ...(tab.collapsed ? { collapsed: true } : {}),
+    });
   }
   const active = Number.isInteger(input.active) && input.active! >= 0 && input.active! < tabs.length ? input.active : null;
   return { v: WORKSPACE_TABS_VERSION, tabs, active, saved_at: now };
@@ -174,7 +179,10 @@ export function sanitizeWorkspaceTabs(raw: unknown): WorkspaceTabs | null {
     const split = panels.length === 2 && tab.split && typeof tab.split === "object"
       ? normSplit(tab.split as WorkspaceSplit)
       : null;
-    tabs.push({ tab_id: normTabId(tab.tab_id), title: normTitle(tab.title), split, panels });
+    tabs.push({
+      tab_id: normTabId(tab.tab_id), title: normTitle(tab.title), split, panels,
+      ...(tab.collapsed === true ? { collapsed: true } : {}),
+    });
   }
   if (tabs.length === 0) return null;
   const active = typeof r.active === "number" && Number.isInteger(r.active) && r.active >= 0 && r.active < tabs.length
