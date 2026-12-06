@@ -645,6 +645,7 @@ module.exports = {
           display: sc ? getComputedStyle(sc).display : null,
           text: el.querySelector(".pane-scrim-state")?.textContent ?? "",
           focused: el.classList.contains("pane-focused"),
+          veil: getComputedStyle(el, "::after").backgroundColor,
         };
       }));
     let scrims = [];
@@ -689,6 +690,9 @@ module.exports = {
         && liveP2.display === "none"
         && !(await page.evaluate(() => !!document.querySelector(".dead-overlay"))),
       JSON.stringify({ deadP2, liveP2 }));
+    ck.check("非焦点掉线格不压失焦暗幕（重连状态与按钮不被二次蒙灰）",
+      deadP2?.veil === "rgba(0, 0, 0, 0)" && liveP2?.veil === "rgba(0, 0, 0, 0)",
+      JSON.stringify({ dead: deadP2?.veil, live: liveP2?.veil }));
 
     const scrimActions = await page.evaluate(() => {
       const dead = document.querySelector(".pane-dead");

@@ -995,6 +995,12 @@ textarea {
      辨认外框、焦点格仍用 accent；卡片外壳 --pane-shell 与内部 --bg 的微差保留。
      单视图没有卡缝，不露出这个色，观感不变。 */
   --view-seam: var(--bg);
+  /* 多子视图失焦暗幕：向终端背景收拢一层淡 veil，只盖非焦点子视图——焦点格保持
+     原亮度，眼睛先落到正在操作的那一格。color-mix 随 --bg 走，明暗主题自动适配。
+     产品取舍（用户 2026-12-05 明确选择）：整格压暗会让失焦格正文低于 xterm 的
+     4.5:1 门禁（浅色约 3:1、深色 ANSI 约 3.1–3.9:1）——这是有意的视觉优先，
+     不是渲染缺陷；若日后要恢复门禁，应改为只暗标题栏/外框。 */
+  --pane-dim: color-mix(in srgb, var(--bg) 30%, transparent);
 }
 /* 终端滚到历史首/尾时截断滚动链：滚轮余量不再冒到外层、也不给 WKWebView
    橡皮筋回弹的机会，与本地终端的边界手感一致 */
@@ -1066,6 +1072,17 @@ body.split-dragging .pane-div .div-group { opacity: 1; pointer-events: auto; }
 .term-session.pane-focused::after {
   content: ""; position: absolute; inset: 0; pointer-events: none;
   border: 1px solid var(--accent); border-radius: 7px;
+}
+/* 多子视图失焦暗幕：非焦点格压一层 veil，焦点格保持原亮度。叠层在内容之上
+   （z 5），卡片 1px 描边（::before，z 6）仍清晰；指针穿透，标题栏按钮照常可点。
+   掉线格（pane-dead）除外：它已有自己的 pane-scrim（z 4），暗幕 z 5 会蒙住
+   「已断开/重连」状态与按钮，状态可读性优先于焦点提示。 */
+.term-session.pane-left:not(.pane-focused):not(.pane-dead)::after,
+.term-session.pane-right:not(.pane-focused):not(.pane-dead)::after,
+.term-session.pane-top:not(.pane-focused):not(.pane-dead)::after,
+.term-session.pane-bottom:not(.pane-focused):not(.pane-dead)::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  z-index: 5; border-radius: 7px; background: var(--pane-dim);
 }
 /* 分屏窗格掉线遮罩（本轮 C）：遮罩挂在各自 .term-session 内、按窗格自身状态显示，
    只压这一格——同组另一格与普通单窗格视图完全不受影响（单窗格仍走 #term 级
@@ -1223,6 +1240,18 @@ button.ghost.pane-split-btn.pane-exit-btn:not(:disabled):hover {
      混 panel 的底会把 graphite/light 压到 4.39:1；12% + accent-text 全 34 态 ≥4.5
      （按 ui/test/theme-vars.mjs 的继承链独立复算，见 74-terminal-contrast） */
   color: var(--accent-text); background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+}
+/* 失焦格暗幕：网格里确实有格子拿到 DOM 焦点时才压非焦点格——焦点离开终端
+   （例如点工具栏）时全部还原，避免整屏发灰、也避免「没有焦点却到处是暗幕」。
+   background-clip 留在 padding box：::after 自带 1px 透明边，veil 正好避开
+   外圈 1px，内描边（::before 的 1px）不被糊掉。掉线格（.dead）不压暗幕，
+   保证标题栏的「已断开」状态字始终清楚。 */
+#term.has-tmux-panes:has(.tmux-cell:focus-within, .term-session.active:focus-within)
+  .tmux-cell:not(:focus-within):not(.dead)::after,
+#term.has-tmux-panes:has(.tmux-cell:focus-within, .term-session.active:focus-within)
+  .term-session.active:not(:focus-within)::after {
+  background: var(--pane-dim);
+  background-clip: padding-box;
 }
 .tmux-cell-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tmux-cell-state { display: none; flex: none; color: var(--warn, #d29922); }

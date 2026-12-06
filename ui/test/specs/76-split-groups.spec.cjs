@@ -46,6 +46,26 @@ const panes = (page) => page.evaluate(() => {
     }));
 });
 
+const paneVeils = (page) => page.evaluate(() => {
+  const mount = document.getElementById("term");
+  const probe = document.createElement("div");
+  mount.appendChild(probe);
+  probe.style.backgroundColor = "var(--pane-dim)";
+  const dim = getComputedStyle(probe).backgroundColor;
+  probe.remove();
+  const isPane = (e) => ["pane-left", "pane-right", "pane-top", "pane-bottom"].some((c) => e.classList.contains(c));
+  return {
+    dim,
+    panes: [...document.querySelectorAll(".term-session")]
+      .filter((e) => e.dataset.sid && isPane(e))
+      .map((e) => ({
+        sid: e.dataset.sid,
+        focused: e.classList.contains("pane-focused"),
+        veil: getComputedStyle(e, "::after").backgroundColor,
+      })),
+  };
+});
+
 const view = (page) => page.evaluate(() => {
   const term = document.getElementById("term");
   const div = document.querySelector(".pane-div");
@@ -137,6 +157,13 @@ module.exports = {
     let p = await panes(page);
     ck.check("A|B 建立", p.length === 2 && p.find((x) => x.sid === t0)?.slot === "main"
       && p.find((x) => x.sid === t1)?.slot === "second", JSON.stringify(p));
+    const veils = await paneVeils(page);
+    const clear = (v) => v === "transparent" || v === "rgba(0, 0, 0, 0)";
+    ck.check("分屏：非焦点窗格压一层暗幕（等于 --pane-dim 解析值），焦点窗格保持原亮度",
+      veils.panes.length === 2 && veils.panes.filter((v) => v.focused).length === 1
+      && clear(veils.panes.find((v) => v.focused)?.veil)
+      && veils.panes.filter((v) => !v.focused).every((v) => v.veil === veils.dim),
+      JSON.stringify(veils));
     tabs = await tabsInfo(page);
     ck.check("成组后两组员合并为一个组标签（4→3）",
       tabs.length === 3 && tabs[0].gid && tabs[0].pane

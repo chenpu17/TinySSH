@@ -25,6 +25,9 @@ const stylesOf = (page) => page.evaluate(() => {
   const border = getComputedStyle(probe).borderTopColor;
   probe.style.color = "var(--accent)";
   const accent = getComputedStyle(probe).color;
+  probe.style.color = "";
+  probe.style.backgroundColor = "var(--pane-dim)";
+  const dim = getComputedStyle(probe).backgroundColor;
   probe.remove();
   const cells = [...document.querySelectorAll(".tmux-cell")].filter((c) => c.style.display === "flex");
   const main = document.querySelector(".term-session.active");
@@ -41,10 +44,11 @@ const stylesOf = (page) => page.evaluate(() => {
       innerWidth: before.borderTopWidth,
       focus: el.matches(":focus-within"),
       focusColor: after.borderTopColor,
+      veil: after.backgroundColor,
     };
   });
   return {
-    bg, seam, border, accent, cells: cells.length, cards,
+    bg, seam, border, accent, dim, cells: cells.length, cards,
     multi: mount.classList.contains("has-tmux-panes"),
     shellShadow: getComputedStyle(mount).boxShadow,
   };
@@ -99,6 +103,24 @@ module.exports = {
     ck.check("两个子视图：仍只有唯一焦点格显示 accent 环",
       two.cards.filter((c) => c.focus).length === 1
       && two.cards.find((c) => c.focus)?.focusColor === two.accent, JSON.stringify(two.cards));
+    const transparent = (v) => v === "transparent" || v === "rgba(0, 0, 0, 0)";
+    ck.check("两个子视图：非焦点格压一层暗幕（等于 --pane-dim 解析值，非不透明），焦点格保持原亮度",
+      two.cards.filter((c) => !c.focus).every((c) => c.veil === two.dim)
+      && transparent(two.cards.find((c) => c.focus)?.veil), JSON.stringify({ dim: two.dim, cards: two.cards }));
+    await page.evaluate(() =>
+      document.querySelector('.tmux-cell[data-tmux="work"] .xterm-helper-textarea')?.focus());
+    await page.waitForTimeout(250);
+    const moved = await stylesOf(page);
+    ck.check("焦点切到另一格后暗幕随焦点转移（新焦点格透明，其余等于 --pane-dim）",
+      moved.cards.find((c) => c.focus)?.name === "work"
+      && transparent(moved.cards.find((c) => c.focus)?.veil)
+      && moved.cards.filter((c) => !c.focus).every((c) => c.veil === moved.dim),
+      JSON.stringify({ dim: moved.dim, cards: moved.cards }));
+    await page.evaluate(() => document.querySelector(".session-toolbar button")?.focus());
+    await page.waitForTimeout(250);
+    const blurred = await stylesOf(page);
+    ck.check("焦点离开终端时暗幕全部撤回，不在无焦点时留下满屏发灰",
+      blurred.cards.every((c) => transparent(c.veil)), JSON.stringify(blurred.cards));
     const dividers = await page.evaluate(() => [...document.querySelectorAll(".tmux-div")].map((el) => {
       const r = el.getBoundingClientRect();
       const after = getComputedStyle(el, "::after");
