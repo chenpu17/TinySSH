@@ -1083,6 +1083,10 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
           : [],
         // 本机 shell 选择随列表下发（真实 SessionInfo.local_shell 同语义）
         local_shell: s.kind === "local" ? (s.local_shell ?? null) : null,
+        // 标签自定名与主视图身份（真实 SessionInfo.tab_name / view_id 同语义）：
+        // WebView 重载后前端按它们回填名字、按 view_id 认回工作空间存档
+        tab_name: s.tab_name ?? null,
+        view_id: s.view_id ?? null,
       }));
     case "upsert_host": {
       const h = (args?.host ?? {}) as { id: string | null; name: string; address: string; port?: number; username: string; auth?: unknown; charset?: "utf-8" | "gbk"; tags?: string[]; jump_host_id?: string | null; startup_command?: string | null };

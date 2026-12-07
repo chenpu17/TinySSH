@@ -873,6 +873,17 @@ pub struct SessionInfo {
     /// 标签用的 shell，恢复时原样新开。None=默认解析/非本机/旧后端。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_shell: Option<String>,
+    /// 标签自定名（KI-103：前端 `set_tab_name` 同步到会话句柄）。WebView 内容进程
+    /// 被系统回收后 Tauri 自动 reload 页面时，前端内存态（tabNames）随页面一起丢失，
+    /// 而核心会话仍在——列表带出句柄里的名字，前端据此回填展示，不再回落 host_name。
+    /// None=未改名/旧后端。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_name: Option<String>,
+    /// 主视图的稳定身份（前端 `set_view_id` 同步）。重载后的前端用它把活会话对回
+    /// 工作空间存档里的标签/面板（名字、顺序、收纳），与恢复事务的认领同一口径。
+    /// None=旧前端/旧后端。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_id: Option<String>,
 }
 
 /// tmux 面板：单条附加通道的快照（pane_id 在会话内单调，重建不回绕——前端以
@@ -2865,6 +2876,9 @@ mod wire_format_tests {
         assert!(!s.ever_agent_owned);
         // tmux 视图绑定（Stage B）：旧载荷没有该字段 → None（无从恢复，不编造）
         assert_eq!(s.tmux_bound, None);
+        // 标签名/视图身份（WebView 重载后的回填依据）：旧载荷同样缺省为 None
+        assert_eq!(s.tab_name, None);
+        assert_eq!(s.view_id, None);
         let v = serde_json::to_value(SessionInfo {
             ever_agent_owned: true,
             tmux_bound: Some("work".into()),

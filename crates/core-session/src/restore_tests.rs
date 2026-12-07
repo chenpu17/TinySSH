@@ -74,6 +74,28 @@ async fn capture_and_list_carry_local_shell() {
         .all(|i| i.local_shell.is_none()));
 }
 
+/// 列表带标签自定名与视图身份：WebView 内容进程被系统回收后 Tauri 会自动 reload
+/// 页面，前端内存态（tabNames/标签序/收纳）随页面一起丢，而核心会话仍在——重载后
+/// 的前端按这两项把名字与工作空间存档认回来（v1.1.1 反馈的「用久了胶囊标签名字与
+/// 顺序偶尔出错」）。
+#[tokio::test(flavor = "multi_thread")]
+async fn list_sessions_carries_tab_name_and_view_id() {
+    let (m, _h) = harness().await;
+    let infos = m.list_sessions(&Actor::Human).await.expect("list_sessions");
+    assert_eq!(infos.len(), 1);
+    assert_eq!(infos[0].tab_name, None);
+    assert_eq!(infos[0].view_id, None);
+    m.set_tab_name("s-trg", Some("生产库".into()));
+    m.set_view_id("s-trg", Some("v-main-1".into()));
+    let infos = m.list_sessions(&Actor::Human).await.expect("list_sessions");
+    assert_eq!(infos[0].tab_name.as_deref(), Some("生产库"));
+    assert_eq!(infos[0].view_id.as_deref(), Some("v-main-1"));
+    // 清名后列表同步回 None（不留在列表上诈尸）
+    m.set_tab_name("s-trg", None);
+    let infos = m.list_sessions(&Actor::Human).await.expect("list_sessions");
+    assert_eq!(infos[0].tab_name, None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn capture_orders_entries_by_creation_time() {
     // #43：sessions 是 HashMap，采集曾按随机迭代序出条目——恢复时标签顺序

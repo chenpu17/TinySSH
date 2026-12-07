@@ -2716,6 +2716,10 @@ impl SessionApi for SessionManager {
                 } else {
                     None
                 },
+                // 标签自定名与主视图身份：WebView 重载后前端内存态全丢，靠这两项
+                // 把名字与存档认回活会话（KI-103 / view_id 全链路）
+                tab_name: h.tab_name.lock().unwrap().clone(),
+                view_id: h.view_id.lock().unwrap().clone(),
             });
         }
         // #51/#43：基础标签序=真实创建序。恢复建连会生成随机 UUID；若这里按 id

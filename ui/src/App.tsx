@@ -121,8 +121,9 @@ import {
   planPanelCount, planSceneRestore, planWorkspaceRestore,
   type RestorePanelSpec, type RestorePlan, type RestoreTabSpec,
 } from "./workspace/restore";
+import { planLiveRehydrate } from "./workspace/rehydrate";
 import { createViewState, mapLayoutKeys, type ViewState } from "./workspace/view-state";
-import { adoptTabEntity, adoptViewId, createTabState, deriveTabEntries, displayTabEntries, flattenTabOrder, forgetTabEntity, forgetViewId, newViewId, reconcileTabEntities, seedTabOrder, setTabCollapsed, syncTabEntities, tabEntityOfSid, tabShortLabel, type TabEntry, type TabState } from "./workspace/tab-state";
+import { adoptTabEntity, adoptViewId, createTabState, deriveTabEntries, displayTabEntries, flattenTabOrder, forgetTabEntity, forgetViewId, newTabId, newViewId, reconcileTabEntities, seedTabOrder, setTabCollapsed, syncTabEntities, tabEntityOfSid, tabShortLabel, type TabEntry, type TabState } from "./workspace/tab-state";
 import { localeNow, resolveInitialLocale, setLocale, SETTING_LOCALE, t, type Locale } from "./i18n";
 import { WinControls } from "./components/window-controls";
 import { QuickConnectForm } from "./components/quick-connect";
@@ -2455,6 +2456,10 @@ export default function App() {
       try {
         const live = ((await invoke("list_sessions")) as SessionInfo[]).filter((s) => s.state !== "Closed");
         if (live.length > 0) {
+          // 重载续用：先把标签现场（自定名/顺序/收纳/视图身份）从工作空间存档与
+          // 会话句柄认回来——WebView 内容进程被回收后 Tauri 自动 reload 时，核心
+          // 会话还在而前端内存态全丢（v1.1.1 反馈：用久了名字变回原始名、顺序也变）
+          await rehydrateLiveTabs(live);
           // 仍在册才回；装载期间用户已点了别的标签就不抢
           if (reloadSid && !sidRef.current && live.some((s) => s.id === reloadSid)) void attachSession(reloadSid);
           return;
@@ -5506,6 +5511,47 @@ export default function App() {
   wsSaveKickRef.current = scheduleWsSave; // 排版/缩放/落焦路径的 ref 间接层（wsSaveKickRef 声明在前）
   // 会话集合/分屏/自定名一变即写；布局树、缩放、落焦是 ref 态，经 wsSaveKickRef 防抖补写
   useEffect(() => { void persistWorkspace(); }, [sessions, splitGroups, tabNames, tabCollapseRev, persistWorkspace]);
+  // WebView 重载（macOS 上内容进程被系统回收后 Tauri 自动 reload）后的标签现场回填：
+  // Rust 侧会话仍在，前端的自定名/标签序/收纳却在页面内存里随 reload 全丢了。按工作
+  // 空间存档认领活会话（以 view_id 身份，规则见 workspace/rehydrate.ts）与句柄的
+  // tab_name 回填；认不出的按事实展示（名字回落 host_name、顺序按创建序），不猜。
+  const rehydrateLiveTabs = useCallback(async (live: SessionInfo[]) => {
+    let arch: WorkspaceTabs | null = null;
+    try {
+      const ws = await invoke("get_workspace");
+      arch = sanitizeWorkspaceTabs(ws?.tabs ?? null);
+    } catch { /* 存档读不到：只用句柄事实（名字随列表下发、顺序按创建序） */ }
+    const plan = planLiveRehydrate(arch, live);
+    const st = tabStateRef.current;
+    // 视图身份沿用句柄里的（建连时 set_view_id 同步过）：退出快照与存档按同一 id 对齐面板
+    for (const s of live) {
+      const vid = s.view_id?.trim();
+      if (vid) st.viewIds[s.id] = vid;
+    }
+    // 实体表 = 标签身份与顺序的唯一真源：按计划序整表重建（回填只在首装执行一次，
+    // 此时实体要么还没建、要么是刚才按后端序临时建的，直接换掉）
+    const usedIds = new Set<string>();
+    st.tabs = plan.tabs.map((t) => {
+      const id = t.tabId && !usedIds.has(t.tabId) ? t.tabId : newTabId();
+      usedIds.add(id);
+      return t.collapsed
+        ? { id, kind: "session" as const, ref: t.sid, collapsed: true }
+        : { id, kind: "session" as const, ref: t.sid };
+    });
+    const names: Record<string, string> = {};
+    for (const t of plan.tabs) if (t.title) names[t.sid] = t.title;
+    setTabNames((m) => ({ ...m, ...names }));
+    // 会话表按计划序摆正（refreshLists 的 applyTabOrder 也按实体序，先摆省一拍）
+    const pos = new Map(plan.tabs.map((t, i) => [t.sid, i] as const));
+    const ordered = [...live].sort((a, b) =>
+      (pos.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (pos.get(b.id) ?? Number.MAX_SAFE_INTEGER));
+    setSessions((prev) => carrySessionsSnapAt(prev, sameShape(prev, ordered)));
+    setTabCollapseRev((n) => n + 1);
+    // 认领到存档面板 = 存档就是本运行的现场：武装后照常跟随结构落盘。一条都没认到
+    // 说明存档来自上一次运行（或根本没有）——不武装，免得把上一轮现场覆盖成只剩
+    // 当前活会话的空壳；用户下一次结构动作再按常规武装。
+    if (plan.matched > 0) wsArmedRef.current = true;
+  }, []);
   // 启动读一次存档。不再依赖「当前没有会话」：自动本机占着首屏时清单同样要就位，
   // 命令面板的恢复入口才出得来。tabs 域优先；升级前的库、或新版本从没武装过时
   // 盘上只有 sessions 域——换算成标签结构，入口照常出现。

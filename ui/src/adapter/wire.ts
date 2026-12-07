@@ -113,6 +113,13 @@ export interface SessionInfo {
   panes?: PaneInfo[];
   /** 本地终端建会话时选的 shell 路径（仅本机、显式选过；存档按标签记它）。 */
   local_shell?: string | null;
+  /** 标签自定名（KI-103，`set_tab_name` 同步到会话句柄）。WebView 内容进程被系统
+   *  回收后 Tauri 自动 reload 页面时，前端内存态丢失而核心会话仍在——列表带出的
+   *  名字用于回填，缺省（旧后端）= 未改名。 */
+  tab_name?: string | null;
+  /** 主视图的稳定身份（`set_view_id` 同步）。重载后按它把活会话对回工作空间存档的
+   *  标签/面板（名字、顺序、收纳）。缺省 = 旧前端/旧后端。 */
+  view_id?: string | null;
 }
 
 /** tmux 面板：单个格子快照。pane_id 会话内单调（重建换新号——id 变即换装信号）；
