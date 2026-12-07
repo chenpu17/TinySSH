@@ -516,14 +516,18 @@ eq("面板总数 = 进度分母（分屏算两个）", planPanelCount(wsPlan), 3
 
 // ── planLiveRehydrate：WebView 重载后按身份把标签现场认回来 ────────────────
 // Tauri 在 WebView 内容进程被系统回收后自动 reload（macOS 长时间运行常见）：
-// 核心会话还在，前端的自定名/顺序/收纳全丢。只用 view_id 身份认领；存档可能
-// 来自上一次运行，按主机/形状宽松猜会把名字张冠李戴，认不到就用句柄事实。
+// 核心会话还在，前端的自定名/顺序/收纳/分屏组全丢。只用 view_id 身份认领；存档
+// 可能来自上一次运行，按主机/形状宽松猜会把名字张冠李戴，认不到就用句柄事实。
 const liveSession = (id, hostId, extra = {}) => ({ id, host_id: hostId, host_name: hostId, view_id: null, tab_name: null, ...extra });
+const tabSummary = (t) => (t.kind === "group"
+  ? [t.kind, t.group.main, t.group.second, t.group.name, t.tabId, t.collapsed,
+    t.group.members.map((m) => [m.sid, m.title])]
+  : [t.kind, t.sid, t.title, t.tabId, t.collapsed]);
 const rehydrateArch = buildWorkspaceTabs({
   active: 0,
   tabs: [
     { tabId: "t-a", title: "prod-1", split: null, collapsed: false, panels: [panel("local", { viewId: "v-1" })] },
-    { tabId: "t-b", title: "构建组", split: { dir: "lr", frac: 0.5, maximized: null, focus: null }, collapsed: true, panels: [
+    { tabId: "t-b", title: "构建组", split: { dir: "lr", frac: 0.35, maximized: "second", focus: "second" }, collapsed: true, panels: [
       panel("local", { title: "左闸", viewId: "v-2" }),
       panel("local", { title: "右闸", viewId: "v-3" }),
     ] },
@@ -535,21 +539,25 @@ const rehydrated = planLiveRehydrate(rehydrateArch, [
   liveSession("s-new", "local", { tab_name: "用过才建的" }),
   liveSession("s-2", "local", { view_id: "v-2", tab_name: "左闸（现名）" }),
 ]);
-eq("身份认领：顺序按存档、句柄名比存档新、收纳随标签回来；未认领按入参序接后",
-  rehydrated.tabs.map((t) => [t.sid, t.title, t.tabId, t.collapsed]), [
-    ["s-1", "prod-1", "t-a", false], // 句柄无名 → 存档面板名托底
-    ["s-2", "左闸（现名）", "t-b", true], // 句柄名优先于存档里的旧面板名；分屏主格认领标签身份
-    ["s-3", "右闸", null, true], // 分屏副格=新标签，不重复用同一 tabId；收纳随组
-    ["s-new", "用过才建的", null, false], // 未入档：名字用句柄事实、排最后
+eq("身份认领：顺序按存档、句柄名比存档新、收纳随标签；两格都认回的分屏整组重建、未认领接后",
+  rehydrated.tabs.map(tabSummary), [
+    ["session", "s-1", "prod-1", "t-a", false], // 句柄无名 → 存档面板名托底
+    ["group", "s-2", "s-3", "构建组", "t-b", true, // 分屏 = 一张组标签，身份整组认领
+      [["s-2", "左闸（现名）"], ["s-3", "右闸"]]], // 句柄名优先于存档里的旧面板名
+    ["session", "s-new", "用过才建的", null, false], // 未入档：名字用句柄事实、排最后
   ]);
+eq("分屏组的形状字段随存档回来（方向/占比/最大化/落焦）", (() => {
+  const g = rehydrated.tabs[1].group;
+  return [g.dir, g.frac, g.maximized, g.focus];
+})(), ["lr", 0.35, "second", "second"]);
 // matched 是「存档就是本运行现场」的判据：唯它 >0 时才允许武装并照常落盘
 eq("matched = 身份认领到的存档面板数", rehydrated.matched, 3);
 eq("上一轮运行的存档（view_id 全不认识）不作证：只回句柄名、按入参序",
   planLiveRehydrate(rehydrateArch, [
     liveSession("s-x", "local", { view_id: "v-old-1", tab_name: "甲" }),
     liveSession("s-y", "local", { view_id: "v-old-2" }),
-  ]).tabs.map((t) => [t.sid, t.title, t.tabId, t.collapsed]),
-  [["s-x", "甲", null, false], ["s-y", null, null, false]]);
+  ]).tabs.map(tabSummary),
+  [["session", "s-x", "甲", null, false], ["session", "s-y", null, null, false]]);
 eq("脏档一条都认不到时 matched=0（调用方不得武装，否则覆盖上一轮现场）",
   planLiveRehydrate(rehydrateArch, [liveSession("s-x", "local", { view_id: "v-old-1" })]).matched, 0);
 ok("view_id 相同但主机不同不认领（跨运行脏档撞 id）", (() => {
@@ -557,7 +565,8 @@ ok("view_id 相同但主机不同不认领（跨运行脏档撞 id）", (() => {
     { tabId: "t-h", title: "别人的", split: null, panels: [panel("local", { viewId: "v-9" })] },
   ] }, NOW);
   const p = planLiveRehydrate(arch, [liveSession("s-1", "h-other", { view_id: "v-9", tab_name: "我的" })]);
-  return p.tabs.length === 1 && p.tabs[0].sid === "s-1" && p.tabs[0].title === "我的" && p.tabs[0].tabId === null;
+  return p.tabs.length === 1 && p.tabs[0].kind === "session" && p.tabs[0].sid === "s-1"
+    && p.tabs[0].title === "我的" && p.tabs[0].tabId === null && p.matched === 0;
 })());
 ok("存档里同一标签身份重复出现时只给第一条（身份不复用）", (() => {
   const arch = buildWorkspaceTabs({ tabs: [
@@ -570,10 +579,15 @@ ok("存档里同一标签身份重复出现时只给第一条（身份不复用�
   ]);
   return p.tabs.length === 2 && p.tabs[0].tabId === "t-dup" && p.tabs[1].tabId === null;
 })());
+eq("分屏只认回一半：降级为单格标签（不虚构缺失的另一格），收纳仍继承",
+  planLiveRehydrate(rehydrateArch, [
+    liveSession("s-2", "local", { view_id: "v-2", tab_name: "左闸（现名）" }),
+  ]).tabs.map(tabSummary),
+  [["session", "s-2", "左闸（现名）", "t-b", true]]);
 eq("没有存档：全部按句柄名与入参序（名字仍不回落 host_name）",
   planLiveRehydrate(null, [liveSession("s-1", "local", { tab_name: "甲" }), liveSession("s-2", "local")])
-    .tabs.map((t) => [t.sid, t.title, t.collapsed]),
-  [["s-1", "甲", false], ["s-2", null, false]]);
+    .tabs.map(tabSummary),
+  [["session", "s-1", "甲", null, false], ["session", "s-2", null, null, false]]);
 
 // ── mapLayoutKeys：运行时 viewId ↔ 存档 tmux 会话名的边界翻译 ─────────────
 // 布局树在运行态按视图 id 记（改名不动树，KI-163）；存档/恢复边界才换名字。

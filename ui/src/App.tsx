@@ -5511,10 +5511,12 @@ export default function App() {
   wsSaveKickRef.current = scheduleWsSave; // 排版/缩放/落焦路径的 ref 间接层（wsSaveKickRef 声明在前）
   // 会话集合/分屏/自定名一变即写；布局树、缩放、落焦是 ref 态，经 wsSaveKickRef 防抖补写
   useEffect(() => { void persistWorkspace(); }, [sessions, splitGroups, tabNames, tabCollapseRev, persistWorkspace]);
-  // WebView 重载（macOS 上内容进程被系统回收后 Tauri 自动 reload）后的标签现场回填：
-  // Rust 侧会话仍在，前端的自定名/标签序/收纳却在页面内存里随 reload 全丢了。按工作
-  // 空间存档认领活会话（以 view_id 身份，规则见 workspace/rehydrate.ts）与句柄的
-  // tab_name 回填；认不出的按事实展示（名字回落 host_name、顺序按创建序），不猜。
+  // WebView 重载（macOS 上内容进程被系统回收后 Tauri 自动 reload；Windows/Linux 的
+  // F5/Ctrl+R 与渲染进程崩溃恢复同理）后的标签现场回填：Rust 侧会话仍在，前端的
+  // 自定名/标签序/收纳/分屏组却在页面内存里随 reload 全丢了。按工作空间存档认领活
+  // 会话（以 view_id 身份，规则见 workspace/rehydrate.ts）与句柄的 tab_name 回填，
+  // 两格都认回的分屏整组重建；认不出的按事实展示（名字回落 host_name、顺序按创建
+  // 序），不猜。
   const rehydrateLiveTabs = useCallback(async (live: SessionInfo[]) => {
     let arch: WorkspaceTabs | null = null;
     try {
@@ -5528,23 +5530,58 @@ export default function App() {
       const vid = s.view_id?.trim();
       if (vid) st.viewIds[s.id] = vid;
     }
+    // 分屏组是运行态概念（组 id 不存档），重新发号；组标签身份与两格成员沿用存档。
+    // 直接写 ref 不走 commitSplitGroups：这里没有旧组可迁移，且回填不是用户结构动作。
+    const groupRef = new Map<unknown, string>();
+    const groups: SplitGroup[] = [];
+    for (const t of plan.tabs) {
+      if (t.kind !== "group") continue;
+      const id = `sg-${++st.seq}`;
+      groups.push({
+        id,
+        main: t.group.main,
+        second: t.group.second,
+        dir: t.group.dir,
+        frac: t.group.frac,
+        name: t.group.name,
+        maximized: t.group.maximized,
+      });
+      if (t.group.focus) {
+        viewStateRef.current.groupFocus.set(id, t.group.focus === "second" ? t.group.second : t.group.main);
+      }
+      groupRef.set(t, id);
+    }
+    st.groups = groups;
     // 实体表 = 标签身份与顺序的唯一真源：按计划序整表重建（回填只在首装执行一次，
     // 此时实体要么还没建、要么是刚才按后端序临时建的，直接换掉）
     const usedIds = new Set<string>();
     st.tabs = plan.tabs.map((t) => {
       const id = t.tabId && !usedIds.has(t.tabId) ? t.tabId : newTabId();
       usedIds.add(id);
-      return t.collapsed
-        ? { id, kind: "session" as const, ref: t.sid, collapsed: true }
-        : { id, kind: "session" as const, ref: t.sid };
+      const ref = t.kind === "group" ? groupRef.get(t)! : t.sid;
+      const kind = t.kind === "group" ? "group" as const : "session" as const;
+      return t.collapsed ? { id, kind, ref, collapsed: true } : { id, kind, ref };
     });
     const names: Record<string, string> = {};
-    for (const t of plan.tabs) if (t.title) names[t.sid] = t.title;
+    for (const t of plan.tabs) {
+      if (t.kind === "group") {
+        for (const m of t.group.members) if (m.title) names[m.sid] = m.title;
+      } else if (t.title) names[t.sid] = t.title;
+    }
     setTabNames((m) => ({ ...m, ...names }));
     // 会话表按计划序摆正（refreshLists 的 applyTabOrder 也按实体序，先摆省一拍）
-    const pos = new Map(plan.tabs.map((t, i) => [t.sid, i] as const));
+    const pos = new Map<string, number>();
+    plan.tabs.forEach((t, i) => {
+      if (t.kind === "group") {
+        pos.set(t.group.main, i);
+        pos.set(t.group.second, i);
+      } else {
+        pos.set(t.sid, i);
+      }
+    });
     const ordered = [...live].sort((a, b) =>
       (pos.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (pos.get(b.id) ?? Number.MAX_SAFE_INTEGER));
+    setSplitGroups(groups);
     setSessions((prev) => carrySessionsSnapAt(prev, sameShape(prev, ordered)));
     setTabCollapseRev((n) => n + 1);
     // 认领到存档面板 = 存档就是本运行的现场：武装后照常跟随结构落盘。一条都没认到
