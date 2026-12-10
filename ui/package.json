@@ -14,7 +14,7 @@
     "test": "node test/path-utils.cjs && node test/wcag-themes.mjs && node test/workspace-model.cjs && node test/run.cjs"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
     "@tauri-apps/plugin-notification": "^2.6.0",
     "@xterm/addon-image": "^0.9.0",
