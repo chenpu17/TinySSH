@@ -1022,7 +1022,7 @@ dependencies = [
 
 [[package]]
 name = "core-session"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5521,7 +5521,7 @@ dependencies = [
 
 [[package]]
 name = "session-api"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6433,7 +6433,7 @@ dependencies = [
 
 [[package]]
 name = "term-core"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "alacritty_terminal",
  "chrono",
@@ -6576,7 +6576,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-app"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6617,7 +6617,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-approval"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "chrono",
  "regex",
@@ -6635,7 +6635,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-audit"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "chrono",
  "hex",
@@ -6653,7 +6653,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-cli"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -6680,7 +6680,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-mcp-server"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "axum",
  "chrono",
@@ -6709,7 +6709,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-platform-android"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "android-native-keyring-store",
  "keyring-core",
@@ -6721,7 +6721,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-platform-api"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "async-trait",
  "session-api",
@@ -6730,7 +6730,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-records"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "chacha20poly1305",
  "chrono",
@@ -6744,7 +6744,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-shim"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "anyhow",
  "core-session",
@@ -6762,7 +6762,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-testbed"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "futures",
  "libc",
@@ -6778,7 +6778,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-vault"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -7091,7 +7091,7 @@ dependencies = [
 
 [[package]]
 name = "transport-pty"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "async-trait",
  "dirs 6.0.0",
@@ -7109,7 +7109,7 @@ dependencies = [
 
 [[package]]
 name = "transport-ssh"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "anyhow",
  "async-trait",
