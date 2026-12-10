@@ -349,7 +349,7 @@ module.exports = {
     //    根本没有焦点指示，格子是 1px --accent-glow（35% 半透明）。现主视图与格子同一套——
     //    ::after 1px accent 实线框 + 标题栏 accent-text 字（判据 :focus-within）。真鼠标点选切换。
     //    标题栏用 --accent-text 而非 --accent：14% accent 混 panel 的底会把 graphite/light
-    //    压到 4.39:1；--accent-text + 12% 底 34 态全部 ≥4.5（见 74-terminal-contrast） ──
+    //    压到 4.39:1；--accent-text + 12% 底 36 态全部 ≥4.5（见 74-terminal-contrast） ──
     const ringOf = () => page.evaluate((sid) => {
       const probe = document.createElement("div");
       probe.style.color = "var(--accent)";

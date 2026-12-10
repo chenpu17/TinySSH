@@ -10,7 +10,8 @@ import {
   APPEARANCES, FONT_DEFAULT, FONT_MAX, FONT_MIN, PALETTES, SETTINGS_CATS,
   friendlyError,
   settingsCatIcon, settingsCatLabel,
-  TERM_CURSOR_STYLES, TERM_FONTS, TERM_LETTER_SPACINGS, TERM_SCROLLBACK_DEFAULT, TERM_SCROLLBACKS, TERM_WHEEL_RATES,
+  TERM_CURSOR_STYLES, TERM_FONTS, TERM_LETTER_SPACINGS, TERM_LINE_HEIGHTS, TERM_LINE_HEIGHT_DEFAULT,
+  TERM_SCROLLBACK_DEFAULT, TERM_SCROLLBACKS, TERM_WHEEL_RATES,
   dateLocale,
   type Appearance, type SettingsCat, type TermCursorStyle, type TermWheelRate,
 } from "../app-data";
@@ -248,6 +249,12 @@ interface SettingsPanelProps {
   onChangeTermScrollback: (n: number) => void;
   termLetterSpacing: number;
   onChangeTermLetterSpacing: (n: number) => void;
+  termLineHeight: number;
+  onChangeTermLineHeight: (n: number) => void;
+  // 舒适阅读预设（主题⑧轮）：一键 16px / 1.30 / 关闪烁 / 零字距，可撤销
+  comfortActive: boolean;
+  onApplyComfortPreset: () => void;
+  onUndoComfortPreset: () => void;
   // 滚轮上报频率（tmux/全屏 TUI 鼠标上报路径；auto=跟随显示刷新率）
   termWheelRate: TermWheelRate;
   onChangeTermWheelRate: (r: TermWheelRate) => void;
@@ -334,6 +341,8 @@ export function SettingsPanel({
   termFont, onChangeTermFont, termLigatures, onChangeTermLigatures,
   termCursorStyle, onChangeTermCursorStyle, termCursorBlink, onChangeTermCursorBlink,
   termScrollback, onChangeTermScrollback, termLetterSpacing, onChangeTermLetterSpacing,
+  termLineHeight, onChangeTermLineHeight,
+  comfortActive, onApplyComfortPreset, onUndoComfortPreset,
   termWheelRate, onChangeTermWheelRate,
   identities, hosts, referencedIdentityIds,
   credNewOpen, setCredNewOpen, credNewErr, setCredNewErr, credNewOk, setCredNewOk,
@@ -608,8 +617,10 @@ export function SettingsPanel({
                   </div>
                   <div className="dim" style={{ marginTop: 8, fontSize: "calc(11px * var(--ui-font-scale))" }}>{t("紧凑档压缩标题栏、标签栏、会话工具栏与状态条的高度，不隐藏入口。")}</div>
                   {/* UX 五轮：整页缩放（参考 tiny-worker）——webview 缩放，浏览器 demo
-                      不渲染（浏览器自带缩放；zoom.ts 亦不注册键盘/滚轮路径） */}
-                  {inTauri && (<>
+                      不渲染（浏览器自带缩放；zoom.ts 亦不注册键盘/滚轮路径）。
+                      Android/iOS 的 Tauri 2 未注册 set_webview_zoom（Not supported），
+                      移动端不暴露这个点了没用的入口（助力球摇杆在移动端走字号步进）。 */}
+                  {inTauri && !mobilePlatform && (<>
                   <div className="ts-label" style={{ marginTop: 12 }}>{t("界面缩放")}</div>
                   <div className="row" style={{ marginTop: 4 }}>
                     <select value={zoomLevel} aria-label={t("界面缩放")}
@@ -620,10 +631,10 @@ export function SettingsPanel({
                     </select>
                     <button className="ghost" disabled={zoomLevel === 1} onClick={() => zoomReset()}>{t("重置")}</button>
                   </div>
-                  </>)}
                   <div className="dim" style={{ marginTop: 8, fontSize: "calc(11px * var(--ui-font-scale))" }}>{t(isMacPlatform()
                     ? "界面缩放：⌘ + 放大 · − 缩小 · 0 复位 · 滚轮缩放已停用（原生窗口生效）"
                     : "界面缩放：Ctrl + 放大 · − 缩小 · 0 复位 · Ctrl+滚轮（原生窗口生效）")}</div>
+                  </>)}
                 </div>
                 {/* 专注模式（用户反馈 #21）：默认保留底部资源采样条——专注态隐藏
                     状态条后，远端 CPU/内存/网络仍要一眼可见；关掉即回到纯终端。 */}
@@ -870,6 +881,41 @@ export function SettingsPanel({
                       value={String(termLetterSpacing)} onChange={(e) => onChangeTermLetterSpacing(Number(e.target.value))}>
                       {TERM_LETTER_SPACINGS.map((n) => <option key={n} value={String(n)}>{n === 0 ? t("0（默认）") : String(n)}</option>)}
                     </select>
+                  </div>
+                  <div className="set-item">
+                    <span className="set-item-txt">
+                      <b>{t("行高")}</b>
+                      <span className="set-item-desc">{t("行与行之间的呼吸；1.15 为历史默认，长时读日志可升到 1.25–1.30。")}</span>
+                    </span>
+                    <select className="set-item-ctl" data-testid="term-lineheight-select" aria-label={t("行高")}
+                      value={String(termLineHeight)} onChange={(e) => onChangeTermLineHeight(Number(e.target.value))}>
+                      {TERM_LINE_HEIGHTS.map((n) => (
+                        <option key={n} value={String(n)}>{n === TERM_LINE_HEIGHT_DEFAULT
+                          ? t("{0}（默认）", n.toFixed(2)) : n.toFixed(2)}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                {/* 舒适阅读预设（主题⑧轮，GitHub #73）：一键给长时 SSH 换「更松的行距 +
+                    更大的字 + 不闪的光标」，原值快照供撤销；主题/专注切换不碰这些偏好 */}
+                <div className="set-card">
+                  <h4>{t("舒适阅读预设")}</h4>
+                  <div className="set-desc">
+                    {t("面向长时间 SSH 阅读：终端字号 16px、行高 1.30、光标不闪烁、零字距。只改终端阅读参数，不动主题、布局与会话；随时可撤销回原值。")}
+                  </div>
+                  <div className="set-item">
+                    <span className="set-item-txt">
+                      <b>{t("一键应用")}</b>
+                      <span className="set-item-desc">{t("应用后仍可在上方逐项微调；撤销只回放应用前的字号/行高/光标/字距。")}</span>
+                    </span>
+                    <span className="set-item-ctl" style={{ display: "flex", gap: 6 }}>
+                      <button className="ghost" data-testid="comfort-preset-apply" onClick={onApplyComfortPreset}>
+                        {comfortActive ? t("重新应用") : t("应用舒适阅读预设")}
+                      </button>
+                      {comfortActive && (
+                        <button className="ghost" data-testid="comfort-preset-undo" onClick={onUndoComfortPreset}>{t("撤销")}</button>
+                      )}
+                    </span>
                   </div>
                 </div>
                 {/* 滚轮上报频率（KI-004）：只影响 tmux/全屏 TUI 开启鼠标上报时的滚轮——

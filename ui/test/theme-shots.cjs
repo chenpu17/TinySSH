@@ -8,11 +8,11 @@ const BASE = process.env.TINYSSH_UI_BASE || "http://localhost:5183";
 const OUT = process.env.SHOT_DIR || ".ux-shots/themes";
 fs.mkdirSync(OUT, { recursive: true });
 
-// 主题⑦轮起全量 17 族
+// 主题⑧轮起全量 18 族
 const PALETTES = [
   "graphite", "ember", "ocean", "violet", "noir",
   "aurora", "celadon", "sakura", "obsidian", "neon",
-  "ink", "nord", "gruvbox", "tokyo", "mocha", "eink", "sage",
+  "ink", "nord", "gruvbox", "tokyo", "mocha", "eink", "sage", "quiet-forest",
 ];
 
 // 真实感终端输出（同 audit-shots，截断版）

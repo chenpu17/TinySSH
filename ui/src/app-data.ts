@@ -770,6 +770,18 @@ export function parseTermScrollback(v: string | null | undefined): number {
 /** 字距（px，浮点可选） */
 export const TERM_LETTER_SPACINGS = [0, 0.5, 1, 1.5, 2];
 export const TERM_LETTER_SPACING_DEFAULT = 0;
+/** 行高（xterm lineHeight 倍数）：历史硬编码 1.15，2026-12 主题⑧轮起成为偏好项——
+ *  旧用户缺省仍 1.15（不改变既有阅读密度）；舒适阅读预设用 1.30。 */
+export const SETTING_TERM_LINE_HEIGHT = "ui.v2.terminal.line_height";
+export const TERM_LINE_HEIGHTS = [1.1, 1.15, 1.2, 1.25, 1.3, 1.4];
+export const TERM_LINE_HEIGHT_DEFAULT = 1.15;
+export function parseTermLineHeight(v: string | null | undefined): number {
+  if (v == null || v.trim() === "") return TERM_LINE_HEIGHT_DEFAULT;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return TERM_LINE_HEIGHT_DEFAULT;
+  return TERM_LINE_HEIGHTS.reduce((best, cur) =>
+    Math.abs(cur - n) < Math.abs(best - n) ? cur : best);
+}
 /** 滚轮上报频率档（每秒条数）与自动档。远端 tmux 每收一条滚轮要滚固定 3~5 行并
  *  重绘，频率越高越跟手、也越吃远端与链路；默认 60 与显示刷新同拍。 */
 export type TermWheelRate = 30 | 60 | 90 | 120 | "auto";
@@ -821,6 +833,9 @@ export const PALETTES: ChromePalette[] = [
   // 主题⑦轮（极致护眼）：低蓝光苔纸族——暖橄榄灰而非纯黑、偏暖灰绿纸白而非纯白，
   // accent 用低饱和鼠尾草绿；语义色保留红/琥珀/橄榄区分，不靠牺牲可读性换柔和
   { id: "sage", label: "护眼", dot: ["#151813", "#9fbf8f"], lite: ["#e8e9df", "#3e6144"] },
+  // 主题⑧轮（静林，GitHub #73）：长时间 SSH 的第二档护眼——比护眼更「林间」：
+  // 夜间暖绿灰、日间暖纸白，正文对比度 7–10:1；同样低饱和保六色相（ANSI 按族生成）
+  { id: "quiet-forest", label: "静林", dot: ["#252923", "#a8bd97"], lite: ["#e5e5d9", "#426048"] },
 ];
 // 出厂色板族（2026-10-27 用户拍板）：东京夜——深色面靛夜底×晴空蓝、浅色面蓝墨
 // 水面孔；终端 ANSI 16 色按族从 styles.css --ansi-0..15 派生，切族即整体换装。

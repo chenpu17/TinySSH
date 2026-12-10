@@ -5,8 +5,9 @@
 //   粘贴与 ⌘V/右键同一收口 pasteTextInto，危险扫描/多行确认不旁路）
 //   + 常用键排（Esc/Tab/^C/↑/↓ 与 Home/End/PgUp/PgDn/^B，经 App 的 sendMobileKey
 //     走真实键序路径，方向键与 Home/End 跟随 DECCKM；点键后面板不收——连点刚需）
-//     右缘挂一枚竖向终端字号摇杆（上 A+ / 中间读数 / 下 A−，走设置同一条
-//     changeFontSize 通道：全实例应用 + PTY 校准；同样不收面板）
+//     右缘挂一枚竖向摇杆（上 A+ / 中间读数 / 下 A−，不收面板）：桌面走界面缩放，
+//     与设置「界面缩放」和 ⌘/Ctrl ± 同一条 zoom.ts 通道（整窗含终端、0.5–2.0）；
+//     Android/iOS 的 Tauri 2 没有 webview 缩放命令，回退为终端字号步进）
 //   + 专注态唤出/收起标签与工具栏（#45「专注模式下标签按钮栏碍事」，移动端专属）。
 // 版式（样式见 styles.css 的 .assist-menu 一节）：命令格图标在上、文案在下，
 // 竖屏一行四格（专注态第二行两枚宽格），横屏压成单行；连点区（键排 + 摇杆）在
@@ -324,9 +325,12 @@ export function AssistBall({
   onExitFocus,
   pos,
   onMoveEnd,
-  fontSize,
   ballPx,
+  stepper,
+  fontSize,
+  zoomLevel,
   onFontDelta,
+  onZoomDelta,
   onPaste,
 }: {
   open: boolean;
@@ -347,12 +351,20 @@ export function AssistBall({
   /** 球位（拖动落位后持久化）；null = 默认右缘 bottom:96（CSS 锚）。 */
   pos: { x: number; y: number } | null;
   onMoveEnd: (pos: { x: number; y: number }) => void;
-  /** 当前会话终端字号（设置里已有全局档，这里做 ±1 微调，同一条通道）。 */
+  /** 摇杆语义：桌面 = 整窗缩放（zoom.ts）；Android/iOS 的 Tauri 2 没有
+   *  set_webview_zoom 命令，回退为终端字号步进（与改动前同样的可用行为）。 */
+  stepper: "zoom" | "font";
+  /** 当前终端字号（stepper=font 时摇杆读数与步进用）。 */
   fontSize: number;
+  /** 当前整窗缩放档位（与设置「界面缩放」、⌘/Ctrl ± 同一条 zoom.ts 通道）。 */
+  zoomLevel: number;
   /** 当前球径（px，随设置档位变化）：进钳制/摆位 effect 依赖——换档后球变大
    *  可能贴边越界，须重钳（审核轮 review-contract 低-2）。 */
   ballPx: number;
-  onFontDelta: (d: number) => void;
+  /** 终端字号步进（stepper=font 时，走设置同一条 changeFontSize）。 */
+  onFontDelta: (d: 1 | -1) => void;
+  /** 整窗缩放步进（+1 放大 / −1 缩小），落地与键盘路径完全同一套。 */
+  onZoomDelta: (d: 1 | -1) => void;
   /** 粘贴本机剪贴板进当前落焦终端（App 的 assistPaste：pasteTextInto 收口）。 */
   onPaste: () => void;
 }) {
@@ -475,7 +487,7 @@ export function AssistBall({
     // 两枚界面开关，命令格由一行变两行，scrollHeight 变了不重摆会按旧
     // maxH 裁顶。chromeOpen 同理：唤出工具栏后文案变「收起标签与工具栏」，
     // 125% 字号竖屏下折成两行、面板长高一截。
-  }, [open, pos, ballPx, fontSize, focusMode, chromeOpen]);
+  }, [open, pos, ballPx, stepper, fontSize, zoomLevel, focusMode, chromeOpen]);
 
   // 拖动起步：把当前几何折算成 left/top 坐标（默认锚是 right/bottom，没有现成
   // 坐标）；此后 move 直接改内联样式，不逐帧 setState。
@@ -581,7 +593,7 @@ export function AssistBall({
                 </>
               )}
             </div>
-            {/* 连点区（点了不收——翻历史、调字号都常要连点）：常用键排 + 字号摇杆。
+            {/* 连点区（点了不收——翻历史、调缩放都常要连点）：常用键排 + 缩放摇杆。
                 键排是触控场景没有键盘时的刚需（中断命令/补全/翻历史），走 sendMobileKey
                 的真实键序路径（死会话拦截、tmux 前缀武装、广播扇出、DECCKM 方向键与
                 Home/End）。摇杆贴在键排右缘、与键排等高：上 A+ / 中间读数 / 下 A−，
@@ -611,25 +623,41 @@ export function AssistBall({
                 <AssistButton className="assist-item assist-key" title={t("tmux 前缀（Ctrl-b）")}
                   onActivate={() => onKey("\x02")}>^B</AssistButton>
               </div>
-              {/* 终端字号摇杆：小屏（手机本体/远控）看 80 列吃力，±1 微调走设置同一条
-                  changeFontSize（全实例应用 + PTY 校准 + 持久化）。不收面板（调字号要
-                  看着终端试）。DOM 顺序自上而下：A+ / 读数 / A−，与竖向摇杆的视觉顺序、
-                  键盘 Tab 顺序一致（窄屏降级横排时 CSS 反向成 A− 14 A+）。读数是装饰
-                  （组标签已含字号），不响应指针——摇杆两半的命中区不被它切开。 */}
-              <div className="assist-fontstep" role="group" aria-label={`${t("终端字号")} ${fontSize}`}>
-                <AssistButton className="assist-item assist-fontbtn" title={t("增大终端字号")}
-                  onActivate={() => onFontDelta(1)}>A+</AssistButton>
-                <span className="assist-fontval" aria-hidden="true">{fontSize}</span>
-                <AssistButton className="assist-item assist-fontbtn" title={t("减小终端字号")}
-                  onActivate={() => onFontDelta(-1)}>A−</AssistButton>
-              </div>
+              {/* 摇杆（不收面板——调字号/缩放要看着界面试）。桌面走整窗缩放：
+                  与设置「界面缩放」、⌘/Ctrl ± 同一条 zoom.ts 通道（0.5–2.0、
+                  0.1 步进、持久化）；Android/iOS 的 Tauri 2 未注册
+                  set_webview_zoom（Webview::set_zoom 文档明写 Not supported），
+                  回退为终端字号步进——与改动前同样的可用行为，不会每次点按弹
+                  「缩放失败」。DOM 顺序自上而下：A+ / 读数 / A−，与竖向摇杆的
+                  视觉顺序、键盘 Tab 顺序一致（窄屏降级横排时 CSS 反向成
+                  A− 读数 A+）。读数是装饰（组标签已含档位），不响应指针——
+                  摇杆两半的命中区不被它切开。 */}
+              {stepper === "zoom" ? (
+                <div className="assist-fontstep" role="group" aria-label={`${t("界面缩放")} ${Math.round(zoomLevel * 100)}%`}>
+                  <AssistButton className="assist-item assist-fontbtn" title={t("放大界面")}
+                    onActivate={() => onZoomDelta(1)}>A+</AssistButton>
+                  <span className="assist-fontval" aria-hidden="true">{Math.round(zoomLevel * 100)}%</span>
+                  <AssistButton className="assist-item assist-fontbtn" title={t("缩小界面")}
+                    onActivate={() => onZoomDelta(-1)}>A−</AssistButton>
+                </div>
+              ) : (
+                <div className="assist-fontstep" role="group" aria-label={`${t("终端字号")} ${fontSize}`}>
+                  <AssistButton className="assist-item assist-fontbtn" title={t("增大终端字号")}
+                    onActivate={() => onFontDelta(1)}>A+</AssistButton>
+                  <span className="assist-fontval" aria-hidden="true">{fontSize}</span>
+                  <AssistButton className="assist-item assist-fontbtn" title={t("减小终端字号")}
+                    onActivate={() => onFontDelta(-1)}>A−</AssistButton>
+                </div>
+              )}
             </div>
           </div>
         )}
         <AssistButton
           className={"assist-ball" + (open ? " ts-open" : "")}
           data-testid="assist-ball"
-          title={t("快捷操作：翻页 / 常用键 / 字号 / 标签与工具栏（可拖动换位）")}
+          title={t(stepper === "zoom"
+            ? "快捷操作：翻页 / 常用键 / 界面缩放 / 标签与工具栏（可拖动换位）"
+            : "快捷操作：翻页 / 常用键 / 字号 / 标签与工具栏（可拖动换位）")}
           aria-label={t("快捷操作（助力球）")}
           aria-haspopup="menu"
           aria-expanded={open}

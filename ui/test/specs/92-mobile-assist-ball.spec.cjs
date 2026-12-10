@@ -549,36 +549,44 @@ module.exports = {
     await page.click('[data-testid="assist-scrim"]', { position: { x: 40, y: 40 } });
     await page.waitForTimeout(200);
 
-    // ── 终端字号 A−/A+（功能轮）：走设置同一条 changeFontSize（全实例生效），
-    //    调字号要看着终端试——面板不收。 ──
+    // ── 界面缩放 A−/A+（用户反馈：整窗缩放比只调终端字号实用）：与设置「界面缩放」、
+    //    ⌘/Ctrl ± 同一条 zoom.ts 通道（0.1 步进、localStorage ui.zoom 持久化）。
+    //    调缩放要看着界面，面板不收；终端字号不受影响。 ──
+    const readZoom = () => page.evaluate(() => Number(localStorage.getItem("ui.zoom") ?? "1"));
+    const zoomBefore = await readZoom();
     const fontBefore = await page.evaluate(() => {
       const t = [...window.__t_terms.values()].find((x) => x.element && x.element.isConnected);
       return t.options.fontSize;
     });
     await openBall(page);
-    await page.click('[data-testid="assist-menu"] .assist-fontbtn[title*="增大"]');
+    await page.click('[data-testid="assist-menu"] .assist-fontbtn[title*="放大"]');
     await page.waitForTimeout(250);
-    const fontAfter = await page.evaluate(() => {
+    const zoomAfter = await page.evaluate(() => {
       const t = [...window.__t_terms.values()].find((x) => x.element && x.element.isConnected);
-      return { size: t.options.fontSize, menu: !!document.querySelector('[data-testid="assist-menu"]') };
+      return {
+        zoom: Number(localStorage.getItem("ui.zoom") ?? "1"),
+        font: t.options.fontSize,
+        menu: !!document.querySelector('[data-testid="assist-menu"]'),
+        readout: document.querySelector("[data-testid='assist-menu'] .assist-fontval")?.textContent ?? "",
+      };
     });
-    ck.check("A+ 增大终端字号且面板不收",
-      fontAfter.size === fontBefore + 1 && fontAfter.menu, `${fontBefore} → ${fontAfter.size}`);
-    await page.click('[data-testid="assist-menu"] .assist-fontbtn[title*="减小"]');
+    ck.check("A+ 放大整窗一步且面板不收、读数跟到百分比",
+      Math.abs(zoomAfter.zoom - (zoomBefore + 0.1)) < 1e-9 && zoomAfter.menu
+        && zoomAfter.readout === `${Math.round(zoomAfter.zoom * 100)}%`,
+      JSON.stringify({ before: zoomBefore, after: zoomAfter }));
+    ck.eq("缩放不动终端字号（与终端字号设置解耦）", zoomAfter.font, fontBefore);
+    await page.click('[data-testid="assist-menu"] .assist-fontbtn[title*="缩小"]');
     await page.waitForTimeout(250);
-    ck.eq("A− 回到原字号", await page.evaluate(() => {
-      const t = [...window.__t_terms.values()].find((x) => x.element && x.element.isConnected);
-      return t.options.fontSize;
-    }), fontBefore);
+    ck.eq("A− 回到原缩放", await readZoom(), zoomBefore);
 
-    // ── 触摸点按的尾随 click 迟到（Android WebView 实锤）：换字号让 xterm 重建
-    //    字形缓存，主线程被占 600ms+，浏览器补发的 click 被排到 700ms 去重窗之后
-    //    才派发——只按时间窗去重时一次点按跳两档。去重必须按手势：出过手的这段
+    // ── 触摸点按的尾随 click 迟到（Android WebView 实锤）：缩放步进同样经 React
+    //    状态与持久化，主线程被占 600ms+ 时浏览器补发的 click 被排到 700ms 去重窗
+    //    之后才派发——只按时间窗去重时一次点按跳两档。去重必须按手势：出过手的这段
     //    点按，尾随 click 多晚到都吃掉。合成序列照真机形态：pointerType=touch、
     //    detail=0（真机触摸 click 的 detail 也是 0，分不开键盘 click）。 ──
     const lateClick = await page.evaluate(async () => {
-      const read = () => [...window.__t_terms.values()].find((x) => x.element && x.element.isConnected).options.fontSize;
-      const el = document.querySelector('[data-testid="assist-menu"] .assist-fontbtn[title*="增大"]');
+      const read = () => Number(localStorage.getItem("ui.zoom") ?? "1");
+      const el = document.querySelector('[data-testid="assist-menu"] .assist-fontbtn[title*="放大"]');
       if (!el) return null;
       const before = read();
       const fire = (type) => el.dispatchEvent(new PointerEvent(type, {
@@ -592,29 +600,27 @@ module.exports = {
       return { before, after: read() };
     });
     ck.check("触摸点按的尾随 click 迟到 900ms 仍被去重（A+ 只跳一档）",
-      !!lateClick && !lateClick.gone && lateClick.after === lateClick.before + 1, JSON.stringify(lateClick));
+      !!lateClick && !lateClick.gone && Math.abs(lateClick.after - (lateClick.before + 0.1)) < 1e-9,
+      JSON.stringify(lateClick));
 
     // 手势闸不误伤键盘/辅助技术：闸开着时，不带 pointerType 的 click（键盘回车、
     // 读屏激活的形态）仍要能激活——只受时间窗约束（上面已等过 700ms）。
     const kbClick = await page.evaluate(() => {
-      const read = () => [...window.__t_terms.values()].find((x) => x.element && x.element.isConnected).options.fontSize;
-      const el = document.querySelector('[data-testid="assist-menu"] .assist-fontbtn[title*="增大"]');
+      const read = () => Number(localStorage.getItem("ui.zoom") ?? "1");
+      const el = document.querySelector('[data-testid="assist-menu"] .assist-fontbtn[title*="放大"]');
       if (!el) return null;
       const before = read();
       el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
       return { before, after: read() };
     });
     ck.check("手势闸开后键盘 click 仍激活（不误伤键盘/辅助技术）",
-      !!kbClick && kbClick.after === kbClick.before + 1, JSON.stringify(kbClick));
-    // 回到原字号（上面两次激活各加一档）
+      !!kbClick && Math.abs(kbClick.after - (kbClick.before + 0.1)) < 1e-9, JSON.stringify(kbClick));
+    // 回到原缩放（上面两次激活各加一档）
     for (let i = 0; i < 2; i++) {
-      await page.click('[data-testid="assist-menu"] .assist-fontbtn[title*="减小"]');
+      await page.click('[data-testid="assist-menu"] .assist-fontbtn[title*="缩小"]');
       await page.waitForTimeout(250);
     }
-    ck.eq("A− 两次回到原字号", await page.evaluate(() => {
-      const t = [...window.__t_terms.values()].find((x) => x.element && x.element.isConnected);
-      return t.options.fontSize;
-    }), fontBefore);
+    ck.eq("A− 两次回到原缩放", await readZoom(), zoomBefore);
     await page.click('[data-testid="assist-scrim"]', { position: { x: 40, y: 40 } });
     await page.waitForTimeout(200);
 

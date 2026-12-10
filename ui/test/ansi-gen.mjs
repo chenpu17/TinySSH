@@ -110,6 +110,9 @@ const FAMILY = {
   eink: { dH: {}, cM: 0.42, cBase: 0.11 },
   // 护眼：苔纸低蓝光——低饱和但保留六色相，绿向苔青微收、橙红不回刺眼霓虹
   sage: { dH: { red: -3, green: 5, yellow: -3, blue: -8, magenta: 6, cyan: -4 }, cM: 0.58, cBase: 0.115 },
+  // 静林：在林间读屏——同样低饱和保六色相，色相微旋取值以 GitHub #73 的
+  // normal 参考值为准（红 -4 / 绿 +5 / 黄 -3 / 蓝 -9 / 品 +6 / 青 -4）
+  "quiet-forest": { dH: { red: -4, green: 5, yellow: -3, blue: -9, magenta: 6, cyan: -4 }, cM: 0.58, cBase: 0.115 },
 };
 const famCfg = (id) => {
   const f = FAMILY[id] ?? {};
@@ -124,8 +127,9 @@ const famCfg = (id) => {
 const css = readFileSync(CSS_PATH, "utf8");
 const { states } = loadThemeCss(css);
 // 主题③轮：9→11 族（+霓虹/水墨）；主题⑤轮：11→15 族（+诺德/复古/东京夜/摩卡）；
-// 主题⑥轮：15→16 族（+墨水屏）；主题⑦轮：16→17 族（+护眼），加 graphite 双态共 34 态
-if (states.length !== 34) { console.error(`态数 ${states.length}/34 不对`); process.exit(2); }
+// 主题⑥轮：15→16 族（+墨水屏）；主题⑦轮：16→17 族（+护眼）；主题⑧轮：17→18 族
+// （+静林），加 graphite 双态共 36 态
+if (states.length !== 36) { console.error(`态数 ${states.length}/36 不对`); process.exit(2); }
 
 const out = new Map(); // stateKey → { lines, checks }
 let fail = 0;

@@ -92,6 +92,13 @@ module.exports = {
     await page.evaluate(() => document.querySelector('[data-testid="chrome-palette-sage"]').click());
     await page.waitForTimeout(500);
     ck.check("点「护眼」后 data-theme=sage", (await paletteAttr(page)) === "sage", await paletteAttr(page));
+    // 主题⑧轮：静林族入口与即时切换（长时 SSH 护眼，GitHub #73 设计规范）
+    ck.check("外观分区有「静林」色板芯片",
+      await page.evaluate(() => !!document.querySelector('[data-testid="chrome-palette-quiet-forest"]')));
+    await page.evaluate(() => document.querySelector('[data-testid="chrome-palette-quiet-forest"]').click());
+    await page.waitForTimeout(500);
+    ck.check("点「静林」后 data-theme=quiet-forest",
+      (await paletteAttr(page)) === "quiet-forest", await paletteAttr(page));
     // 还原默认色板（东京夜），不把 eink 泄给后续断言
     await page.evaluate(() => document.querySelector('[data-testid="chrome-palette-tokyo"]').click());
     await page.waitForTimeout(400);

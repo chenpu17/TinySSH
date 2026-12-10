@@ -103,12 +103,14 @@ import {
   normApprovalStatus, PALETTES, PALETTE_DEFAULT, pathBasename,
   runBench, searchOptions, SETTING_AUTO_LOCAL, SETTING_FONT, SETTING_FONT_LEGACY, SETTING_LOCAL_SHELL, SETTING_PALETTE,
   SETTING_TERM_CURSOR_BLINK, SETTING_TERM_CURSOR_STYLE, SETTING_TERM_FONT_FAMILY,
-  SETTING_TERM_LETTER_SPACING, SETTING_TERM_LIGATURES, SETTING_TERM_SCROLLBACK, SETTING_TERM_WHEEL_RATE,
+  SETTING_TERM_LETTER_SPACING, SETTING_TERM_LIGATURES, SETTING_TERM_LINE_HEIGHT,
+  SETTING_TERM_SCROLLBACK, SETTING_TERM_WHEEL_RATE,
   stateLabel, reconfirmNote, stampLocal, stopOutcomeText, isImeComposing,
   SPLIT_DEGRADE_BELOW, SPLIT_DEGRADE_BELOW_H, SPLIT_FRAC_MAX, SPLIT_FRAC_MIN,
   SPLIT_RECOVER_AT, SPLIT_RECOVER_AT_H, tauriListen, THEMES, ThemePreset,
   TransferCard, themeById, TZ_NOTE, useDialogFocus,
-  TERM_FONT_DEFAULT, TERM_FONTS, termFontCss, TERM_LETTER_SPACING_DEFAULT, TERM_SCROLLBACK_DEFAULT,
+  TERM_FONT_DEFAULT, TERM_FONTS, termFontCss, TERM_LETTER_SPACING_DEFAULT, TERM_LINE_HEIGHT_DEFAULT,
+  parseTermLineHeight, TERM_SCROLLBACK_DEFAULT,
   TERM_WHEEL_RATE_DEFAULT, parseTermScrollback, parseTermWheelRate,
   type Appearance, type SettingsCat, type SplitDir, type SplitGroup, type SplitPanes, type TermCursorStyle, type TermWheelRate,
 } from "./app-data";
@@ -3018,7 +3020,7 @@ export default function App() {
       // 1182 字形含框线/箭头/powerline）——全平台同一等宽字形，框线不再逐格回退系统字体；
       // SF Mono/Cascadia 仅作加载失败兜底。P0 轮起字体族可由用户选（含 Nerd Font 等）。
       fontFamily: termFontFamilyRef.current,
-      lineHeight: 1.15,
+      lineHeight: termLineHeightRef.current,
       // 平滑滚屏（用户反馈 mac 上滚动不跟手）：Windows 滚轮是逐格跳变，100ms 补间
       // 让它顺滑；macOS 触控板给的是像素级连续 delta，xterm 的线性补间每个事件重启
       // 起点、松手后再滑 100ms，反而落后手指——本地终端（Terminal/iTerm/VS Code
@@ -3459,7 +3461,7 @@ export default function App() {
       fontSize: fontRef.current, cursorBlink: termCursorBlinkRef.current,
       cursorStyle: termCursorStyleRef.current, scrollback: termScrollbackRef.current,
       letterSpacing: termLetterSpacingRef.current, allowProposedApi: true,
-      fontFamily: termFontFamilyRef.current, lineHeight: 1.15,
+      fontFamily: termFontFamilyRef.current, lineHeight: termLineHeightRef.current,
       smoothScrollDuration: isMacPlatform() ? 0 : 100,
       // xterm 6 起快滚修饰键固定为 Alt（fastScrollModifier 已移除），只留倍率。
       fastScrollSensitivity: 5,
@@ -4743,6 +4745,14 @@ export default function App() {
   const termScrollbackRef = useRef(TERM_SCROLLBACK_DEFAULT);
   const [termLetterSpacing, setTermLetterSpacing] = useState(TERM_LETTER_SPACING_DEFAULT);
   const termLetterSpacingRef = useRef(TERM_LETTER_SPACING_DEFAULT);
+  // 行高（主题⑧轮）：此前两处构造硬编码 1.15，现为偏好项；缺省仍 1.15，舒适
+  // 阅读预设会调到 1.30（新增键，旧用户不感知变化）
+  const [termLineHeight, setTermLineHeight] = useState(TERM_LINE_HEIGHT_DEFAULT);
+  const termLineHeightRef = useRef(TERM_LINE_HEIGHT_DEFAULT);
+  // 舒适阅读预设（主题⑧轮，可选）：一键「16px / 1.30 行高 / 关光标闪烁 / 零字距」，
+  // 原值只记在本次会话内存里供撤销；切主题永不改写这些偏好，预设必须显式点击
+  const comfortPrevRef = useRef<{ font: number; lineHeight: number; blink: boolean; letterSpacing: number } | null>(null);
+  const [comfortActive, setComfortActive] = useState(false);
   // 滚轮上报频率（KI-004）：state 供设置回显；ref 供 wheel-batch 的间隔提供者逐次
   // 读取——运行中改档无需重装补丁；「跟随刷新率」由 displayIntervalMs 实测（30–120Hz）。
   const [termWheelRate, setTermWheelRate] = useState<TermWheelRate>(TERM_WHEEL_RATE_DEFAULT);
@@ -4925,6 +4935,7 @@ export default function App() {
       e.term.options.cursorBlink = termCursorBlinkRef.current;
       e.term.options.scrollback = termScrollbackRef.current;
       e.term.options.letterSpacing = termLetterSpacingRef.current;
+      e.term.options.lineHeight = termLineHeightRef.current;
     }
     for (const e of paneTermsRef.current.values()) {
       e.term.options.fontFamily = termFontFamilyRef.current;
@@ -4932,6 +4943,7 @@ export default function App() {
       e.term.options.cursorBlink = termCursorBlinkRef.current;
       e.term.options.scrollback = termScrollbackRef.current;
       e.term.options.letterSpacing = termLetterSpacingRef.current;
+      e.term.options.lineHeight = termLineHeightRef.current;
     }
   }, []);
   // 影响 cell 度量的改动（字体族/字距）后重排 + 重算 PTY——与改字号同工艺：
@@ -4974,6 +4986,41 @@ export default function App() {
     refitAfterMetrics();
     persistSetting(SETTING_TERM_LETTER_SPACING, String(n));
   }, [applyTermPrefs, refitAfterMetrics, persistSetting]);
+  // 行高（主题⑧轮）：与字距同工艺——影响 cell 高度，改完立即 fit + 150ms 补一次
+  const changeTermLineHeight = useCallback((n: number) => {
+    setTermLineHeight(n);
+    termLineHeightRef.current = n;
+    applyTermPrefs();
+    refitAfterMetrics();
+    persistSetting(SETTING_TERM_LINE_HEIGHT, String(n));
+  }, [applyTermPrefs, refitAfterMetrics, persistSetting]);
+  // 舒适阅读预设（主题⑧轮）：应用 = 16px / 1.30 行高 / 关闪烁 / 零字距；首次应用
+  // 时快照原值，撤销原样回放。主题/专注切换从不改这些偏好，预设只由按钮进入。
+  const applyComfortPreset = useCallback(() => {
+    if (!comfortPrevRef.current) {
+      comfortPrevRef.current = {
+        font: fontRef.current,
+        lineHeight: termLineHeightRef.current,
+        blink: termCursorBlinkRef.current,
+        letterSpacing: termLetterSpacingRef.current,
+      };
+    }
+    changeFontSize(16);
+    changeTermLineHeight(1.3);
+    changeTermCursorBlink(false);
+    changeTermLetterSpacing(0);
+    setComfortActive(true);
+  }, [changeFontSize, changeTermLineHeight, changeTermCursorBlink, changeTermLetterSpacing]);
+  const undoComfortPreset = useCallback(() => {
+    const p = comfortPrevRef.current;
+    if (!p) return;
+    comfortPrevRef.current = null;
+    changeFontSize(p.font);
+    changeTermLineHeight(p.lineHeight);
+    changeTermCursorBlink(p.blink);
+    changeTermLetterSpacing(p.letterSpacing);
+    setComfortActive(false);
+  }, [changeFontSize, changeTermLineHeight, changeTermCursorBlink, changeTermLetterSpacing]);
   const changeTermWheelRate = useCallback((r: TermWheelRate) => {
     setTermWheelRate(r);
     termWheelRateRef.current = r;
@@ -5063,7 +5110,7 @@ export default function App() {
         cursor: resolveTokenColor("--accent"),
         cursorAccent: resolveTokenColor("--bg"),
         // 选区（可读性轮）：文字用加亮/压暗后的正文色、底用 accent 混终端底——
-        // 浅色 22%（失焦 8%）、深色 30%（失焦 12%），34 态选中文字均 ≥4.5:1
+        // 浅色 22%（失焦 8%）、深色 30%（失焦 12%），36 态选中文字均 ≥4.5:1
         // （wcag-themes.mjs 门）；失焦底明显降级且与激活态可区分。
         selectionBackground: resolveTokenColor("--term-sel-bg"),
         selectionForeground: resolveTokenColor("--term-sel-fg"),
@@ -5113,7 +5160,11 @@ export default function App() {
     persistSetting(SETTING_PALETTE, id);
     // 二十二轮主题统一：色板即主题——终端恒随派生
     applyDerivedTerminal();
-  }, [applyPalette, pulseChrome, persistSetting, applyDerivedTerminal]);
+    // 静林专注单窗格换色会改 .term-session 的 padding（6×10 ↔ 10×14），而 #term
+    // 自身盒尺寸不变、它的 ResizeObserver 不响；不补一次 fit，xterm 网格会按旧内容
+    // 区算列数，末列被 padding 盖住（GitHub #73 审核发现）。
+    refitAfterMetrics();
+  }, [applyPalette, pulseChrome, persistSetting, applyDerivedTerminal, refitAfterMetrics]);
 
   // 跟随系统：系统外观变化实时跟随（仅 system 态挂监听）
   useEffect(() => {
@@ -5202,6 +5253,10 @@ export default function App() {
         termLetterSpacingRef.current = ls;
         setTermLetterSpacing(ls);
       }
+      // 行高（主题⑧轮）：缺省/坏值回落 1.15（旧用户口径），合法档按最近档吸附
+      const lh = parseTermLineHeight(get(SETTING_TERM_LINE_HEIGHT));
+      termLineHeightRef.current = lh;
+      setTermLineHeight(lh);
       // 滚轮上报频率：坏值/缺省回 60 次/秒；"auto" 等实测完成后由提供者自动取用
       const wr = parseTermWheelRate(get(SETTING_TERM_WHEEL_RATE));
       termWheelRateRef.current = wr;
@@ -5263,12 +5318,13 @@ export default function App() {
       .then((v) => { if (typeof v === "string" && v) loadKeymap(v); })
       .catch(() => {});
     const wsP = invoke("get_workspace").then(applyChromeBlob).catch(() => {});
-    // P0 终端品质：六键一次并发回读（任一路失败回落该键默认，不拖累其余）；
+    // P0 终端品质：七键一次并发回读（任一路失败回落该键默认，不拖累其余）；
     // 只在存量实例上补齐，不阻塞下面的主题派生
     void Promise.all(
       [
         SETTING_TERM_FONT_FAMILY, SETTING_TERM_LIGATURES, SETTING_TERM_CURSOR_STYLE,
         SETTING_TERM_CURSOR_BLINK, SETTING_TERM_SCROLLBACK, SETTING_TERM_LETTER_SPACING,
+        SETTING_TERM_LINE_HEIGHT,
       ].map((k) =>
         invoke("get_setting", { key: k })
           .then((v) => [k, v === null ? null : String(v)] as const)
@@ -10436,7 +10492,10 @@ export default function App() {
   // 滑出条的 45——钉住回流 static 后整条落到 z41 遮罩之下，菜单不被压住。
   // Reconfirming 仍钉（KI-137）：重确认横幅已改成一次性 toast，专注态工具栏
   // 状态胶囊是藏起的，标签上的琥珀点是这段时间唯一常显的状态。
+  // 自主模式横幅与「接管停止结果」也钉：两者都排在工作区顶部，静林把自动隐藏条
+  // 改成不透明 --bg 后，悬停展开会整块盖住它们（GitHub #73 审核发现）。
   const zenPin = sessions.length === 0 || searchOpen || !!renaming || tabsMenuOpen || focusHostMenu || !!tabMenu || !!splitMenu || !!connError
+    || autonomy.length > 0 || !!stopResult
     || pendingCount > 0 || bellSids.size > 0
     || (current != null && (
       current.state === "Degraded" || current.state === "Reconnecting"
@@ -12125,6 +12184,11 @@ export default function App() {
               onChangeTermScrollback={changeTermScrollback}
               termLetterSpacing={termLetterSpacing}
               onChangeTermLetterSpacing={changeTermLetterSpacing}
+              termLineHeight={termLineHeight}
+              onChangeTermLineHeight={changeTermLineHeight}
+              comfortActive={comfortActive}
+              onApplyComfortPreset={applyComfortPreset}
+              onUndoComfortPreset={undoComfortPreset}
               termWheelRate={termWheelRate}
               onChangeTermWheelRate={changeTermWheelRate}
               identities={identities}
@@ -12461,9 +12525,15 @@ export default function App() {
             onExitFocus={() => applyFocus(false)}
             pos={assistBallPos}
             onMoveEnd={changeAssistBallPos}
-            fontSize={fontSize}
             ballPx={ASSIST_BALL_SIZES[assistBallSize]}
+            // 桌面 webview 有 set_webview_zoom，摇杆走整窗缩放；Android/iOS 的
+            // Tauri 2 未注册该 command（Not supported），摇杆回退到终端字号步进，
+            // 避免每次点按弹「缩放失败」——与本次改动前的可用行为一致。
+            stepper={isMobilePlatform() ? "font" : "zoom"}
+            fontSize={fontSize}
+            zoomLevel={zoomLevel}
             onFontDelta={(d) => changeFontSize(fontRef.current + d)}
+            onZoomDelta={(d) => (d > 0 ? zoomIn() : zoomOut())}
             onPaste={assistPaste}
           />
         )}

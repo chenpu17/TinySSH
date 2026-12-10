@@ -166,18 +166,20 @@ module.exports = {
           g.font[0].b <= g.valBox.y + g.valBox.h && g.valBox.y <= g.font[1].y + 1
           && new RegExp(`${g.val}$`).test(g.stepLabel),
           JSON.stringify({ val: g.val, label: g.stepLabel, a: g.font.map((f) => [f.y, f.b]) }));
+        // 移动端摇杆步进的是终端字号（Tauri 2 的 set_webview_zoom 仅桌面注册）
+        const num = (s) => Number(String(s).replace("%", ""));
         const h0 = g.menu.h;
         await p.click('[data-testid="assist-menu"] .assist-fontbtn[title*="增大"]');
         await p.waitForTimeout(200);
         const up = await geo(p);
-        ck.check("A+ 后面板不收、读数 +1、版式不变",
-          !!up && Number(up.val) === Number(g.val) + 1 && Math.abs(up.menu.h - h0) < 0.5 && tierName(up) === "regular",
+        ck.check("A+ 后面板不收、字号 +1、版式不变",
+          !!up && num(up.val) === num(g.val) + 1 && Math.abs(up.menu.h - h0) < 0.5 && tierName(up) === "regular",
           up ? JSON.stringify({ val: up.val, h: up.menu.h }) : "面板已收起");
         await p.click('[data-testid="assist-menu"] .assist-fontbtn[title*="减小"]');
         await p.waitForTimeout(200);
         const down = await geo(p);
-        ck.check("A− 后读数回到原字号、版式不变",
-          !!down && down.val === g.val && Math.abs(down.menu.h - h0) < 0.5,
+        ck.check("A− 后字号回到原值、版式不变",
+          !!down && num(down.val) === num(g.val) && Math.abs(down.menu.h - h0) < 0.5,
           down ? JSON.stringify({ val: down.val, h: down.menu.h }) : "面板已收起");
         // 层次：命令格淡底、键帽实底、摇杆带 accent（三者不撞脸）
         const tone = await p.evaluate(() => {

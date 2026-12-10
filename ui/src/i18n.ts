@@ -319,6 +319,18 @@ const EN: Record<string, string> = {
   "字距": "Letter spacing",
   "额外字符间距（px）；0 为字体原生度量。": "Extra spacing between characters (px); 0 = font-native metrics.",
   "0（默认）": "0 (default)",
+  "行高": "Line height",
+  "行与行之间的呼吸；1.15 为历史默认，长时读日志可升到 1.25–1.30。":
+    "Breathing room between lines; 1.15 is the historical default, long log-reading sessions can go 1.25–1.30.",
+  "{0}（默认）": "{0} (default)",
+  "舒适阅读预设": "Comfort reading preset",
+  "面向长时间 SSH 阅读：终端字号 16px、行高 1.30、光标不闪烁、零字距。只改终端阅读参数，不动主题、布局与会话；随时可撤销回原值。":
+    "For long SSH reading sessions: 16px terminal font, 1.30 line height, no cursor blink, zero letter spacing. Only reading parameters change — theme, layout and sessions stay untouched; undo restores the old values anytime.",
+  "一键应用": "Apply in one click",
+  "应用后仍可在上方逐项微调；撤销只回放应用前的字号/行高/光标/字距。":
+    "You can still fine-tune each item above afterwards; undo replays the font size / line height / cursor / spacing from before applying.",
+  "重新应用": "Apply again",
+  "应用舒适阅读预设": "Apply comfort preset",
   "滚轮与 TUI": "Wheel & TUI",
   "tmux / 全屏 TUI 开启鼠标上报时，滚轮报文按此频率发给远端：频率越高越跟手，远端复制模式的重绘也越重，链路慢或卡顿时调低。普通终端的回滚滚动不受影响。":
     "When tmux / a full-screen TUI enables mouse reporting, wheel reports are sent to the remote at this rate: higher is more responsive, but also makes the remote's copy-mode redraw more; lower it on slow links or when it stutters. Normal terminal scrollback is unaffected.",
@@ -995,6 +1007,9 @@ const EN: Record<string, string> = {
   "快捷操作": "Quick actions",
   "快捷操作（助力球）": "Quick actions (assist ball)",
   "快捷操作：翻页 / 常用键 / 字号 / 标签与工具栏（可拖动换位）": "Quick actions: paging, quick keys, font size, tabs & toolbar (drag to move)",
+  "快捷操作：翻页 / 常用键 / 界面缩放 / 标签与工具栏（可拖动换位）": "Quick actions: paging, quick keys, UI zoom, tabs & toolbar (drag to move)",
+  "放大界面": "Zoom in",
+  "缩小界面": "Zoom out",
   "上翻一页": "Page up",
   "下翻一页": "Page down",
   "回到底部": "Back to bottom",
@@ -1998,6 +2013,7 @@ const EN: Record<string, string> = {
   "水墨": "Ink",
   "墨水屏": "E Ink",
   "护眼": "Eye Care",
+  "静林": "Quiet Forest",
   "诺德": "Nordic",
   "复古": "Vintage",
   "东京夜": "Tokyo Night",

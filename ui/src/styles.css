@@ -175,7 +175,7 @@
   --accent-ring: color-mix(in srgb, var(--accent) 22%, transparent);
   /* 终端选区（可达性轮）：xterm 的 selectionForeground 会覆盖单元格前景，故选中文字
      用「正文色向白/黑再走一步」的实色（深色提亮、浅色压暗），选区底为 accent 混终端底
-     ——深色 30%（失焦 12%）、浅色 22%（失焦 8%）。全 34 态选中文字对选区底 ≥4.5:1
+     ——深色 30%（失焦 12%）、浅色 22%（失焦 8%）。全 36 态选中文字对选区底 ≥4.5:1
      （wcag-themes.mjs 门），失焦底明显降级且与激活态可区分。 */
   --term-sel-ink: #ffffff;
   --term-sel-fg: color-mix(in srgb, var(--text) 60%, var(--term-sel-ink));
@@ -1237,7 +1237,7 @@ button.ghost.pane-split-btn.pane-exit-btn:not(:disabled):hover {
 .tmux-cell:focus-within .tmux-cell-head,
 #term.has-tmux-panes .term-session.active:focus-within .pane-tag {
   /* 焦点标题用 --accent-text（菜单 accent 软底同款正文档）而非 --accent：14% accent
-     混 panel 的底会把 graphite/light 压到 4.39:1；12% + accent-text 全 34 态 ≥4.5
+     混 panel 的底会把 graphite/light 压到 4.39:1；12% + accent-text 全 36 态 ≥4.5
      （按 ui/test/theme-vars.mjs 的继承链独立复算，见 74-terminal-contrast） */
   color: var(--accent-text); background: color-mix(in srgb, var(--accent) 12%, var(--panel));
 }
@@ -3281,6 +3281,85 @@ button.wr-row:not(:disabled):hover { border-color: var(--accent-line); backgroun
   --ansi-4: #376480; --ansi-5: #735579; --ansi-6: #266966; --ansi-7: #cfd0cb;
   --ansi-8: #63645a; --ansi-9: #77403f; --ansi-10: #2b5937; --ansi-11: #5f4e15;
   --ansi-12: #1d5574; --ansi-13: #66446c; --ansi-14: #025a57; --ansi-15: #fcfcfa;}
+/* ---- 主题⑧轮：静林（Quiet Forest，GitHub #73）----
+   面向长时间 SSH 的护眼主题：不是「更暗」而是降低刺激——夜间暖灰绿底、日间
+   偏暖纸白，禁用纯黑纯白与霓虹；accent 是雾中苔绿。正文对比度落在 7:1–10:1
+   （夜间 9.60、日间 8.19），辅助文字仍 ≥4.5:1；ANSI 语义色保六色相、低饱和
+   但可辨（生成器按族产色，双门复核）。只做配色，不改任何会话/审批语义。 */
+/* 静林 · 夜（Forest Night）：暖橄榄灰底 + 苔叶绿；文字偏暖灰，蓝相压低 */
+:root[data-theme="quiet-forest"][data-chrome="dark"] {
+  --bg: #252923; --panel: #2a2e27; --panel2: #30352c; --panel3: #363b32;
+  --border: rgba(206, 210, 195, 0.10); --border-hover: rgba(206, 210, 195, 0.20);
+  --text: #ced2c3; --text-sub: #a4ad99; --dim: #9ea793;
+  --accent: #a8bd97; --accent-hover: #b9cba9; --accent-text: #b9cba9;
+  --danger: #d8a4a0; --danger-hover: #dda9a5;
+  --ok: #b8b872; --warn: #c6ac70; --warn-text: #c6ac70; --warn-hover: #d4ba7e;
+  --on-accent: #18200f; --on-danger: #2a1210; --on-warn: #241d08;
+  --blue: #8fafc4; --focus: #a8bd97;
+  --grad-a: #b9cba9; --grad-b: #a0b88e;
+  --mark-grad: linear-gradient(160deg, #333b2d, #22261f);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #393b38; --ansi-1: #c28c8a; --ansi-2: #7aa381; --ansi-3: #a89869;
+  --ansi-4: #709fbc; --ansi-5: #af8eb5; --ansi-6: #64a4a1; --ansi-7: #9b9f9a;
+  --ansi-8: #5c6159; --ansi-9: #dd9d9b; --ansi-10: #88b991; --ansi-11: #beac74;
+  --ansi-12: #7cb4d6; --ansi-13: #c7a0ce; --ansi-14: #6dbab6; --ansi-15: #f2f4f1;}
+/* 静林 · 昼（Forest Paper）：暖纸白底 + 深林绿；不做纯白，降低反光与蓝光占比 */
+:root[data-theme="quiet-forest"][data-chrome="light"] {
+  --bg: #e5e5d9; --panel: #ecece2; --panel2: #f1f0e7; --panel3: #d6d8cc;
+  --border: rgba(59, 66, 55, 0.14); --border-hover: rgba(59, 66, 55, 0.24);
+  --text: #3b4237; --text-sub: #525c4e; --dim: #566052;
+  --accent: #426048; --accent-hover: #38533d; --accent-text: #3f5c45;
+  --accent-fill: #426048; --accent-fill-hover: #38533d;
+  --danger: #814f4e; --danger-hover: #734645;
+  --ok: #476328; --warn: #6a5b2e; --warn-text: #6a5b2e; --warn-hover: #5c4e25;
+  /* 反白文字用暖纸白而非纯白（#73 禁止大面积纯白；按钮字号小，但口径统一） */
+  --on-accent: #f7f8f2; --on-danger: #f7f8f2; --on-warn: #f7f8f2;
+  --blue: #34617d; --focus: #426048;
+  --grad-a: #4b6f52; --grad-b: #426048;
+  --mark-grad: linear-gradient(160deg, #dde2d5, #f7f8f2);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #5a5a55; --ansi-1: #81504f; --ansi-2: #3e6647; --ansi-3: #6a5c2e;
+  --ansi-4: #34627d; --ansi-5: #715376; --ansi-6: #246764; --ansi-7: #ccccc6;
+  --ansi-8: #616157; --ansi-9: #753e3e; --ansi-10: #295734; --ansi-11: #5d4c12;
+  --ansi-12: #195371; --ansi-13: #63416a; --ansi-14: #045754; --ansi-15: #fcfcfa;}
+/* ---- 主题⑧轮专项：静林 × 专注模式（GitHub #73）----
+   专注态浮层不用「半透明 panel + backdrop blur」：雾化会让终端底色透到前景字下面，
+   前景落在一张不确定的底上；贴顶条与迷你浮标改实色 --bg（与终端同一底色），边框
+   留 --border——专注只是收起 chrome，工作台底色不变。分屏失焦格不再压全身暗幕
+   （30% 底会把正文拉到 ~3:1 级，长时间盯会累）：焦点由 1px accent 框 + 标题行
+   层次表达，正文保持满对比度；标题「焦点 accent / 非焦点 dim」仍一眼分格
+   （dim 而非 text-sub：暗色面 text-sub 与 accent 亮度只差 1~2%，标题层级会塌）。
+   活跃状态点去辉光留实心点、输出到达不跑光环、活动栏不呼吸——安静优先，状态
+   仍由颜色与空心/实心表达；reduced-motion 与 eink 的全局收口照旧生效。 */
+:root[data-theme="quiet-forest"] .focus-mode.zen-auto .tabbar-row {
+  background: var(--bg);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+:root[data-theme="quiet-forest"] .zen-pill {
+  background: var(--bg);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+:root[data-theme="quiet-forest"] .focus-mode #term { --pane-dim: transparent; }
+/* 专注单窗格给正文多一点呼吸（10×14）；窄窗退回常规 6×10——padding 由 fitDimsOf
+   从计算样式扣除，ResizeObserver 与窗口尺寸变化会触发 refit，PTY 行列自动跟随。
+   分屏（has-split-panes）不套这条：两格一视同仁，只有 tmux 网格也排除在单窗格之外；
+   分屏下若只给 .active 那格加留白，左右内边距会不对称。 */
+:root[data-theme="quiet-forest"] .focus-mode #term:not(.has-tmux-panes):not(.has-split-panes) .term-session.active {
+  padding: 10px 14px;
+}
+@media (max-width: 720px) {
+  :root[data-theme="quiet-forest"] .focus-mode #term:not(.has-tmux-panes):not(.has-split-panes) .term-session.active {
+    padding: 6px 10px;
+  }
+}
+:root[data-theme="quiet-forest"] .tab:not(.tab-idle) .tab-dot.ok,
+:root[data-theme="quiet-forest"] .tm-live .tab-dot.ok,
+:root[data-theme="quiet-forest"] .tab-dot.warn,
+:root[data-theme="quiet-forest"] .tab-dot.err { box-shadow: none; }
+:root[data-theme="quiet-forest"] .tab-ping { display: none; }
+:root[data-theme="quiet-forest"] .rail-live { animation: none; }
 /* 墨水屏 · 亮（本体面）：纸白×墨字——e-ink 灰阶慢刷的基准态：近黑墨字高对比、
    语义色深墨低饱和（灰阶面板以明度分层、彩屏保色相可辨）、边框比常规族加浓
    （阴影被专项块铲平，层次全靠实线） */
@@ -4568,7 +4647,10 @@ button.ag-tmux.ag-link:hover { border-color: var(--warn); color: var(--warn-text
   .assist-menu.ts-mini .assist-fontbtn:first-child { border-bottom: 0; border-radius: 0 8px 8px 0; }
   .assist-menu.ts-mini .assist-fontbtn:last-child { border-radius: 8px 0 0 8px; }
   .assist-menu.ts-mini .assist-fontval {
-    position: static; transform: none; align-self: center; flex: 0 0 auto;
+    /* 图标版单行没有读数余量：「100%」四字符会把键帽挤到 66% 下限之下（568 宽 125%
+       实测正是差这 10px 整档被放弃）；百分比照旧在组标签（读屏）与每次步进的 toast
+       里，腾出的宽度还给键帽。 */
+    display: none;
   }
 }
 /* 300px 以下宽（分屏/浮窗的极端窄度）：键排旁放不下摇杆——摇杆降为横排独占一行，

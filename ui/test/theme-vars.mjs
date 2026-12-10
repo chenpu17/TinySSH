@@ -20,7 +20,7 @@ export function loadThemeCss(cssText) {
     blocks.push({ sel, vars });
   }
 
-  const themeRe = /^:root\[data-theme="([a-z]+)"]\[data-chrome="(dark|light)"]$/;
+  const themeRe = /^:root\[data-theme="([a-z0-9-]+)"]\[data-chrome="(dark|light)"]$/;
   // 同名选择器可能有多个块：KI-060 起 :root[data-chrome=…] 先出现一对只声明
   // color-scheme、没有任何色板 token 的语义块。必须按「块内确有 --bg」取色板块——
   // 否则浅色态静默继承 :root 的深色派生 token（--term-sel-* / --control-border

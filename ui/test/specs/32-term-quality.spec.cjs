@@ -28,6 +28,8 @@ const termInfo = (page, sid) =>
       cursorBlink: t.options.cursorBlink,
       fontFamily: t.options.fontFamily,
       letterSpacing: t.options.letterSpacing,
+      fontSize: t.options.fontSize,
+      lineHeight: t.options.lineHeight,
     };
   }, sid);
 
@@ -164,6 +166,67 @@ module.exports = {
       JSON.stringify(wheelSel.options));
     ck.check("滚轮频率切到「跟随刷新率」即时落盘",
       wheelSel.value === "auto" && wheelSel.stored === "auto", JSON.stringify(wheelSel));
+
+    // ── 主题⑧轮（GitHub #73）：行高偏好 + 舒适阅读预设（可撤销）──
+    ck.check("行高控件在场且默认 1.15（历史口径）",
+      (await page.evaluate(() => document.querySelector('[data-testid="term-lineheight-select"]')?.value)) === "1.15");
+    // 预设前先把闪烁打开（上一段刚关过）：否则「关闪烁」与「撤销恢复闪烁」在
+    // 关→关的世界里不可判别（GitHub #73 审核发现）。
+    await page.click('[data-testid="term-cursor-blink-toggle"]');
+    await page.waitForTimeout(200);
+    ck.check("预设前闪烁已打开（供撤销断言判别）",
+      (await termInfo(page, sids0[0])).cursorBlink === true,
+      JSON.stringify({ blink: (await termInfo(page, sids0[0])).cursorBlink }));
+    await page.click('[data-testid="comfort-preset-apply"]');
+    await page.waitForTimeout(700);
+    const preset1 = await termInfo(page, sids0[0]);
+    ck.check("舒适预设即时生效（16px / 1.30 行高 / 关闪烁 / 零字距）",
+      preset1.fontSize === 16 && preset1.lineHeight === 1.3 && preset1.cursorBlink === false && preset1.letterSpacing === 0,
+      JSON.stringify({ font: preset1.fontSize, lineHeight: preset1.lineHeight, blink: preset1.cursorBlink, spacing: preset1.letterSpacing }));
+    ck.check("预设四键落盘（字号/行高/闪烁/字距）",
+      (await lsGet(page, "ui.v2.terminal.font_size")) === "16"
+        && (await lsGet(page, "ui.v2.terminal.line_height")) === "1.3"
+        && (await lsGet(page, "ui.v2.terminal.cursor_blink")) === "0"
+        && (await lsGet(page, "ui.v2.terminal.letter_spacing")) === "0",
+      JSON.stringify(await page.evaluate(() => Object.fromEntries(
+        Object.keys(localStorage).filter((k) => k.startsWith("ui.v2.terminal.")).map((k) => [k, localStorage.getItem(k)])))));
+    ck.check("应用后出现撤销钮", await page.evaluate(() => !!document.querySelector('[data-testid="comfort-preset-undo"]')));
+    // 硬约束（GitHub #73）：主题切换只换色，不得覆盖用户既有阅读偏好。
+    // 预设生效期间切到静林再切回东京夜，终端四键与落盘值必须原样。
+    await page.click('[data-testid="settings-cat-appearance"]');
+    await page.waitForTimeout(400);
+    await page.click('[data-testid="chrome-palette-quiet-forest"]');
+    await page.waitForTimeout(600);
+    const themeA = await termInfo(page, sids0[0]);
+    ck.check("切到静林不改写预设值", themeA.fontSize === 16 && themeA.lineHeight === 1.3
+      && themeA.cursorBlink === false && themeA.letterSpacing === 0
+      && (await lsGet(page, "ui.v2.terminal.line_height")) === "1.3",
+      JSON.stringify({ font: themeA.fontSize, lineHeight: themeA.lineHeight, blink: themeA.cursorBlink, spacing: themeA.letterSpacing }));
+    await page.click('[data-testid="chrome-palette-tokyo"]');
+    await page.waitForTimeout(600);
+    const themeB = await termInfo(page, sids0[0]);
+    ck.check("切回东京夜仍保留预设值", themeB.fontSize === 16 && themeB.lineHeight === 1.3
+      && themeB.cursorBlink === false && themeB.letterSpacing === 0,
+      JSON.stringify({ font: themeB.fontSize, lineHeight: themeB.lineHeight, blink: themeB.cursorBlink, spacing: themeB.letterSpacing }));
+    await page.click('[data-testid="settings-cat-terminal"]');
+    await page.waitForTimeout(400);
+    await page.evaluate(() => document.querySelector('[data-testid="comfort-preset-undo"]')?.click());
+    await page.waitForTimeout(700);
+    const preset2 = await termInfo(page, sids0[0]);
+    ck.check("撤销回放应用前原值（14px / 1.15 / 闪烁恢复开 / 字距回到 1）",
+      preset2.fontSize === 14 && preset2.lineHeight === 1.15 && preset2.cursorBlink === true && preset2.letterSpacing === 1,
+      JSON.stringify({ font: preset2.fontSize, lineHeight: preset2.lineHeight, blink: preset2.cursorBlink, spacing: preset2.letterSpacing }));
+    // 撤销把闪烁恢复成开；后面的 reload 断言沿用既有「闪烁关」口径，再关回去
+    await page.click('[data-testid="term-cursor-blink-toggle"]');
+    await page.waitForTimeout(200);
+    await page.selectOption('[data-testid="term-lineheight-select"]', "1.3");
+    await page.waitForTimeout(300);
+    const lhInfo = await termInfo(page, sids0[0]);
+    ck.check("行高档位即时生效并落盘（1.30）",
+      lhInfo.lineHeight === 1.3 && (await lsGet(page, "ui.v2.terminal.line_height")) === "1.3",
+      JSON.stringify({ lineHeight: lhInfo.lineHeight, stored: await lsGet(page, "ui.v2.terminal.line_height") }));
+    await page.selectOption('[data-testid="term-lineheight-select"]', "1.15");
+    await page.waitForTimeout(300);
 
     // ── 连字开关：存量实例切换 + 新建实例继承 ──
     await page.click('[data-testid="term-liga-toggle"]');
