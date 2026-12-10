@@ -6855,6 +6855,18 @@ export default function App() {
     focusGenRef.current++;
     if (!termRef.current) return;
     const fresh = await ensureSessionTerm(newSid);
+    // WebView reload 回填分屏组时，首次 attach 只带旧活动成员；另一格仍只有
+    // SplitGroup、没有终端实例，界面会停在“分割线 + 空白副格”。切换标签也不会
+    // 自动补建另一格（组标签再次点击仅是 no-op）。attach 任一组成员时把同组
+    // 另一格一并挂起，保证重载现场和普通进入分屏一样是两格可用。
+    const attachedGroup = tabStateRef.current.groups.find(
+      (g) => g.main === newSid || g.second === newSid,
+    );
+    if (attachedGroup) {
+      await ensureSessionTerm(
+        attachedGroup.main === newSid ? attachedGroup.second : attachedGroup.main,
+      );
+    }
     // 每标签独立分屏：点标签只切「当前显示哪一组」，绝不替换任何窗格；
     // 目标会话属于哪组就显示哪组，不属于任何组就显示单窗格。
     focusSession(newSid);
