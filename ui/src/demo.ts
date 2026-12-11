@@ -1379,9 +1379,9 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const s = demoState.sessions.find((x) => x.id === sid);
       if (!s) throw apiError("session_not_found", "会话不存在（演示）");
       if (s.state !== "Disconnected") throw apiError("invalid_input", "会话未处于断开状态，无需重连（演示）");
-      // 镜像真实：手动重连异步完成——Reconnecting{1/3} 事件 + 800ms 完成窗
-      //（核心手动循环 3 次尝试期间同样发 Reconnecting；invoke 完成后才算成功）
-      demoEmitState(sid, "Reconnecting", 1, 3, null);
+      // 镜像真实：手动重连异步完成——Reconnecting{1/max} 事件 + 800ms 完成窗
+      //（核心手动循环最多 5 次尝试期间同样发 Reconnecting；invoke 完成后才算成功）
+      demoEmitState(sid, "Reconnecting", 1, 5, null);
       s.state = "Reconnecting";
       await new Promise((r) => setTimeout(r, 800));
       demoTmuxNewConnection(s);
@@ -1394,7 +1394,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     }
     // R26（§6.4）：模拟网络断线 + 自动重连（探针驱动；recoverOnAttempt=N 第 N 次
     // 重连成功，0=永不）。节奏：Degraded 即刻 → 每 700ms 一次 attempt（每次状态
-    // 驻留 ≥350ms，300ms 轮询不漏采）→ 3 次耗尽 Disconnected。
+    // 驻留 ≥350ms，300ms 轮询不漏采）→ 5 次耗尽 Disconnected。
     case "demo_drop_session": {
       const sid = args?.sid as string;
       const s = demoState.sessions.find((x) => x.id === sid);
@@ -1415,15 +1415,15 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         const c = dropChains.get(sid);
         if (!c || c.stop) return;
         a += 1;
-        if (a > 3) {
+        if (a > 5) {
           s.state = "Disconnected";
-          demoEmitState(sid, "Disconnected", null, null, "自动重连 3 次均失败");
+          demoEmitState(sid, "Disconnected", null, null, "自动重连 5 次均失败");
           s.transitions.push({ ts: new Date().toISOString(), what: "重连失败（Disconnected）" });
           dropChains.delete(sid);
           return;
         }
         s.state = "Reconnecting";
-        demoEmitState(sid, "Reconnecting", a, 3, null);
+        demoEmitState(sid, "Reconnecting", a, 5, null);
         if (recover === a) {
           chain.timers.push(window.setTimeout(() => {
             const c2 = dropChains.get(sid);
@@ -1476,7 +1476,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       if (s.kind !== "ssh") throw apiError("invalid_input", "恢复现场仅支持 SSH 会话（演示）");
       if (s.state === "Disconnected") {
         // 镜像真实 tmux_restore：内部先走手动重连全机器（Reconnecting 事件 + 800ms 完成窗）
-        demoEmitState(sid, "Reconnecting", 1, 3, null);
+        demoEmitState(sid, "Reconnecting", 1, 5, null);
         s.state = "Reconnecting";
         await new Promise((r) => setTimeout(r, 800));
         demoTmuxNewConnection(s);
@@ -2251,6 +2251,11 @@ case "read_triggers": {
       // 发布轮 demo 镜像：demo 无文件系统不落盘，路径如实说明（同 export_records 姿势）
       audit("human", "diagnostics_export", null, null, null, undefined);
       return "（演示模式不落盘；真实应用导出到 diagnostics\\tinyssh-diagnostics-<时间戳>.txt）";
+    }
+    case "vault_backup": {
+      // R07 demo 镜像：真实应用运行中也可备份（VACUUM INTO），落数据目录 backups/
+      audit("human", "vault_backup", null, null, null, undefined);
+      return { path: "（演示模式不落盘；真实应用导出到数据目录 backups\\tinyssh-<时间戳>.db）", bytes: 0 };
     }
     case "remember_approval": {
       // 「批准并记住」demo 镜像：只写规则（demo 态并入 audit 留痕）+ 审计，不动卡；

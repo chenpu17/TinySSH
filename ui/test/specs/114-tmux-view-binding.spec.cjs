@@ -173,7 +173,7 @@ module.exports = {
 
     // ── B. 自动恢复只认绑定：没接过 tmux 的标签，不会接走别人的会话 ──
     await page.evaluate((s) => window.__demoInvoke("demo_drop_session", { sid: s, recoverOnAttempt: 0 }), B);
-    ck.check("B 三次自动重连耗尽后断开", await waitState(page, B, "Disconnected", 8000), JSON.stringify(await view(page, B)));
+    ck.check("B 五次自动重连耗尽后断开", await waitState(page, B, "Disconnected", 8000), JSON.stringify(await view(page, B)));
     await page.waitForTimeout(400);
     const bB = await banner(page);
     ck.check("没接过 tmux 的标签断线：是教学横幅（服务器上恰一个会话 work），不是它的现场",

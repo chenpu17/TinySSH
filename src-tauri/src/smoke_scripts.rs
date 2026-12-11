@@ -1092,7 +1092,7 @@ pub(crate) fn r25_smoke_script(run_id: &str) -> String {
     base.replace("__RUN__", run_id)
 }
 /// R26（§6.4 断线/重试/重确认/重连）原生冒烟：真 sshd 容器由驱动 docker stop/start
-/// 协同——周期1 停容器 → 自动重连计数横幅（第 N/3 次）→ 3 次耗尽 Disconnected +
+/// 协同——周期1 停容器 → 自动重连计数横幅（第 N/5 次）→ 5 次耗尽 Disconnected +
 /// dead-overlay + 键入拦截；周期2 再断 →「停止重试」提前落 Disconnected；周期3
 /// 驱动启容器 → 手动重连 → Reconfirming（工具栏状态胶囊「已重连 · 待核实」，KI-137
 /// 起不再常驻横幅）+ 人类键入恢复；
@@ -3291,7 +3291,7 @@ pub(crate) fn r26_smoke_script(run_id: &str) -> String {
       if (!c1) return title('FAIL-conn-a');
       await sleep(400);
       await markSync('r26a-conns-ok');
-      // ---- 周期1：容器停（驱动）→ 自动重连计数横幅 → 3 次耗尽 Disconnected ----
+      // ---- 周期1：容器停（驱动）→ 自动重连计数横幅 → 5 次耗尽 Disconnected ----
       await markSync('r26a-drop-wait1');
       await sleep(4000);
       const banner = await waitFor(() => (errBar().includes('自动重连中') ? errBar() : null), 80);

@@ -175,6 +175,10 @@ interface SettingsPanelProps {
   // 发布轮：诊断包导出（动作在宿主，toast 带「打开所在文件夹」；本面板只呈现按钮）
   diagBusy: boolean;
   onExportDiagnostics: () => void;
+  // R07：本机数据备份（宿主执行在线快照；恢复仍走 CLI）
+  vaultBackupBusy: boolean;
+  lastVaultBackup: { path: string; bytes: number } | null;
+  onVaultBackup: () => void;
   // updater 轮：自动更新能力面（demo 域 null；supported 只在 macOS+真公钥构建 true）
   updaterCap: UpdaterInfo | null;
   updaterBusy: boolean;
@@ -333,7 +337,8 @@ interface SettingsPanelProps {
 
 export function SettingsPanel({
   settingsCat, switchSettingsCat, closeSettings, settingsPanelRef, appVersion, buildTime, locale, onChangeLocale,
-  updateInfo, diagBusy, onExportDiagnostics, updaterCap, updaterBusy, onAutoUpdate, checkBusy, onCheckUpdate, onOpenUrl, onStarRepo, onOpenRepo,
+  updateInfo, diagBusy, onExportDiagnostics, vaultBackupBusy, lastVaultBackup, onVaultBackup,
+  updaterCap, updaterBusy, onAutoUpdate, checkBusy, onCheckUpdate, onOpenUrl, onStarRepo, onOpenRepo,
   appearance, changeAppearance, palette, changePalette, fontSize, changeFontSize, zoomLevel,
   uiFontScale, changeUiFontScale, uiDensity, changeUiDensity, focusMetrics, onChangeFocusMetrics,
   autoRotate, onChangeAutoRotate,
@@ -364,9 +369,9 @@ export function SettingsPanel({
   // 分类不出现；导航与 ←/→ 键盘循环都必须用同一份过滤表，否则会跳到隐藏分类。
   // 桌面留下的 settingsCat=agent/records 会话内状态在手机上回退到「外观」。
   const mobilePlatform = isMobilePlatform();
-  const cats = mobilePlatform ? SETTINGS_CATS.filter(([id]) => id !== "agent" && id !== "records") : SETTINGS_CATS;
+  const cats = mobilePlatform ? SETTINGS_CATS.filter(([id]) => id !== "agent" && id !== "records" && id !== "data") : SETTINGS_CATS;
   useEffect(() => {
-    if (mobilePlatform && (settingsCat === "agent" || settingsCat === "records")) switchSettingsCat("appearance");
+    if (mobilePlatform && (settingsCat === "agent" || settingsCat === "records" || settingsCat === "data")) switchSettingsCat("appearance");
   }, [mobilePlatform, settingsCat, switchSettingsCat]);
   // rev-r47：签发/吊销表单的**面板本地**临时态——关面板即弃（与宿主「关闭即清草稿」
   // 同语义；token 只在此刻的弹层展示一次，不进任何全局状态）。
@@ -1288,6 +1293,39 @@ env: TINYSSH_TOKEN=<TOKEN>  TINYSSH_MCP_URL=${mcp.endpoint || "http://127.0.0.1:
                     retention={recordsRetention} onChangeRetention={onChangeRecordsRetention}
                   />
                 )}
+
+                {settingsCat === "data" && (<>
+                <div className="set-card" data-testid="data-backup-card">
+                <h4 style={{ margin: "0 0 8px" }}>{t("本机备份")}</h4>
+                <div className="dim" style={{ lineHeight: 1.8 }}>
+                  {t("运行中即可创建一致性快照：主机、凭据、设置、记录与会话快照都写入一份文件，落在应用数据目录的 backups/。凭据由本机主密钥加密，不能直接拷到另一台设备使用。")}
+                </div>
+                <div style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <button className="primary" data-testid="data-backup-run"
+                    disabled={vaultBackupBusy} onClick={onVaultBackup}>
+                    {vaultBackupBusy ? t("正在备份…") : t("立即备份")}
+                  </button>
+                  <span className="dim" data-testid="data-backup-last" style={{ wordBreak: "break-all" }}>
+                    {lastVaultBackup
+                      ? t("上次备份：{0}", lastVaultBackup.path)
+                      : t("尚未备份")}
+                  </span>
+                </div>
+                </div>
+                <div className="set-card" data-testid="data-restore-card">
+                <h4 style={{ margin: "0 0 8px" }}>{t("恢复与迁移")}</h4>
+                <div className="dim" style={{ lineHeight: 1.8 }}>
+                  {t("恢复需要应用退出后独占数据库，请在命令行执行（把 <备份文件> 换成上面显示的路径）：")}
+                </div>
+                <code className="dim" data-testid="data-restore-cmd"
+                  style={{ display: "block", marginTop: 8, fontSize: "calc(11px * var(--ui-font-scale))", wordBreak: "break-all" }}>
+                  tinyssh vault restore &lt;{t("备份文件")}&gt;
+                </code>
+                <div className="dim" style={{ lineHeight: 1.8, marginTop: 8 }}>
+                  {t("恢复前会自动保留一份 <库>.pre-restore.bak 安全副本；来源版本不得高于当前应用。跨设备迁移暂不包含凭据，请在新设备上重新导入密钥。")}
+                </div>
+                </div>
+                </>)}
 
                 {settingsCat === "about" && (<>
                 <div className="set-card">

@@ -17,7 +17,7 @@ mod tmux_view;
 mod transfer_registry;
 pub mod triggers;
 
-pub use handle::{is_whitelisted, DecisionMsg, SessionHandle, SessionLogFile};
+pub use handle::{is_whitelisted, DecisionMsg, ReconnectPlan, SessionHandle, SessionLogFile};
 pub use shell_probe::{
     classify_shell_probe, parse_shell_probe, ssh_fish_integration_snippet, ssh_integration_snippet,
     windows_probe_error, RemoteShellFamily, ShellProbe, SSH_SHELL_PROBE,
@@ -4707,7 +4707,7 @@ impl SessionManager {
     }
 
     /// 手动重连（GUI「重连」按钮；不在 SessionApi/MCP 面——断线恢复是人的基础设施动作）。
-    /// 前置：会话处于 Disconnected（pump 已退出，自动重连 3 次均已失败或本地 shell 已死）。
+    /// 前置：会话处于 Disconnected（pump 已退出，自动重连耗尽或本地 shell 已死）。
     /// 与自动重连同构，但泵已不在：先订阅（broadcast 不因重连更换，UI 既有订阅继续有效）
     /// → 重建传输（SSH 原地重连保留 TOFU 指纹；本地重启新 shell）→ 重启泵 → 现场重置 → 重注入。
     pub async fn reconnect_session(&self, sid: &str) -> Result<()> {
@@ -4730,8 +4730,12 @@ impl SessionManager {
         // 先订阅：新传输的输出不得落入无订阅者窗口（§6.1-11 同源根因）
         let rx = h.channel.subscribe_output();
         let mut last_err = None;
-        for attempt in 1..=3 {
-            h.emit_state(SessionState::Reconnecting, Some(attempt), Some(3), None)
+        // R04：与自动重连共用同一调度（默认 5 次 / 1-2-4-8s）。手动是用户明示的
+        // 重试意图，不加抖动、也不因 retry_stop 提前退出（那是自动循环的停止键）。
+        let plan = h.reconnect_plan.lock().unwrap().clone();
+        let max = plan.max_attempts.max(1);
+        for attempt in 1..=max {
+            h.emit_state(SessionState::Reconnecting, Some(attempt), Some(max), None)
                 .await;
             match h.channel.reconnect().await {
                 Ok(()) => {
@@ -4740,8 +4744,18 @@ impl SessionManager {
                 }
                 Err(e) => {
                     tracing::warn!(session = %sid, attempt, "manual reconnect: {e}");
+                    // 认证失败/指纹拒绝重试无意义（与自动路同一判定）
+                    let non_retryable = matches!(e, Error::AuthFailed | Error::HostKeyRejected(_));
                     last_err = Some(e);
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    if non_retryable {
+                        break;
+                    }
+                    if attempt < max {
+                        tokio::time::sleep(std::time::Duration::from_millis(
+                            plan.delay_ms(attempt),
+                        ))
+                        .await;
+                    }
                 }
             }
         }

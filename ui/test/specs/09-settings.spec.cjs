@@ -26,7 +26,7 @@ module.exports = {
     await openSettings(page);
 
     const ids = await paneIds(page);
-    for (const t of ["settings-close", "settings-cat-appearance", "settings-cat-terminal", "settings-cat-credentials", "settings-cat-agent", "settings-cat-records", "settings-cat-about"]) {
+    for (const t of ["settings-close", "settings-cat-appearance", "settings-cat-terminal", "settings-cat-credentials", "settings-cat-agent", "settings-cat-records", "settings-cat-data", "settings-cat-about"]) {
       ck.check(`设置含 ${t}`, ids.includes(t));
     }
     ck.check("默认打开外观分区（settings-pane-appearance）", ids.includes("settings-pane-appearance"));
@@ -161,6 +161,18 @@ module.exports = {
     await page.waitForTimeout(200);
 
     // 切到凭据分区
+    // R07：数据与备份——运行中一键备份（demo 域如实「不落盘」），恢复走 CLI
+    await page.click("[data-testid=settings-cat-data]");
+    await page.waitForTimeout(300);
+    const dataIds = await paneIds(page);
+    ck.check("数据分区含备份按钮与恢复命令", dataIds.includes("data-backup-run") && dataIds.includes("data-restore-cmd"));
+    const restoreCmd = await paneTextOf(page, "data-restore-cmd");
+    ck.check("恢复说明给出 CLI 命令", restoreCmd.includes("tinyssh vault restore"), restoreCmd);
+    ck.check("未备份时如实显示「尚未备份」", (await paneTextOf(page, "data-backup-last")).includes("尚未备份"));
+    await page.click("[data-testid=data-backup-run]");
+    await page.waitForTimeout(500);
+    const lastBackup = await paneTextOf(page, "data-backup-last");
+    ck.check("演示域备份后如实回显不落盘路径", lastBackup.includes("演示模式不落盘"), lastBackup);
     await page.click("[data-testid=settings-cat-credentials]");
     await page.waitForTimeout(600);
     const credIds = await paneIds(page);

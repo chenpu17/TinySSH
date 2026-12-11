@@ -43,6 +43,49 @@ fn evict_approval_items(items: &mut HashMap<String, ApprovalItem>, cap: usize) {
     }
 }
 
+/// R04：断线重连调度（自动与手动两条路共用）。
+///
+/// 旧行为是固定 3 次、每次失败后 2s（自动）/ 1s（手动）：从断线到判死只有 ~6s，
+/// 短于 sshd 重启与常见网络抖动窗口（KI-162 的现场证据），用户只能看着标签变红
+/// 再手点重连。默认改为 5 次、1/2/4/8s 指数退避，首次判死窗口 ~15s；自动重连
+/// 的每次等待再叠 ±20% 抖动，避免多会话在同一秒齐刷刷重连（断网风暴）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReconnectPlan {
+    pub max_attempts: u32,
+    /// 第 i 次失败后、下一次尝试前的等待毫秒（下标越界沿用最后一档）。
+    pub delays_ms: Vec<u64>,
+}
+
+impl Default for ReconnectPlan {
+    fn default() -> Self {
+        Self {
+            max_attempts: 5,
+            delays_ms: vec![1000, 2000, 4000, 8000],
+        }
+    }
+}
+
+impl ReconnectPlan {
+    /// 第 `failed_attempt` 次（1 起）失败后的基本等待毫秒。
+    pub fn delay_ms(&self, failed_attempt: u32) -> u64 {
+        let idx = failed_attempt.saturating_sub(1) as usize;
+        self.delays_ms
+            .get(idx)
+            .or_else(|| self.delays_ms.last())
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+/// ±20% 抖动（80%..=120%）：用 UUID 首字节取随机源，core-session 不引 rand。
+pub(crate) fn jitter_ms(base_ms: u64) -> u64 {
+    if base_ms == 0 {
+        return 0;
+    }
+    let r = uuid::Uuid::new_v4().as_bytes()[0] as u64; // 0..=255
+    base_ms.saturating_mul(80 + r % 41) / 100
+}
+
 /// 会话日志单文件轮转阈值（超限改名 .old 重开，只留一代）。
 pub const SESSION_LOG_ROTATE_BYTES: u64 = 64 * 1024 * 1024;
 /// 会话日志攒批冲刷阈值（满即 flush；不满由 pump 500ms tick 兜底）。
@@ -325,6 +368,9 @@ pub struct SessionHandle {
     /// R26（§6.4）：自动重连停止旗标——stop_auto_reconnect 置位后重试循环在
     /// 下一检查点（≤250ms）落 Disconnected；新断线周期/手动重连入口复位。
     pub retry_stop: AtomicBool,
+    /// R04：重连调度（次数与退避阶梯）。每次断线周期入口读取一份快照——重连
+    /// 中途改配置不影响在飞周期，语义简单可测。
+    pub reconnect_plan: StdMutex<ReconnectPlan>,
     /// 泵代际：spawn_pump 每次先递增并持有自己的号。on_transport_reconnect 置
     /// Disconnected 与泵自检之间有 await 空窗，手动重连可在此间隙拉起新泵——
     /// 旧泵若按旧状态判定继续跑，就是双泵双写屏；其迟到的一次 is_alive=false
@@ -504,6 +550,7 @@ impl SessionHandle {
             last_output_ms: AtomicU64::new(mono_ms()),
             integration: StdMutex::new(session_api::IntegrationState::Disabled),
             retry_stop: AtomicBool::new(false),
+            reconnect_plan: StdMutex::new(ReconnectPlan::default()),
             pump_gen: AtomicU64::new(0),
             remote_shell_blocked: AtomicBool::new(false),
             probe_task: StdMutex::new(None),
@@ -1845,8 +1892,11 @@ impl SessionHandle {
     }
 
     /// 断线 → 尽力重连（不含注入；注入由 pump 在"先订阅"之后调用 reinject_integration）。
-    /// R26（§6.4）：全程发射 session-state 事件（Degraded → Reconnecting{attempt≤3}
+    /// R26（§6.4）：全程发射 session-state 事件（Degraded → Reconnecting{attempt≤max}
     /// → Reconfirming | Disconnected）；retry_stop 置位后下一检查点（≤250ms）停止重试。
+    /// R04：次数与退避阶梯取自 `reconnect_plan`（默认 5 次 / 1-2-4-8s + 抖动）；
+    /// 认证失败/指纹拒绝是定论，不占后续重试次数；会话被关闭（Closed）时立即退场，
+    /// 不再把 Closed 改写成 Reconnecting/Disconnected。
     pub async fn on_transport_reconnect(self: &Arc<Self>) {
         {
             let mut st = self.state.lock().await;
@@ -1859,23 +1909,16 @@ impl SessionHandle {
         self.note_transition("连接退化，尝试重连").await;
         self.emit_state(SessionState::Degraded, None, None, None)
             .await;
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            if attempt > 3 {
-                *self.state.lock().await = SessionState::Disconnected;
-                self.note_transition("重连失败（Disconnected）").await;
-                self.emit_state(
-                    SessionState::Disconnected,
-                    None,
-                    None,
-                    Some("自动重连 3 次均失败".into()),
-                )
-                .await;
-                return;
-            }
+        let plan = self.reconnect_plan.lock().unwrap().clone();
+        let max = plan.max_attempts.max(1);
+        for attempt in 1..=max {
             if self.retry_stop.load(Ordering::SeqCst) {
-                *self.state.lock().await = SessionState::Disconnected;
+                let mut st = self.state.lock().await;
+                if *st == SessionState::Closed {
+                    return;
+                }
+                *st = SessionState::Disconnected;
+                drop(st);
                 self.note_transition("用户停止自动重连（Disconnected）")
                     .await;
                 self.emit_state(
@@ -1887,16 +1930,20 @@ impl SessionHandle {
                 .await;
                 return;
             }
-            *self.state.lock().await = SessionState::Reconnecting;
-            self.emit_state(
-                SessionState::Reconnecting,
-                Some(attempt as u32),
-                Some(3),
-                None,
-            )
-            .await;
+            {
+                let mut st = self.state.lock().await;
+                if *st == SessionState::Closed {
+                    return;
+                }
+                *st = SessionState::Reconnecting;
+            }
+            self.emit_state(SessionState::Reconnecting, Some(attempt), Some(max), None)
+                .await;
             match self.channel.reconnect().await {
                 Ok(()) => {
+                    if *self.state.lock().await == SessionState::Closed {
+                        return;
+                    }
                     // 重连成功 ≠ 现场延续：cwd/env 事实降级；新 shell 需重新注入集成
                     // （tmux 面板重建挂在 reinject_integration 尾：此刻状态仍是
                     // Reconnecting，状态门会拒）
@@ -1905,16 +1952,75 @@ impl SessionHandle {
                 }
                 Err(e) => {
                     tracing::warn!(session = %self.id, attempt, "reconnect failed: {e}");
-                    // 分片睡眠：停止重试的等待延迟 ≤250ms（整段 2s sleep 会吞停止请求）
-                    for _ in 0..8 {
+                    // 认证失败/指纹拒绝是定论：继续打满 5 次只会在 fail2ban 类策略下
+                    // 雪上加霜，也与 FAQ「不可重试错误不会自动绕过」不符。
+                    if matches!(e, Error::AuthFailed | Error::HostKeyRejected(_)) {
+                        let mut st = self.state.lock().await;
+                        if *st == SessionState::Closed {
+                            return;
+                        }
+                        *st = SessionState::Disconnected;
+                        drop(st);
+                        self.note_transition("重连失败（认证/指纹，不可重试）")
+                            .await;
+                        self.emit_state(
+                            SessionState::Disconnected,
+                            None,
+                            None,
+                            Some(format!("重连失败（不可重试）：{e}")),
+                        )
+                        .await;
+                        return;
+                    }
+                    if attempt == max {
+                        break;
+                    }
+                    // 分片睡眠：停止重试的等待延迟 ≤250ms（整段退避 sleep 会吞停止请求）
+                    let mut left = Duration::from_millis(jitter_ms(plan.delay_ms(attempt)));
+                    while !left.is_zero() {
                         if self.retry_stop.load(Ordering::SeqCst) {
                             break;
                         }
-                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        let step = left.min(Duration::from_millis(250));
+                        tokio::time::sleep(step).await;
+                        left -= step;
                     }
                 }
             }
         }
+        // 最后一次尝试期间按下的停止也要如实记账，不冒充「全部失败」
+        if self.retry_stop.load(Ordering::SeqCst) {
+            let mut st = self.state.lock().await;
+            if *st == SessionState::Closed {
+                return;
+            }
+            *st = SessionState::Disconnected;
+            drop(st);
+            self.note_transition("用户停止自动重连（Disconnected）")
+                .await;
+            self.emit_state(
+                SessionState::Disconnected,
+                None,
+                None,
+                Some("已停止自动重连".into()),
+            )
+            .await;
+            return;
+        }
+        let mut st = self.state.lock().await;
+        if *st == SessionState::Closed {
+            return;
+        }
+        *st = SessionState::Disconnected;
+        drop(st);
+        self.note_transition("重连失败（Disconnected）").await;
+        self.emit_state(
+            SessionState::Disconnected,
+            None,
+            None,
+            Some(format!("自动重连 {max} 次均失败")),
+        )
+        .await;
     }
 
     /// R26：会话状态事件广播（尽力发送；无订阅者时静默——UI 兜底 3s 列表轮询）。

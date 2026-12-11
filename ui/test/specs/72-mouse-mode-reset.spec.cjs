@@ -237,7 +237,7 @@ module.exports = {
       const on = term.modes.mouseTrackingMode;
       window.__demoInvoke("demo_drop_session", { sid, recoverOnAttempt: 0 });
       const t0 = performance.now();
-      while (performance.now() - t0 < 6000 && term.modes.mouseTrackingMode !== "none") {
+      while (performance.now() - t0 < 9000 && term.modes.mouseTrackingMode !== "none") {
         await new Promise((r) => setTimeout(r, 200));
       }
       return { on, after: term.modes.mouseTrackingMode };

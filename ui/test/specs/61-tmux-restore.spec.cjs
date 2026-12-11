@@ -88,7 +88,18 @@ module.exports = {
 
     // ── C. prod-1 断线 → 单键恢复（teach 文案 + 单会话直进）→ 勾「下次自动」──
     await page.evaluate(() => window.__demoInvoke?.("demo_drop_session", { sid: "s-demo-0001", recoverOnAttempt: 0 }));
-    await page.waitForTimeout(3000); // 3 次 attempt × 700ms → Disconnected
+    // 5 次 attempt × 700ms → Disconnected（R04 起演示链由 3 次加长到 5 次）：
+    // 轮询会话状态，不拿固定 sleep 赌重连节奏
+    const drained = await page.evaluate(async () => {
+      const dl = Date.now() + 9000;
+      while (Date.now() < dl) {
+        const s = ((await window.__demoInvoke("list_sessions", {})) ?? []).find((x) => x.id === "s-demo-0001");
+        if (s?.state === "Disconnected") return true;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return false;
+    });
+    ck.check("5 次自动重连耗尽后落 Disconnected", drained, "9s 内未耗尽");
     await activateTab(page, "prod-1");
     ck.check("单会话教学横幅：检测到 tmux（work）+ 恢复现场主键",
       (await page.evaluate(() => document.querySelector(".dead-banner")?.textContent ?? "")).includes("检测到远端有 tmux 会话在运行（work）")

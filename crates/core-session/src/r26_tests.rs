@@ -36,7 +36,34 @@ fn ssh_host() -> Host {
 }
 
 /// 恒败通道：reconnect 恒败（断线且网络不可达的 stub）。
-struct DeadChannel;
+/// R04 扩展：每次 reconnect 可配耗时（给「尝试期间按停止/关闭」留出窗口），
+/// 记录调用次数，并可切换成认证失败（不可重试分类）。
+struct DeadChannel {
+    delay: Duration,
+    auth_fail: bool,
+    reconnects: std::sync::atomic::AtomicUsize,
+}
+impl DeadChannel {
+    fn new() -> Arc<Self> {
+        Self::with(Duration::ZERO, false)
+    }
+    fn slow(delay: Duration) -> Arc<Self> {
+        Self::with(delay, false)
+    }
+    fn auth_failing() -> Arc<Self> {
+        Self::with(Duration::ZERO, true)
+    }
+    fn with(delay: Duration, auth_fail: bool) -> Arc<Self> {
+        Arc::new(Self {
+            delay,
+            auth_fail,
+            reconnects: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+    fn reconnects(&self) -> usize {
+        self.reconnects.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
 #[async_trait::async_trait]
 impl ChannelHandle for DeadChannel {
     async fn write(&self, _data: &[u8]) -> Result<()> {
@@ -67,7 +94,16 @@ impl ChannelHandle for DeadChannel {
         false
     }
     async fn reconnect(&self) -> Result<()> {
-        Err(Error::SessionClosed)
+        self.reconnects
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if !self.delay.is_zero() {
+            tokio::time::sleep(self.delay).await;
+        }
+        if self.auth_fail {
+            Err(Error::AuthFailed)
+        } else {
+            Err(Error::SessionClosed)
+        }
     }
     async fn close(&self) -> Result<()> {
         Ok(())
@@ -227,15 +263,25 @@ async fn drain_events(
     out
 }
 
-/// §6.4 自动重连：事件序列 Degraded → Reconnecting{1..3}（带次数）→ Disconnected，
+/// R04：测试用重连调度（毫秒级退避，避免默认 15s 阶梯拖慢套件）。
+fn set_plan(h: &SessionHandle, max: u32, delays_ms: Vec<u64>) {
+    *h.reconnect_plan.lock().unwrap() = ReconnectPlan {
+        max_attempts: max,
+        delays_ms,
+    };
+}
+
+/// §6.4 自动重连：事件序列 Degraded → Reconnecting{1..max}（带次数）→ Disconnected，
 /// 终态 Disconnected（pump 据此退出）。旧码无任何事件发射——本测试必红。
+/// R04：默认调度为 5 次（此处收短退避，序列形状不变）。
 #[tokio::test(flavor = "multi_thread")]
 async fn auto_reconnect_emits_full_sequence_then_disconnected() {
     let m = mgr();
-    let h = hand_install(&m, "ssh", Arc::new(DeadChannel));
+    let h = hand_install(&m, "ssh", DeadChannel::new());
+    set_plan(&h, 5, vec![1, 1, 1, 1]);
     let mut rx = m.center.state_tx.subscribe();
     h.on_transport_reconnect().await;
-    let evs = drain_events(&mut rx, 5).await;
+    let evs = drain_events(&mut rx, 7).await;
     let seq: Vec<(SessionState, Option<u32>, Option<u32>)> = evs
         .iter()
         .map(|e| (e.state, e.attempt, e.max_attempts))
@@ -244,9 +290,11 @@ async fn auto_reconnect_emits_full_sequence_then_disconnected() {
         seq,
         vec![
             (SessionState::Degraded, None, None),
-            (SessionState::Reconnecting, Some(1), Some(3)),
-            (SessionState::Reconnecting, Some(2), Some(3)),
-            (SessionState::Reconnecting, Some(3), Some(3)),
+            (SessionState::Reconnecting, Some(1), Some(5)),
+            (SessionState::Reconnecting, Some(2), Some(5)),
+            (SessionState::Reconnecting, Some(3), Some(5)),
+            (SessionState::Reconnecting, Some(4), Some(5)),
+            (SessionState::Reconnecting, Some(5), Some(5)),
             (SessionState::Disconnected, None, None),
         ],
         "自动重连事件序列（含实际重试次数）不符：{seq:?}"
@@ -254,12 +302,185 @@ async fn auto_reconnect_emits_full_sequence_then_disconnected() {
     assert_eq!(*h.state.lock().await, SessionState::Disconnected);
 }
 
+/// R04：调度可配置——次数与退避阶梯由 `reconnect_plan` 决定，事件里的
+/// max_attempts 与终态文案都跟着走（不再硬编码 3）。
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_reconnect_honors_configured_plan() {
+    let m = mgr();
+    let h = hand_install(&m, "ssh", DeadChannel::new());
+    set_plan(&h, 2, vec![0, 0]);
+    let mut rx = m.center.state_tx.subscribe();
+    h.on_transport_reconnect().await;
+    let evs = drain_events(&mut rx, 4).await;
+    let seq: Vec<(SessionState, Option<u32>, Option<u32>)> = evs
+        .iter()
+        .map(|e| (e.state, e.attempt, e.max_attempts))
+        .collect();
+    assert_eq!(
+        seq,
+        vec![
+            (SessionState::Degraded, None, None),
+            (SessionState::Reconnecting, Some(1), Some(2)),
+            (SessionState::Reconnecting, Some(2), Some(2)),
+            (SessionState::Disconnected, None, None),
+        ],
+        "配置的 2 次调度未生效：{seq:?}"
+    );
+    assert_eq!(
+        evs.last().unwrap().detail.as_deref(),
+        Some("自动重连 2 次均失败")
+    );
+    // 耗尽路径必须留 transition：Agent 简报（brief.rs 取 transitions 末 3 条）与
+    // demo 域都靠它表达「重连失败」，漏记会让真实域与 demo 镜像分叉。
+    let transitions = h.transitions.lock().await;
+    assert_eq!(
+        transitions.last().map(|(_, what)| what.as_str()),
+        Some("重连失败（Disconnected）"),
+        "耗尽未记 transition：{:?}",
+        transitions
+            .iter()
+            .map(|(_, what)| what.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+/// R04：会话在重连期间被关闭——重试环立即退场，不得把 Closed 改写成
+/// Reconnecting/Disconnected，也不得再发起新的 reconnect。
+#[tokio::test(flavor = "multi_thread")]
+async fn close_during_reconnect_keeps_closed_and_stops_attempts() {
+    let m = mgr();
+    let ch = DeadChannel::slow(Duration::from_millis(200));
+    let h = hand_install(&m, "ssh", ch.clone());
+    set_plan(&h, 5, vec![500, 500, 500, 500]);
+    let mut rx = m.center.state_tx.subscribe();
+    let h2 = h.clone();
+    let runner = tokio::spawn(async move {
+        h2.on_transport_reconnect().await;
+    });
+    // 首个 attempt 进行中模拟 close_session：置 Closed（真正的关闭还会 +pump_gen，
+    // 但重试环自身必须以状态为准立即退场，不能等泵醒后自检）
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if ev.state == SessionState::Reconnecting {
+            *h.state.lock().await = SessionState::Closed;
+            break;
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(5), runner)
+        .await
+        .expect("关闭后重试环未及时退场")
+        .unwrap();
+    assert_eq!(
+        *h.state.lock().await,
+        SessionState::Closed,
+        "重试环不得把 Closed 改写成 Disconnected"
+    );
+    let n = ch.reconnects();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        ch.reconnects(),
+        n,
+        "会话已关闭，不得再发起重连（已发起 {n} 次）"
+    );
+}
+
+/// R04：最后一次尝试期间按停止——如实记「已停止」，不冒充「全部失败」。
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_during_last_attempt_reports_stopped_not_exhausted() {
+    let m = mgr();
+    // 单次尝试拉长到 400ms，保证停止落在尝试期间（而不是收尾之后）
+    let ch = DeadChannel::slow(Duration::from_millis(400));
+    let h = hand_install(&m, "ssh", ch.clone());
+    set_plan(&h, 1, vec![]);
+    let mut rx = m.center.state_tx.subscribe();
+    let h2 = h.clone();
+    let runner = tokio::spawn(async move {
+        h2.on_transport_reconnect().await;
+    });
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if ev.state == SessionState::Reconnecting {
+            m.stop_auto_reconnect(&h.id).await.unwrap();
+            break;
+        }
+    }
+    runner.await.unwrap();
+    let evs = drain_events(&mut rx, 1).await;
+    assert_eq!(evs[0].state, SessionState::Disconnected);
+    assert_eq!(evs[0].detail.as_deref(), Some("已停止自动重连"));
+    assert_eq!(ch.reconnects(), 1);
+}
+
+/// R04：认证失败/指纹拒绝是定论——不占后续 5 次机会，一次即落 Disconnected
+/// 并如实报错（避免对 fail2ban 类策略连打 5 次）。
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_reconnect_stops_on_non_retryable_auth_error() {
+    let m = mgr();
+    let ch = DeadChannel::auth_failing();
+    let h = hand_install(&m, "ssh", ch.clone());
+    let mut rx = m.center.state_tx.subscribe();
+    h.on_transport_reconnect().await;
+    let evs = drain_events(&mut rx, 3).await;
+    let seq: Vec<(SessionState, Option<u32>)> = evs.iter().map(|e| (e.state, e.attempt)).collect();
+    assert_eq!(
+        seq,
+        vec![
+            (SessionState::Degraded, None),
+            (SessionState::Reconnecting, Some(1)),
+            (SessionState::Disconnected, None),
+        ],
+        "不可重试错误不得继续重试：{seq:?}"
+    );
+    let detail = evs.last().unwrap().detail.as_deref().unwrap_or("");
+    assert!(
+        detail.contains("不可重试"),
+        "终态未如实报不可重试：{detail}"
+    );
+    assert_eq!(ch.reconnects(), 1);
+    assert_eq!(*h.state.lock().await, SessionState::Disconnected);
+    assert!(h
+        .transitions
+        .lock()
+        .await
+        .iter()
+        .any(|(_, what)| what.contains("不可重试")));
+}
+
+/// R04：默认阶梯本身（5 次 / 1-2-4-8s，越界沿用最后一档）与抖动区间。
+#[test]
+fn reconnect_plan_defaults_and_jitter_bounds() {
+    let p = ReconnectPlan::default();
+    assert_eq!(p.max_attempts, 5);
+    assert_eq!(
+        (1..=6).map(|n| p.delay_ms(n)).collect::<Vec<_>>(),
+        vec![1000, 2000, 4000, 8000, 8000, 8000]
+    );
+    for base in [0u64, 1000, 8000] {
+        for _ in 0..50 {
+            let j = crate::handle::jitter_ms(base);
+            assert!(
+                j == base || (base as f64 * 0.8 <= j as f64 && j as f64 <= base as f64 * 1.2),
+                "抖动越界：base={base} j={j}"
+            );
+        }
+    }
+}
+
 /// §6.4「可停止重试」：停止后不再发起新 attempt，落 Disconnected；
 /// 停止动作留审计。旧码（无旗标）第二次 Reconnecting 必现——本测试必红。
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_auto_reconnect_prevents_further_attempts() {
     let m = mgr();
-    let h = hand_install(&m, "ssh", Arc::new(DeadChannel));
+    let h = hand_install(&m, "ssh", DeadChannel::new());
+    // 退避给 500ms：停止是另一个任务发出的，零等待时循环可能抢在停止落地前
+    // 跑完剩余尝试（分片睡眠 250ms 的检查点给足了调度余量）。
+    set_plan(&h, 5, vec![500, 500, 500, 500]);
     // 先订阅、再跑重连（broadcast 只投递订阅之后的事件——订阅迟到会漏首个
     // Reconnecting，停止时机就漂了）；观察到首个 Reconnecting 即同步停止。
     let mut rx = m.center.state_tx.subscribe();
@@ -301,18 +522,19 @@ async fn stop_auto_reconnect_prevents_further_attempts() {
     );
 }
 
-/// 手动重连失败：Reconnecting×3 事件 + Disconnected 事件，终态保持 Disconnected，
+/// 手动重连失败：Reconnecting×5 事件 + Disconnected 事件，终态保持 Disconnected，
 /// 返回 Err（UI 保留标签与重连入口的依据）。
 #[tokio::test(flavor = "multi_thread")]
 async fn manual_reconnect_failure_keeps_disconnected() {
     let m = mgr();
-    let h = hand_install(&m, "ssh", Arc::new(DeadChannel));
+    let h = hand_install(&m, "ssh", DeadChannel::new());
+    set_plan(&h, 5, vec![1, 1, 1, 1]);
     *h.state.lock().await = SessionState::Disconnected;
     let mut rx = m.center.state_tx.subscribe();
     let r = m.reconnect_session(&h.id).await;
     assert!(r.is_err(), "恒败通道手动重连应失败");
     // 每次尝试前各发一次 Reconnecting（次数数据面），失败后 Disconnected
-    let evs = drain_events(&mut rx, 4).await;
+    let evs = drain_events(&mut rx, 6).await;
     let seq: Vec<(SessionState, Option<u32>)> = evs.iter().map(|e| (e.state, e.attempt)).collect();
     assert_eq!(
         seq,
@@ -320,6 +542,8 @@ async fn manual_reconnect_failure_keeps_disconnected() {
             (SessionState::Reconnecting, Some(1)),
             (SessionState::Reconnecting, Some(2)),
             (SessionState::Reconnecting, Some(3)),
+            (SessionState::Reconnecting, Some(4)),
+            (SessionState::Reconnecting, Some(5)),
             (SessionState::Disconnected, None),
         ],
         "手动重连失败事件序列不符：{seq:?}"
@@ -532,7 +756,7 @@ async fn local_reconnect_enters_reconfirming_without_injection() {
     *h.state.lock().await = SessionState::Disconnected;
     let mut rx = m.center.state_tx.subscribe();
     m.reconnect_session(&h.id).await.unwrap();
-    // local 也走同一 3 次尝试循环（Reconnecting 次数事件同源），成功后不注入直接 Reconfirming
+    // local 也走同一调度循环（Reconnecting 次数事件同源），成功后不注入直接 Reconfirming
     let evs = drain_events(&mut rx, 2).await;
     let seq: Vec<(SessionState, Option<u32>)> = evs.iter().map(|e| (e.state, e.attempt)).collect();
     assert_eq!(
@@ -560,7 +784,7 @@ async fn local_reconnect_enters_reconfirming_without_injection() {
 #[tokio::test(flavor = "multi_thread")]
 async fn closed_session_not_resurrected_by_reconnect_path() {
     let m = mgr();
-    let h = hand_install(&m, "ssh", Arc::new(DeadChannel));
+    let h = hand_install(&m, "ssh", DeadChannel::new());
     *h.state.lock().await = SessionState::Closed;
     // on_transport_reconnect 对 Closed 早退（既有守卫，状态原地不动）
     h.on_transport_reconnect().await;

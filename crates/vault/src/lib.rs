@@ -701,8 +701,28 @@ pub fn backup_to(db_path: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
+impl Vault {
+    /// **运行中**在线一致性备份（GUI 路径，R07 第一刀）。
+    ///
+    /// 与离线 [`backup_to`] 的区别：不再取 [`VaultLock`]——锁已由本 `Vault` 对象
+    /// 持有到进程结束，再取必然失败。直接复用本对象已串行化的 SQLite 连接执行
+    /// `VACUUM INTO`，与应用内的读写互斥，导出的是已提交状态的一致快照。
+    /// 目标已存在即拒绝覆盖（与离线路径同语义，不静默毁掉既有备份）。
+    pub fn backup_online(&self, out: &Path) -> Result<()> {
+        if out.exists() {
+            return Err(Error::Storage(format!(
+                "备份目标已存在，拒绝覆盖：{}",
+                out.display()
+            )));
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute("VACUUM INTO ?1", params![out.to_string_lossy().as_ref()])
+            .map_err(|e| Error::Storage(format!("导出备份失败：{e}")))?;
+        Ok(())
+    }
+}
+
 /// 从备份 `from` 恢复库到 `db_path`（§10.2）。
-///
 /// 校验（与 [`migrate`] 同一护栏，方向相反）：
 /// - 来源必须是合法 TinySSH 库——**V1 核心表全套在场**（`hosts`/`identities`/`agents`/
 ///   `policies`/`sessions`/`approvals`），仅有一张 `hosts` 表不算（R44 审核 F2：只查
@@ -3080,6 +3100,31 @@ mod tests {
         assert_eq!(got, "keepme", "恢复后应回到备份时的内容");
         // 恢复后仍可正常打开（迁移无碍）
         assert!(Vault::open(&db).unwrap().workspace().is_ok());
+    }
+
+    /// R07：运行中在线备份——不取 `VaultLock`（已由本对象持有），复用现有连接
+    /// 做 `VACUUM INTO`，快照须包含调用前已提交的写入；覆盖保护与离线路径同语义。
+    #[test]
+    fn r07_online_backup_snapshot_and_overwrite_guard() {
+        let (dir, v) = vault();
+        v.set_setting("r07.marker", "online").unwrap();
+        let bak = dir.path().join("online.bak.db");
+        v.backup_online(&bak).unwrap();
+        assert!(bak.exists(), "在线备份文件须生成");
+        let got: String = Connection::open(&bak)
+            .unwrap()
+            .query_row(
+                "SELECT value FROM settings WHERE key='r07.marker'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(got, "online", "快照须包含备份前的已提交写入");
+        let err = v.backup_online(&bak).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("拒绝覆盖"),
+            "须拒绝覆盖既有备份：{err:?}"
+        );
     }
 
     /// R44（§10.2）：恢复**拒绝**由更新版本创建的备份（版本护栏的反向）——否则会重演

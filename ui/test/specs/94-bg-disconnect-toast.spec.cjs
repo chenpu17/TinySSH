@@ -3,7 +3,7 @@
 // .dead-overlay 就地提示；后台会话掉线必须弹一条可点击的 toast（动作=切过去），
 // 且自动重连期间（Reconnecting）不打扰、只报最终 Disconnected。
 //
-// 用 demo 钩子 demo_drop_session（recoverOnAttempt=0 → 3 次重试耗尽后 Disconnected）
+// 用 demo 钩子 demo_drop_session（recoverOnAttempt=0 → 5 次重试耗尽后 Disconnected）
 // 制造真实状态流；demo 域 session_state_feed 300ms 轮询与真实事件通道同语义。
 
 const connectLocal = async (page) => {
@@ -37,7 +37,7 @@ module.exports = {
     const nowActive = await activeSid(page);
     ck.check("前置：已切到本机会话", !!nowActive, nowActive ?? "(无活动标签)");
 
-    // 后台会话断线：Degraded → 3 次 Reconnecting（约 2.1s）→ Disconnected。
+    // 后台会话断线：Degraded → 5 次 Reconnecting（约 3.5s）→ Disconnected。
     await page.evaluate(() =>
       window.__demoInvoke("demo_drop_session", { sid: "s-demo-0001", recoverOnAttempt: 0 }));
 

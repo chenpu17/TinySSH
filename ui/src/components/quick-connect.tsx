@@ -4,6 +4,7 @@ import { invoke } from "../adapter/bridge";
 import type { AuthDraft, Host, HostDraft, IdentityMeta } from "../adapter/wire";
 import { t } from "../i18n";
 import { hostAddressOk, normalizeHostAddress, parsePort } from "../app-data";
+import { parseSshCommand } from "../ssh-command";
 import { SecretInput } from "./secret-input";
 
 // 添加主机表单：密码直存；私钥先建身份再引用（vault 侧统一加密）；Agent 只存引用
@@ -38,6 +39,8 @@ export function QuickConnectForm({ onConnect, onCancel, onBusyChange, remoteErro
   const [pickedIdentity, setPickedIdentity] = useState("");
   const [charset, setCharset] = useState<"utf-8" | "gbk">("utf-8");
   const [knownIdentities, setKnownIdentities] = useState<IdentityMeta[]>([]);
+  const [pasteText, setPasteText] = useState("");
+  const [pasteMsg, setPasteMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -67,6 +70,31 @@ export function QuickConnectForm({ onConnect, onCancel, onBusyChange, remoteErro
       .catch(() => { /* 选择器降级为空，仍可密码/Agent */ });
   }, []);
   useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
+
+  // 粘贴 SSH 命令（R06）：只解析、不执行。成功才改表单，失败原样保留已填内容。
+  const applyPaste = (raw?: string) => {
+    const input = (raw ?? pasteText).trim();
+    if (!input) {
+      setPasteMsg({ ok: false, text: t("请粘贴 SSH 命令") });
+      return;
+    }
+    const parsed = parseSshCommand(input);
+    if (!parsed.ok) {
+      setPasteMsg({ ok: false, text: t(parsed.error.key, ...(parsed.error.args ?? [])) });
+      return;
+    }
+    const { spec } = parsed;
+    setAddress(spec.host);
+    setPort(spec.port === null ? "22" : String(spec.port));
+    if (spec.username !== null) setUsername(spec.username);
+    clearErrFor("address");
+    clearErrFor("port");
+    clearErrFor("username");
+    setFailed(false);
+    const base = spec.username !== null ? t("已填入地址、端口和用户名") : t("已填入地址与端口");
+    const notes = spec.notes.map((n) => t(n.key, ...(n.args ?? [])));
+    setPasteMsg({ ok: true, text: notes.length ? `${base}；${notes.join("；")}` : base });
+  };
 
   const submit = async () => {
     if (busy) return; // 在途丢弃重复提交（add-host 同款防御；审查二轮观察项）
@@ -134,6 +162,41 @@ export function QuickConnectForm({ onConnect, onCancel, onBusyChange, remoteErro
     <div className="card add-host" data-testid="quick-connect-form">
       <div className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))", marginBottom: 6 }}>
         {t("快速连接：临时打开，不保存到主机列表；应用退出后连接信息即丢弃。")}
+      </div>
+      <div className="ah-field" style={{ marginBottom: 6 }}>
+        <label htmlFor="qc-paste">{t("从 SSH 命令粘贴（可选）")}</label>
+        <div className="row" style={{ flexWrap: "nowrap", gap: 6 }}>
+          <textarea id="qc-paste" data-testid="qc-paste" rows={1} value={pasteText}
+            spellCheck={false} autoComplete="off"
+            placeholder={t("例：ssh user@host -p 2222")}
+            aria-describedby={pasteMsg ? "qc-paste-msg" : undefined}
+            onChange={(e) => { setPasteText(e.target.value); setPasteMsg(null); }}
+            onPaste={(e) => {
+              const text = e.clipboardData.getData("text");
+              if (!text) return;
+              e.preventDefault();
+              setPasteText(text);
+              applyPaste(text);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !(e.nativeEvent.isComposing || e.keyCode === 229)) {
+                e.preventDefault();
+                applyPaste();
+              }
+            }}
+            style={{ flex: 1, minWidth: 0, minHeight: 30, resize: "none", padding: "4px 9px" }} />
+          <button type="button" className="ghost" data-testid="qc-paste-apply"
+            onClick={() => applyPaste()} title={t("解析并填入下面的地址、端口和用户名")}>
+            {t("填入")}
+          </button>
+        </div>
+        {pasteMsg && (
+          <div className={pasteMsg.ok ? "dim" : "err"} id="qc-paste-msg"
+            data-testid="qc-paste-msg" role={pasteMsg.ok ? "status" : "alert"}
+            style={{ fontSize: "calc(11px * var(--ui-font-scale))" }}>
+            {pasteMsg.ok ? "" : "✕ "}{pasteMsg.text}
+          </div>
+        )}
       </div>
       <div className="row" style={{ alignItems: "flex-end" }}>
         <div className="ah-field" style={{ flex: 2 }}>

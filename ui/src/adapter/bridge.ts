@@ -112,6 +112,8 @@ interface CmdArgs {
   stop_forward: { sid: string; id: string };
   get_setting: { key: string };
   set_setting: { key: string; value: string };
+  // R07：运行中一致性备份到数据目录旁的 backups/（恢复仍走 CLI）
+  vault_backup: undefined;
   // P0 终端品质轮：粘贴危险形态扫描（人类侧提示；判定在 Rust，同一张内置 deny 表）
   scan_paste_danger: { text: string };
   get_workspace: undefined;
@@ -273,6 +275,7 @@ interface CmdRet {
   stop_forward: void;
   get_setting: string | null;
   set_setting: void;
+  vault_backup: { path: string; bytes: number };
   scan_paste_danger: wire.PasteHit[];
   get_workspace: wire.Workspace;
   set_workspace: wire.Workspace;

@@ -406,7 +406,7 @@ async fn journey2_reconnect_reconfirm() {
     m.delegate_session(&human, sid.clone(), None).await.unwrap();
 
     // 断线：重启 sshd（容器=docker restart，本机=net stop+start；sshd 重启 <2s；
-    // 核心 3 次重连机会，间隔 2s）
+    // 核心 5 次重连机会，1/2/4/8s 指数退避）
     let bounced_at = std::time::Instant::now();
     tinyssh_testbed::bounce_sshd();
     let bounce_took = bounced_at.elapsed();
@@ -564,7 +564,7 @@ async fn journey3_scenario() -> std::result::Result<(), String> {
     .await
     .unwrap();
 
-    // sshd 下线超过自动重连窗口（3 次尝试 + 2s 间隔）→ Disconnected 死端
+    // sshd 下线超过自动重连窗口（5 次尝试 + 指数退避）→ Disconnected 死端
     tinyssh_testbed::sshd_down();
     let _sshd_guard = SshdStartGuard;
     let mut dead = false;

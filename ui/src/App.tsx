@@ -533,7 +533,7 @@ export default function App() {
     setSessions((cur) => carrySessionsSnapAt(cur, applyTabOrder(cur.map((s) => (s.id === ev.session_id ? { ...s, state: ev.state } : s)))));
     setAutoReconn((cur) => {
       if (ev.state === "Reconnecting") {
-        return { sid: ev.session_id, attempt: ev.attempt ?? 0, max: ev.max_attempts ?? 3 };
+        return { sid: ev.session_id, attempt: ev.attempt ?? 0, max: ev.max_attempts ?? 5 };
       }
       return cur?.sid === ev.session_id ? null : cur;
     });
@@ -10210,6 +10210,23 @@ export default function App() {
     if (settingsCat === "records") void refreshRecords(recordsFilter);
   }, [settingsCat, recordsFilter, refreshRecords]);
 
+  // R07：本机数据备份——运行中走 vault 在线快照（VACUUM INTO）；恢复仍走 CLI
+  // （应用退出后才能独占数据库）。demo 域如实返回「不落盘」。
+  const [vaultBackupBusy, setVaultBackupBusy] = useState(false);
+  const [lastVaultBackup, setLastVaultBackup] = useState<{ path: string; bytes: number } | null>(null);
+  const vaultBackup = useCallback(async () => {
+    setVaultBackupBusy(true);
+    try {
+      const r = (await invoke("vault_backup")) as { path: string; bytes: number };
+      setLastVaultBackup(r);
+      pushToast("ok", t("已备份到 {0}", r.path));
+    } catch (err) {
+      pushToast("err", t("备份失败：{0}", errMsg(err)));
+    } finally {
+      setVaultBackupBusy(false);
+    }
+  }, [pushToast]);
+
   const exportRecords = useCallback(async () => {
     setRecordsExportBusy(true);
     try {
@@ -10955,7 +10972,7 @@ export default function App() {
           reconnecting === current.id ? (
             <div className="notice-bar err">
               <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                ⏳ {t("手动重连中——")}{current.host_name}{t("（最多 3 次尝试）")}
+                ⏳ {t("手动重连中——")}{current.host_name}{t("（最多 {0} 次尝试）", autoReconn?.sid === current.id ? autoReconn.max : 5)}
               </span>
             </div>
           ) : (
@@ -12260,6 +12277,9 @@ export default function App() {
               updateInfo={updateInfo}
               diagBusy={diagBusy}
               onExportDiagnostics={exportDiagnostics}
+              vaultBackupBusy={vaultBackupBusy}
+              lastVaultBackup={lastVaultBackup}
+              onVaultBackup={() => void vaultBackup()}
               updaterCap={updaterCap}
               updaterBusy={updaterBusy}
               onAutoUpdate={autoUpdate}
