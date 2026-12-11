@@ -12,6 +12,8 @@ import type { ApprovalItem, AuditEvent, Host } from "./adapter/wire";
 // 真机由 tauri getVersion() 同源覆盖；此常量仅供演示模式回退，不另立第四份拷贝。
 import { version as pkgVersion } from "../package.json";
 export const APP_VERSION: string = pkgVersion;
+/** 项目仓库地址（关于卡「打开仓库 / 一键加星」与加星提醒共用）。 */
+export const GITHUB_REPO_URL = "https://github.com/chenpu17/TinySSH";
 
 // —— 主机栏共享纯函数（五轮架构：过滤/排序/相位文案单一口径，宿主与 hostbar.tsx 共用）——
 /** 主机过滤：名称/地址/用户/标签任一包含查询词（qN 已 trim+lowercase）。 */

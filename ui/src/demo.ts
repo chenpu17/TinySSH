@@ -373,6 +373,16 @@ const demoState = {
   settings: new Map<string, string>(),
   // C4（R30）C02 判别钩子：预置 sftp_list 慢响应（path 命中即延迟 ms）
   sftpSlow: null as { path: string; ms: number } | null,
+  // #74 操作目标冻结判别钩子：下一次 sftp_resolve_path 命中该路径先延迟（一次性）——
+  // 供「晚到的旧 resolve 不得覆盖新导航」的意图代际判别（旧码必红）
+  sftpResolveSlow: null as { path: string; ms: number } | null,
+  // #74 选择器慢响应（一次性）：目录选择器在途时切会话，批量下载仍须投原会话
+  pickSlowMs: 0,
+  // GitHub 加星：演示域默认没有本机 gh；spec 用 demo_github_state 预置
+  // ready/starred 等状态，覆盖成功与失败路径（替换后各 case 只读这里）
+  githubStatus: "gh_missing" as "ready" | "gh_missing" | "gh_unauthenticated" | "gh_unavailable",
+  githubStar: { status: "gh_missing", message: null as string | null } as
+    { status: "starred" | "gh_missing" | "gh_unauthenticated" | "failed"; message: string | null },
   // #29 文件管理：删除/重命名/新建文件夹的改动叠加层。demo 目录树每次 sftp_list
   // 重建，故改动记在这里由 demoSftpTree() 统一套用——与真实后端「改动落盘后重列
   // 可见」同语义。
@@ -2744,6 +2754,15 @@ case "read_triggers": {
     // C4（R30）：路径规范化。null → SFTP 初始目录（演示固定 /var/log/nginx）；
     // 已知路径 → 解析 . / .. 与尾斜杠；未知 → sftp_path_not_found（前端不猜路径）。
     case "sftp_resolve_path": {
+      // #74 判别钩子：命中的路径先延迟一次（模拟慢响应），后续解析走正常时序
+      const slow = demoState.sftpResolveSlow;
+      if (slow && args?.path != null && String(args.path) === slow.path && slow.ms > 0) {
+        demoState.sftpResolveSlow = null;
+        await new Promise((r) => setTimeout(r, slow.ms));
+        // spec 判别用：慢 resolve 的延迟已走完（之后才是真正返回），供断言「晚到
+        // 结果已被丢弃」而不是靠固定等待猜时序
+        (window as unknown as { __slowResolveDone?: number }).__slowResolveDone = Date.now();
+      }
       const raw = args?.path;
       const know = new Set(["/", "/var", "/var/log", "/var/log/nginx", "/var/log/nginx/archive", "/var/log/nginx/latest", "/root", "/root/deploy", "/root/deploy/scripts", "/root/logs", "/root/releases", "/root/releases/v2", "/root/releases/v3", "/root/current", "/var/private"]);
       if (raw == null) return { canonical: "/var/log/nginx" };
@@ -2880,6 +2899,30 @@ case "read_triggers": {
       demoState.sftpSlow = { path: String(args?.path ?? ""), ms: Number(args?.ms ?? 0) };
       return null;
     }
+    // #74 判别钩子：{ path, ms } 预置后下一次 sftp_resolve_path 命中该路径即延迟（一次性）
+    case "demo_sftp_resolve_slow": {
+      demoState.sftpResolveSlow = { path: String(args?.path ?? ""), ms: Number(args?.ms ?? 0) };
+      return null;
+    }
+    // #74 判别钩子：{ ms } 预置后下一次原生选择器延迟返回（一次性）——选择器在途
+    // 时切会话，批量下载必须仍以意图时刻的会话为目标
+    case "demo_pick_slow": {
+      demoState.pickSlowMs = Number(args?.ms ?? 0);
+      return null;
+    }
+    // GitHub 加星判别钩子：{ status?, starStatus?, starMessage? }——按需覆盖状态查询
+    // 与加星结果，覆盖「已登录→成功」「未登录」「失败（× 不应永久静默）」等路径
+    case "demo_github_state": {
+      const st = args?.status;
+      if (st === "ready" || st === "gh_missing" || st === "gh_unauthenticated" || st === "gh_unavailable") {
+        demoState.githubStatus = st;
+      }
+      const ss = args?.starStatus;
+      if (ss === "starred" || ss === "gh_missing" || ss === "gh_unauthenticated" || ss === "failed") {
+        demoState.githubStar = { status: ss, message: args?.starMessage != null ? String(args.starMessage) : null };
+      }
+      return null;
+    }
     // R33（§353-355）选择器与拖放判别钩子：demo 无真实原生对话框/无 OS 拖放事件，
     // 探针预置返回值 / 直接触发 App 注册的 window.__demoDrop(paths) 回调
     case "demo_pick_result": {
@@ -2928,6 +2971,7 @@ case "read_triggers": {
     case "pick_save_file": {
       // 测试探针：预置 window.__pickLog 数组时记录对话框种类（批量「一次目录」断言用）
       (window as unknown as { __pickLog?: string[] }).__pickLog?.push("file");
+      if (demoState.pickSlowMs > 0) { const ms = demoState.pickSlowMs; demoState.pickSlowMs = 0; await new Promise((r) => setTimeout(r, ms)); }
       if (demoState.saveResult !== null) return demoState.saveResult;
       const name = String(args?.defaultName ?? "file");
       const dir = String(args?.defaultDir ?? "/Users/demo/Downloads");
@@ -2936,6 +2980,7 @@ case "read_triggers": {
     case "pick_save_dir": {
       // 与 pick_save_file 共用 saveResult 探针（path:""=取消，无键=默认桩回目录本身）
       (window as unknown as { __pickLog?: string[] }).__pickLog?.push("dir");
+      if (demoState.pickSlowMs > 0) { const ms = demoState.pickSlowMs; demoState.pickSlowMs = 0; await new Promise((r) => setTimeout(r, ms)); }
       if (demoState.saveResult !== null) return demoState.saveResult || null;
       return String(args?.defaultDir ?? "/Users/demo/Downloads");
     }
@@ -2986,6 +3031,14 @@ case "read_triggers": {
     // 下一片 Cancelled）。fail-demo 文件名注入失败；demo 模拟不走审批。 ----
     case "upload_file":
     case "download_file": {
+      // #74 判别钩子：预置 window.__dlCalls 数组时记录每次下载的目标会话与远程路径
+      //（在会话校验之前记——投错会话的调用也必须留痕，断言才有意义）
+      if (cmd === "download_file") {
+        (window as unknown as { __dlCalls?: { sid: string; remote: string; local: string | null }[] }).__dlCalls?.push({
+          sid: String(args?.sid ?? ""), remote: String(args?.remote ?? ""),
+          local: args?.local == null ? null : String(args.local),
+        });
+      }
       const s = demoState.sessions.find((x) => x.id === args?.sid);
       if (!s) throw apiError("session_not_found", "会话不存在（演示）");
       const kind = cmd === "upload_file" ? "Upload" : "Download";
@@ -3223,6 +3276,13 @@ case "read_triggers": {
     // 版本号轮：演示域无编译产物，回 null（关于卡略去「编译于」段）
     case "get_build_time":
       return null;
+    // GitHub 加星：演示域没有本机 gh——默认如实回「未安装」；spec 经
+    // demo_github_state 预置后按预置结果走（真实面=复用已登录的 gh 调
+    // PUT /user/starred）。
+    case "github_status":
+      return demoState.githubStatus;
+    case "github_star":
+      return demoState.githubStar;
     // 契约对齐（十轮）：settings 进程内存储（真实=vault 持久化；demo 原读写恒
     // null/丢弃——字体/主题等偏好在演示域往返断裂）
     case "get_setting":

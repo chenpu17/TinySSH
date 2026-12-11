@@ -80,6 +80,19 @@ if (inTauri) {
 // 终端 URL 裸单击的提示节流（5s 一次）：链接已下划线可辨，但远端可伪造输出诱导
 // 点击，故未按修饰键只提示不打开；节流避免连点时刷屏。
 let linkHintAt = 0;
+// GitHub 加星提醒（不打开浏览器）：每版本最多提醒一次；用户打开仓库或加星成功后
+// 永久静默。状态存 localStorage（与主题/字号偏好同一持久层，桌面 WebView 内有效）。
+const STAR_NUDGE_VERSION_KEY = "ui.starNudge.version";
+const STAR_NUDGE_OFF_KEY = "ui.starNudge.off";
+
+function starNudgeMuted(): boolean {
+  try { return localStorage.getItem(STAR_NUDGE_OFF_KEY) === "1"; } catch { return false; }
+}
+function muteStarNudge(): void {
+  try { localStorage.setItem(STAR_NUDGE_OFF_KEY, "1"); } catch { /* 隐私模式静默降级 */ }
+}
+/** 可读的仓库短路径（toast 文案里给出 GitHub 路径）。 */
+const REPO_SLUG = GITHUB_REPO_URL.replace(/^https:\/\//, "");
 import { getVersion } from "@tauri-apps/api/app";
 import * as clipboard from "@tauri-apps/plugin-clipboard-manager";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
@@ -97,6 +110,7 @@ import "@xterm/xterm/css/xterm.css";
 // 拆分①抽出的共享层：数据/工具/hooks（app-data）与自包含组件（components/*）
 import {
   altMetaSequence, ApprovalRow, APPEARANCES, APP_VERSION, auditLabel, AUDIT_LABELS,
+  GITHUB_REPO_URL,
   byName, hostMatches, phaseText,
   ChromePalette, ctrlCharOf, dateLocale, epistemicLabel, exitText,
   FONT_DEFAULT, FONT_MAX, FONT_MIN, friendlyError, inputBlockedState,
@@ -862,10 +876,10 @@ export default function App() {
   // 时间）；最多同屏 4 条。动作（0.10.0 轮）：下载完成 toast 附「打开所在文件夹」，
   // 不用为点定位先展开传输抽屉
   const [toasts, setToasts] = useState<{ id: number; kind: "ok" | "err" | "info"; text: string;
-    action?: { label: string; title: string; run: () => void } }[]>([]);
+    action?: { label: string; title: string; run: () => void }; onClose?: () => void }[]>([]);
   const toastSeq = useRef(0);
   const pushToast = useCallback((kind: "ok" | "err" | "info", text: string,
-    action?: { label: string; title: string; run: () => void }, ttlMs?: number) => {
+    action?: { label: string; title: string; run: () => void }, ttlMs?: number, onClose?: () => void) => {
     const id = ++toastSeq.current;
     // DEV 探针：toast 只有 2.6s 生命，满套 UI 负载下 evaluate 往返可能比这更久，
     // 只看 DOM 的断言会漏掉「已经出现过又消失」的 toast。留一份有限历史供 spec
@@ -876,7 +890,7 @@ export default function App() {
       probe.__t_toasts.push({ kind, text, at: Date.now() });
       if (probe.__t_toasts.length > 40) probe.__t_toasts.shift();
     }
-    setToasts((cur) => [...cur.slice(-3), { id, kind, text, action }]);
+    setToasts((cur) => [...cur.slice(-3), { id, kind, text, action, onClose }]);
     // 错误常常是长句（后端原文/shell 失败原因），2.6s 读不完且无法复制；给 6s
     // 并允许点 × 手动关闭（栈本身仍 pointer-events:none，不挡背后操作）。
     // ttlMs：调用方按句子长度自定停留（重确认说明这类长句，KI-137）。
@@ -892,6 +906,37 @@ export default function App() {
     if (inTauri) void invoke("open_url", { url }).catch(() => pushToast("err", t("打开链接失败")));
     else window.open(url, "_blank");
   }, [pushToast]);
+  // GitHub 加星（不打开浏览器）：复用本机已登录的 gh 调 PUT /user/starred。
+  // gh 缺失/未登录/失败一律退到「打开仓库」提醒——同时把仓库路径写在文案里，
+  // 用户可打开或直接关掉 toast。成功/打开后永久静默加星提醒。
+  // rev：失败（网络/API/超时）是偶发的，× 只关本条、不永久静默（与「提醒每版本
+  // 一次」一致）；未登录给 gh auth login 指引而不是笼统说「没有 gh」。
+  const starBusyRef = useRef(false);
+  const starRepo = useCallback(() => {
+    if (starBusyRef.current) return; // 连点只发一次（每次都要起 gh 进程）
+    starBusyRef.current = true;
+    const openAction = {
+      label: t("打开 GitHub"), title: GITHUB_REPO_URL,
+      run: () => { muteStarNudge(); openExternal(GITHUB_REPO_URL); },
+    };
+    const remind = (text: string) =>
+      pushToast("info", text, openAction, 12000, muteStarNudge);
+    invoke("github_star")
+      .then((r) => {
+        if (r.status === "starred") {
+          muteStarNudge();
+          pushToast("ok", t("已加星，谢谢支持"));
+        } else if (r.status === "gh_unauthenticated") {
+          remind(t("已安装 GitHub CLI 但未登录——在终端运行 gh auth login 后可直接加星；也可在浏览器打开：{0}", REPO_SLUG));
+        } else if (r.status === "gh_missing") {
+          remind(t("未检测到已登录的 GitHub CLI，可在浏览器里加星：{0}", REPO_SLUG));
+        } else {
+          pushToast("err", t("加星失败：{0}", r.message ?? t("原因未知")), openAction);
+        }
+      })
+      .catch((e) => pushToast("err", t("加星失败：{0}", friendlyError(e)), openAction))
+      .finally(() => { starBusyRef.current = false; });
+  }, [pushToast, openExternal]);
   // ⌘F 终端内搜索（T16）：SearchAddon 每会话一个实例，随会话保持高亮
   const [searchOpen, setSearchOpen] = useState(false);
   // 搜索所属会话：切标签/关标签时据此清旧高亮，关闭搜索时焦点也回到“发起搜索”的
@@ -4730,6 +4775,43 @@ export default function App() {
       window.removeEventListener("focus", onFocus);
     };
   }, [runUpdateCheck]);
+  // GitHub 加星提醒：启动约 3s 后问一次本机 gh 状态——已登录则「一键加星」，
+  // 否则给出仓库路径 + 打开/关闭。每版本最多出现一次（标记写 localStorage），
+  // 用户打开仓库或加星成功后永久静默；移动端与浏览器演示不触发（无 gh、也
+  // 不该在演示里刷提醒）。放在更新检查之后：首屏 toast 已让位给真正的升级/错误。
+  useEffect(() => {
+    if (!inTauri || isMobilePlatform() || !appVersion) return;
+    let seen = false;
+    try {
+      seen = starNudgeMuted() || localStorage.getItem(STAR_NUDGE_VERSION_KEY) === appVersion;
+    } catch { return; }
+    if (seen) return;
+    const tm = window.setTimeout(() => {
+      // 等待期间用户可能已从关于卡加星/打开仓库，或已被其他窗口版本标记
+      if (starNudgeMuted()) return;
+      invoke("github_status")
+        .then((s) => {
+          // 标记在拿到状态后才写：IPC 失败不吞掉本版本的提醒（下次启动再试）；
+          // 探测期间用户已静默同样不再弹
+          if (starNudgeMuted()) return;
+          try { localStorage.setItem(STAR_NUDGE_VERSION_KEY, appVersion); } catch { /* 隐私模式：不拦提醒 */ }
+          if (s === "ready") {
+            pushToast("info", t("如果 TinySSH 对你有帮助，点一下给 GitHub 加个星"), {
+              label: t("加星"), title: GITHUB_REPO_URL, run: starRepo,
+            }, 12000, muteStarNudge);
+          } else {
+            pushToast("info",
+              t("如果 TinySSH 对你有帮助，去 GitHub 加个星：{0}", REPO_SLUG),
+              {
+                label: t("打开 GitHub"), title: GITHUB_REPO_URL,
+                run: () => { muteStarNudge(); openExternal(GITHUB_REPO_URL); },
+              }, 12000, muteStarNudge);
+          }
+        })
+        .catch(() => { /* 状态探测失败静默：关于卡的一键加星仍在；本版本标记未写，下次启动再试 */ });
+    }, 3000);
+    return () => window.clearTimeout(tm);
+  }, [appVersion, pushToast, openExternal, starRepo]);
   const fontRef = useRef(FONT_DEFAULT);
   // —— P0 终端品质轮：外观五项 + 连字（vault settings KV，demo 退 localStorage，与字号同工艺）——
   // 状态供设置面板回显；ref 供 makeTerm 闭包与即时应用函数读取（避开 stale closure）
@@ -8015,9 +8097,13 @@ export default function App() {
   // 弹对话框——模式是入口级默认，右键「另存为…」（saveAs:true）不受影响。
   // 0.10.0 轮：批量下载（下载所选多选）由调用方先选好目录、经 opts.local 直给——
   // 一次目录选择器替代逐文件保存框，文件名沿用远端原名。
-  const downloadRemote = useCallback(async (rp: string, opts?: { saveAs?: boolean; local?: string }) => {
-    const s = sidRef.current;
-    if (!s || !rp) return;
+  // #74 操作目标冻结：批量入口在意图时刻捕获 sid 经 opts.sid 传入——选目录/逐项
+  // 传输期间切会话，后续文件仍投原会话（绝不改写目标）；会话已关闭则如实失败。
+  // #74 rev 低-3：返回是否真正发起——批量汇总结算成功笔数，别在全部失败（如目标
+  // 会话已关）时仍说「已开始下载 N 个文件」。
+  const downloadRemote = useCallback(async (rp: string, opts?: { saveAs?: boolean; local?: string; sid?: string }): Promise<boolean> => {
+    const s = opts?.sid ?? sidRef.current;
+    if (!s || !rp) return false;
     const name = pathBasename(rp);
     const saveAs = opts?.saveAs ?? sftpSaveAs;
     let local: string | null = null;
@@ -8028,13 +8114,13 @@ export default function App() {
     } else if (saveAs) {
       try {
         const picked = await invoke("pick_save_file", { defaultName: name, defaultDir: downloadDirRef.current });
-        if (!picked) return; // 用户取消——不发起传输
+        if (!picked) return false; // 用户取消——不发起传输
         local = picked;
         const dir = parentPath(local);
         if (dir) persistDownloadDir(dir);
       } catch (e) {
         pushToast("err", t("另存为失败：{0}", friendlyError(e)));
-        return;
+        return false;
       }
     } else if (downloadDirRef.current) {
       local = joinPath(downloadDirRef.current, name);
@@ -8045,8 +8131,10 @@ export default function App() {
       const h = await invoke("download_file", { sid: s, remote: rp, local });
       setTransfers((cur) => cur.map((c) => (c.id === tempId ? { ...c, id: h.id, remote: h.remote, local: h.local } : c)));
       noticeTransferStart("Download", name, h.id);
+      return true;
     } catch (e) {
       setTransfers((cur) => cur.map((c) => (c.id === tempId ? { ...c, status: "failed", error: friendlyError(e) } : c)));
+      return false;
     }
   }, [upsertTransfer, persistDownloadDir, pushToast, sftpSaveAs, noticeTransferStart]);
 
@@ -8059,17 +8147,24 @@ export default function App() {
 
   // ---- 远程文件浏览器（T41 FR-7；C4 R30 路径/元数据/过期响应保护）----
   // C02 请求代际：同会话内快速连续导航（输入连击回车/父目录+刷新竞速）时，
-  // 晚到的旧响应不得覆盖新路径——仅按 sid 判别不够（同会话内无 sid 变化），补代际
+  // 晚到的旧响应不得覆盖新路径——仅按 sid 判别不够（同会话内无 sid 变化），补代际。
+  // #74 latest-wins 按**意图**而非完成顺序：导航入口（navigateTo/goBack/goFwd）
+  // 在用户动作时刻取号，loadDir 沿用调用方代际；自取号只留给刷新类调用。
   const sftpGenRef = useRef(0);
+  // #74 rev：用户导航序号——只由导航入口（navigateTo/goBack/goFwd）与会话切换递增；
+  // 删除/重命名/新建后的重列不取号，靠它判断「操作在途期间用户是否已导航」。
+  const sftpNavRef = useRef(0);
+  // 会话切换时刻的代际快照：首载链只在「切会话后还没有用户导航」时启动。
+  const sftpSettleGenRef = useRef(0);
   useEffect(() => { sftpPathRef.current = sftpPath; }, [sftpPath]);
-  const loadDir = useCallback(async (p: string): Promise<boolean> => {
+  const loadDir = useCallback(async (p: string, gen?: number): Promise<boolean> => {
     const s = sidRef.current;
     if (!s || !p.trim()) return false;
-    const gen = ++sftpGenRef.current;
+    const g = gen ?? ++sftpGenRef.current;
     setSftpLoading(true); setSftpErr(null);
     try {
       const es = await invoke("sftp_list", { sid: s, path: p.trim() });
-      if (sidRef.current !== s || sftpGenRef.current !== gen) return false; // 过期结果丢弃（H1/C02）
+      if (sidRef.current !== s || sftpGenRef.current !== g) return false; // 过期结果丢弃（H1/C02）
       setSftpEntries(es);
       if (sftpPathRef.current !== p.trim()) {
         // 换目录 = 换选择域：选择/光标随目录走，不跨目录保留（恢复面按会话快照承担）
@@ -8079,7 +8174,7 @@ export default function App() {
       setSftpPathInput(p.trim());
       return true;
     } catch (e) {
-      if (sidRef.current === s && sftpGenRef.current === gen) {
+      if (sidRef.current === s && sftpGenRef.current === g) {
         setSftpErr(friendlyError(e));
         // 列表清空（审查二轮 UX2-10②）：错误条与旧目录列表同屏会被误读为当前
         // 目录内容——导航失败诚实清场；面包屑/路径不动（用户仍在原目录语境）
@@ -8088,23 +8183,27 @@ export default function App() {
       }
       return false;
     } finally {
-      if (sidRef.current === s && sftpGenRef.current === gen) setSftpLoading(false);
+      if (sidRef.current === s && sftpGenRef.current === g) setSftpLoading(false);
     }
   }, []);
 
   // C4（§352）：手动路径导航先规范化（canonical path）再列目录——前端不猜路径，
   // 不存在/权限不足按后端可区别错误如实呈现。
   // R31：成功换路径记入「返回」栈并清「前进」栈（刷新/首载不走这里，不入栈）
+  // #74：代际在意图时刻递增——resolve 在途时又发起新导航，旧 resolve 即使更晚
+  // 完成也不得再 loadDir（旧码按「完成顺序」判代际，慢的旧 resolve 会反超新导航）
   const navigateTo = useCallback(async (p: string): Promise<boolean> => {
     const s = sidRef.current;
     if (!s || !p.trim()) return false;
     const from = sftpPathRef.current;
-    const genAtStart = sftpGenRef.current;
+    sftpNavRef.current++;
+    const gen = ++sftpGenRef.current;
+    setSftpLoading(true); setSftpErr(null);
     try {
       const r = await invoke("sftp_resolve_path", { sid: s, path: p.trim() });
-      if (sidRef.current !== s) return false;
-      const ok = await loadDir(r.canonical);
-      if (ok && r.canonical !== from && sidRef.current === s) {
+      if (sidRef.current !== s || sftpGenRef.current !== gen) return false;
+      const ok = await loadDir(r.canonical, gen);
+      if (ok && r.canonical !== from && sidRef.current === s && sftpGenRef.current === gen) {
         setSftpHist((h) => from ? [...h.slice(-49), from] : h);
         setSftpFwd([]);
       }
@@ -8112,58 +8211,67 @@ export default function App() {
     } catch (e) {
       // rev-r30 中-1：迟到失败响应不得写入已切换会话的浏览器（与 loadDir 同纪律）；
       // rev-r31 低-6：补代际守卫——重叠导航下晚到的 resolve 错误不得挂到新路径横幅
-      if (sidRef.current === s && sftpGenRef.current === genAtStart) {
+      if (sidRef.current === s && sftpGenRef.current === gen) {
         setSftpErr(friendlyError(e));
         // 同 loadDir（审查二轮 UX2-10②）：resolve 失败同样清列表，不给「错误条
         // + 旧目录内容」的误读同屏
         setSftpEntries([]);
         setSftpSel(new Set()); sftpAnchorRef.current = null; setSftpCursor(-1);
+        setSftpLoading(false);
       }
       return false;
     }
   }, [loadDir]);
 
   // R31 §350 返回/前进：栈内存的是已访问 canonical 路径，直接 loadDir（不再入栈）。
-  // rev-r31 低-3：目标已失效（被删/无权限）时栈不消耗、对侧不残留——回滚本次弹出
+  // rev-r31 低-3：目标已失效（被删/无权限）时栈不消耗、对侧不残留。
+  // #74 rev：栈只在**导航成功且本次仍是最新意图**后才写——不先弹后回滚：期间用户
+  // 已发起新导航（代际前进）时本次动作对栈零影响，无需猜回滚落点，栈序不被旧动作
+  // 污染（旧码先弹出/先入对侧，被接管后补不回，前进目标会丢）。
   const sftpGoBack = useCallback(async () => {
     if (!sftpHist.length) return;
     const s = sidRef.current;
+    if (!s) return;
     const target = sftpHist[sftpHist.length - 1];
-    setSftpHist((h) => h.slice(0, -1));
-    if (sftpPathRef.current) setSftpFwd((f) => [...f.slice(-49), sftpPathRef.current]);
-    const okNav = await loadDir(target);
-    if (!okNav && sidRef.current === s) {
-      setSftpHist((h) => [...h, target]);
-      setSftpFwd((f) => f.slice(0, -1));
-    }
+    const from = sftpPathRef.current;
+    sftpNavRef.current++;
+    const gen = ++sftpGenRef.current;
+    const okNav = await loadDir(target, gen);
+    if (!okNav || sidRef.current !== s || sftpGenRef.current !== gen) return;
+    setSftpHist((h) => (h.length && h[h.length - 1] === target ? h.slice(0, -1) : h));
+    if (from) setSftpFwd((f) => [...f.slice(-49), from]);
   }, [sftpHist, loadDir]);
   const sftpGoFwd = useCallback(async () => {
     if (!sftpFwd.length) return;
     const s = sidRef.current;
+    if (!s) return;
     const target = sftpFwd[sftpFwd.length - 1];
-    setSftpFwd((f) => f.slice(0, -1));
-    if (sftpPathRef.current) setSftpHist((h) => [...h.slice(-49), sftpPathRef.current]);
-    const okNav = await loadDir(target);
-    if (!okNav && sidRef.current === s) {
-      setSftpFwd((f) => [...f, target]);
-      setSftpHist((h) => h.slice(0, -1));
-    }
+    const from = sftpPathRef.current;
+    sftpNavRef.current++;
+    const gen = ++sftpGenRef.current;
+    const okNav = await loadDir(target, gen);
+    if (!okNav || sidRef.current !== s || sftpGenRef.current !== gen) return;
+    setSftpFwd((f) => (f.length && f[f.length - 1] === target ? f.slice(0, -1) : f));
+    if (from) setSftpHist((h) => [...h.slice(-49), from]);
   }, [sftpFwd, loadDir]);
 
   // C4：符号链接点击——stat 探明目标（is_dir 为跟随语义）再决定进入/下载；
   // 悬空链接 stat 的 canonical 为 null 但 is_dir 仍可得，失败如实报错不猜。
   // 双击/Enter 同语义（activate）；进目录走 navigateTo（入返回栈）
+  // #74 rev 中-1：stat 在途期间用户已发起新导航/切会话则整个动作让位——迟到结果
+  // 不得在完成时刻再 navigateTo（否则反超更新意图），也不得挂旧错误横幅。
   const openSymlink = useCallback(async (e: DirEntryS) => {
     const s = sidRef.current;
     if (!s || !sftpPath) return;
+    const gen = sftpGenRef.current;
     const full = joinPath(sftpPath, e.name);
     try {
       const st = await invoke("sftp_stat", { sid: s, path: full });
-      if (sidRef.current !== s) return;
+      if (sidRef.current !== s || sftpGenRef.current !== gen) return;
       if (st.is_dir) await navigateTo(full);
-      else await downloadRemote(full);
+      else await downloadRemote(full, { sid: s });
     } catch (err) {
-      if (sidRef.current === s) setSftpErr(friendlyError(err));
+      if (sidRef.current === s && sftpGenRef.current === gen) setSftpErr(friendlyError(err));
     }
   }, [sftpPath, navigateTo, downloadRemote]);
 
@@ -8182,6 +8290,8 @@ export default function App() {
     // 作废在途响应：恢复快照后，旧会话晚到的 loadDir 不得覆盖恢复态
     //（gen 全局递增即可使 sid+gen 双守卫拒绝一切在途结果）
     sftpGenRef.current++;
+    sftpNavRef.current++;
+    sftpSettleGenRef.current = sftpGenRef.current;
     setSftpMenu(null);
     // 在途响应被作废时其 finally 不再清 loading——切会话统一复位，防骨架卡死
     setSftpLoading(false);
@@ -8216,20 +8326,38 @@ export default function App() {
   // 恢复的位置优先），后续浏览位置不回跳。
   useEffect(() => {
     if (!sid || sftpFirstSidRef.current === sid || brief === null || briefSidRef.current !== sid) return;
+    // #74：brief 到达前用户已手动导航（路径非空）就不覆盖其选择——首载链只是
+    // 「用户还没指定位置」时的兜底，不得反超更早的用户意图
+    if (sftpPathRef.current) return;
+    // #74 rev 低-1：路径可能仍为空但代际已前进（用户发起的导航还在途中）——
+    // 同样让位，首载不按旧 cwd 抢先落地
+    if (sftpGenRef.current !== sftpSettleGenRef.current) return;
     sftpFirstSidRef.current = sid;
     void (async () => {
-      if (brief.cwd) {
+      // #74：首载链与用户导航共用意图代际——期间用户发起导航则整链让位
+      const gen0 = sftpGenRef.current;
+      let gen = gen0;
+      if (brief.cwd && brief.cwd.trim()) {
         // 首载也走 resolve，避免把未经后端确认的 shell cwd 直接当成 SFTP 浏览面。
         // Windows 本机会话会在这里得到 `\\?\C:\…` 的规范路径。
         const ok = await navigateTo(brief.cwd);
         if (ok || sidRef.current !== sid) return;
+        // navigateTo 按意图取号（gen0+1）；代际已前进=用户已导航，别用初始目录反超
+        if (sftpGenRef.current !== gen0 + 1) return;
+        gen = gen0 + 1;
+      } else {
+        gen = ++sftpGenRef.current;
       }
+      setSftpLoading(true); setSftpErr(null);
       try {
         const r = await invoke("sftp_resolve_path", { sid, path: null });
-        if (sidRef.current !== sid) return;
-        await loadDir(r.canonical);
+        if (sidRef.current !== sid || sftpGenRef.current !== gen) return;
+        await loadDir(r.canonical, gen);
       } catch (e) {
-        if (sidRef.current === sid) setSftpErr(friendlyError(e));
+        if (sidRef.current === sid && sftpGenRef.current === gen) {
+          setSftpErr(friendlyError(e));
+          setSftpLoading(false);
+        }
       }
     })();
   }, [sid, brief, loadDir, navigateTo]);
@@ -8293,7 +8421,7 @@ export default function App() {
     const s = sidRef.current;
     if (!s || !sftpEntries || sftpSel.size === 0) return;
     const byName = new Map(sftpEntries.map((e) => [e.name, e]));
-    let skippedDirs = 0, skippedOther = 0;
+    let skippedDirs = 0, skippedOther = 0, okCount = 0;
     const targets: string[] = [];
     for (const n of sftpSel) {
       const e = byName.get(n);
@@ -8315,15 +8443,19 @@ export default function App() {
       }
       if (!batchDir) return; // 用户取消——整批不发起
     }
+    // #74：目标会话/选择/目录全在意图时刻冻结——下面等目录选择器期间切标签，
+    // 后续 downloadRemote 仍投 s，绝不改投新会话（s 已关则逐笔如实失败）
     for (const t of targets) {
-      await downloadRemote(t, batchDir ? { local: joinPath(batchDir, pathBasename(t)) } : undefined);
+      if (await downloadRemote(t, batchDir ? { local: joinPath(batchDir, pathBasename(t)), sid: s } : { sid: s })) okCount++;
     }
     if (skippedDirs > 0 || skippedOther > 0) {
       const parts: string[] = [];
       if (skippedDirs > 0) parts.push(t("{0} 个目录", skippedDirs));
       if (skippedOther > 0) parts.push(t("{0} 个特殊文件", skippedOther));
       pushToast("info", targets.length > 0
-        ? t("已开始下载 {0} 个文件；{1}不支持直接下载", targets.length, parts.join(t("、")))
+        ? (okCount === targets.length
+          ? t("已开始下载 {0} 个文件；{1}不支持直接下载", okCount, parts.join(t("、")))
+          : t("已发起 {0}/{1} 个文件，失败项见传输队列；{2}不支持直接下载", okCount, targets.length, parts.join(t("、"))))
         : t("{0}不支持直接下载——请进入目录选择其中的文件", parts.join(t("、"))));
     }
   }, [sftpEntries, sftpSel, downloadRemote, pushToast, sftpSaveAs]);
@@ -8645,6 +8777,9 @@ export default function App() {
   useEffect(() => {
     if (!pendingDrop) return;
     if (pendingDrop.sid === sid) return;
+    // 确认提交在途（目录 resolve 中）：不抢先清卡——resolve 落地后由 confirm 自己
+    // 收卡并按拖放时刻的会话上传；此时弹「已取消」会与事实上传中的行为相矛盾
+    if (dropConfirmBusyRef.current) return;
     setPendingDrop(null);
     pushToast("err", t("上传已取消：目标会话已切换"));
   }, [sid, pendingDrop, pushToast]);
@@ -12131,6 +12266,8 @@ export default function App() {
               checkBusy={checkBusy}
               onCheckUpdate={checkUpdateNow}
               onOpenUrl={openExternal}
+              onStarRepo={starRepo}
+              onOpenRepo={() => { muteStarNudge(); openExternal(GITHUB_REPO_URL); }}
               autonomy={autonomy}
               onToggleAutonomy={toggleAutonomy}
               appearance={appearance}
@@ -12284,6 +12421,7 @@ export default function App() {
               connected={!current || current.state === "Connected" || current.state === "Reconfirming"}
               sftpWrapRef={sftpWrapRef} sftpCrumbsRef={sftpCrumbsRef}
               sftpListRef={sftpListRef} sftpAnchorRef={sftpAnchorRef} sftpPathRef={sftpPathRef} pushToast={pushToast}
+              sftpNavRef={sftpNavRef}
               sftpPath={sftpPath} sftpPathInput={sftpPathInput}
               sftpEntries={sftpEntries} sftpLoading={sftpLoading} sftpErr={sftpErr}
               sftpSel={sftpSel} sftpHist={sftpHist} sftpFwd={sftpFwd} sftpCursor={sftpCursor}
@@ -12569,8 +12707,8 @@ export default function App() {
                 <button className="toast-act" data-testid="toast-action" title={act.title}
                   onClick={() => { act.run(); setToasts((cur) => cur.filter((x) => x.id !== tt.id)); }}>{act.label}</button>
               )}
-              <button className="toast-x" title={t("关闭通知")} aria-label={t("关闭通知")}
-                onClick={() => setToasts((cur) => cur.filter((x) => x.id !== tt.id))}>×</button>
+              <button className="toast-x" title={tt.onClose ? t("不再提醒") : t("关闭通知")} aria-label={tt.onClose ? t("不再提醒") : t("关闭通知")}
+                onClick={() => { tt.onClose?.(); setToasts((cur) => cur.filter((x) => x.id !== tt.id)); }}>×</button>
             </div>
           );
         })}
@@ -12614,7 +12752,7 @@ export default function App() {
       {sftpMenu && (
         <SftpFileMenu
           sftpMenu={sftpMenu} sftpMenuRef={sftpMenuRef} winW={winW}
-          sftpPathRef={sftpPathRef} setSftpMenu={setSftpMenu} downloadRemote={downloadRemote}
+          sftpPathRef={sftpPathRef} sftpNavRef={sftpNavRef} setSftpMenu={setSftpMenu} downloadRemote={downloadRemote}
           onOpen={(name) => {
             // 与双击/Enter 同源：目录进入、符号链接探明（文件不会显示这一项）
             const e = sftpEntries?.find((x) => x.name === name);

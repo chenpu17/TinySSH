@@ -759,7 +759,7 @@ pub fn run() {
             scan_paste_danger,
             list_host_metadata, list_recent_hosts,
             read_screen, pty_size, send_keys, exec_human, read_host_metrics, read_npu_metrics, read_self_metrics, set_control, delegate_session, session_brief, set_session_goal, read_blocks, read_triggers, save_triggers, read_restore,
-            get_build_time,
+            get_build_time, github_status, github_star,
             check_update, export_diagnostics, updater_info, updater_install,
             agent_model_get, agent_model_set, agent_send, agent_cancel, agent_cancel_model, agent_history,
             shell_capability,

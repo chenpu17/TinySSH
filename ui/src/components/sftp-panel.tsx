@@ -86,7 +86,9 @@ interface FilesPanelProps {
   sftpRowClick: (e: DirEntryS, idx: number, ev: React.MouseEvent) => void;
   sftpActivate: (e: DirEntryS, at?: { x: number; y: number }) => void;
   sftpDownloadSelected: () => Promise<void>;
-  downloadRemote: (rp: string, opts?: { saveAs?: boolean }) => Promise<void>;
+  downloadRemote: (rp: string, opts?: { saveAs?: boolean }) => Promise<boolean>;
+  /** #74 rev：用户导航序号——删除/重命名/新建后的重列只在期间无人导航时进行 */
+  sftpNavRef: { current: number };
   /** #29：右键任意条目（含目录）开动作菜单——重命名/删除对目录同样可用 */
   sftpContextMenu: (e: DirEntryS, ev: React.MouseEvent | React.PointerEvent) => void;
 }
@@ -100,7 +102,7 @@ export function FilesPanel({
   setByPathOpen, setShowHidden, setSftpSaveAs, setSftpSort,
   sftpGoBack, sftpGoFwd, navigateTo, loadDir, pickAndUpload, startDownload,
   sftpListKey, sftpRowClick, sftpActivate, sftpDownloadSelected, downloadRemote,
-  sftpContextMenu,
+  sftpContextMenu, sftpNavRef,
 }: FilesPanelProps) {
   // 触屏长按文件行 → 文件动作菜单（桌面右键的移动端等价物；下载钮等子控件除外）
   const rowLongPress = useLongPress();
@@ -223,7 +225,7 @@ export function FilesPanel({
                 {mkdirOpen && sid && (
                   <SftpMkdirRow sid={sid} sftpPathRef={sftpPathRef} sftpListRef={sftpListRef}
                     connected={connected} loading={sftpLoading} onClose={() => setMkdirOpen(false)}
-                    loadDir={loadDir} pushToast={pushToast} />
+                    loadDir={loadDir} pushToast={pushToast} sftpNavRef={sftpNavRef} />
                 )}
                 {sftpErr && <div className="err" style={{ marginTop: 6 }}>✕ {sftpErr}</div>}
                 {sftpLoading && (
@@ -323,8 +325,9 @@ interface SftpMkdirRowProps {
   onClose: () => void;
   loadDir: (p: string) => Promise<boolean>;
   pushToast: (kind: "ok" | "err" | "info", text: string) => void;
+  sftpNavRef: { current: number };
 }
-function SftpMkdirRow({ sid, sftpPathRef, sftpListRef, connected, loading, onClose, loadDir, pushToast }: SftpMkdirRowProps) {
+function SftpMkdirRow({ sid, sftpPathRef, sftpListRef, connected, loading, onClose, loadDir, pushToast, sftpNavRef }: SftpMkdirRowProps) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   // 请求在途时换会话：提示与重列都不落到另一个会话的浏览器上（与 loadDir 的迟到
@@ -339,11 +342,15 @@ function SftpMkdirRow({ sid, sftpPathRef, sftpListRef, connected, loading, onClo
     const dir = norm(sftpPathRef.current);
     if (!sftpPathRef.current) return;
     setBusy(true);
+    const navAt = sftpNavRef.current;
     try {
       await invoke("sftp_mkdir", { sid: s, dir, name: n });
       if (sidNow.current !== s) return;
       onClose();
       pushToast("ok", t("已创建文件夹 {0}", n));
+      // #74 rev：请求在途期间用户已导航就别再自取号重列——否则新导航的在途结果
+      // 会被本次刷新作废（浏览面被拽回旧目录）
+      if (sftpNavRef.current !== navAt) return;
       // 重列的是**此刻**所在的目录：请求在途时用户已导航到别处的话不把人拽回去
       const cur = sftpPathRef.current;
       const ok = !!cur && (await loadDir(cur));
@@ -551,17 +558,19 @@ interface SftpFileMenuProps {
   sftpMenuRef: { current: HTMLDivElement | null };
   winW: number;
   sftpPathRef: { current: string };
+  /** #74 rev：用户导航序号——操作在途期间有人导航时放弃成功后的重列 */
+  sftpNavRef: { current: number };
   setSftpMenu: (v: { name: string; x: number; y: number; isDir?: boolean; kind?: string | null } | null) => void;
   /** 进目录/探明链接（宿主 sftpActivate：与双击/Enter 同一语义）——触屏没有双击，
    *  菜单必须自带这一项，否则目录行在手机上只能选中、打不开 */
   onOpen: (name: string) => void;
-  downloadRemote: (rp: string, opts?: { saveAs?: boolean }) => Promise<void>;
+  downloadRemote: (rp: string, opts?: { saveAs?: boolean }) => Promise<boolean>;
   pushToast: (kind: "ok" | "err" | "info", text: string) => void;
   sid: string | null;
   loadDir: (p: string) => Promise<boolean>;
 }
 export function SftpFileMenu({
-  sftpMenu, sftpMenuRef, winW, sftpPathRef, setSftpMenu, onOpen, downloadRemote, pushToast, sid, loadDir,
+  sftpMenu, sftpMenuRef, winW, sftpPathRef, sftpNavRef, setSftpMenu, onOpen, downloadRemote, pushToast, sid, loadDir,
 }: SftpFileMenuProps) {
   const [delArm, setDelArm] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -585,11 +594,13 @@ export function SftpFileMenu({
   const doDelete = async () => {
     if (!sid || busy) return;
     setBusy(true);
+    const navAt = sftpNavRef.current;
     try {
       await invoke("sftp_delete", { sid, path: full });
       setSftpMenu(null);
       pushToast("ok", t("已删除 {0}", menuName));
-      void loadDir(sftpPathRef.current);
+      // #74 rev：在途期间用户已导航则不重列（自取号会作废新导航的在途结果）
+      if (sftpNavRef.current === navAt) void loadDir(sftpPathRef.current);
     } catch (err) {
       // 失败不关菜单：如实报因（目录非空/权限不足等），武装态收回让用户重新决定
       setBusy(false); setDelArm(false);
@@ -600,11 +611,13 @@ export function SftpFileMenu({
     const n = newName.trim();
     if (!sid || busy || !n || n === menuName) { setRenaming(false); return; }
     setBusy(true);
+    const navAt = sftpNavRef.current;
     try {
       await invoke("sftp_rename", { sid, path: full, newName: n });
       setSftpMenu(null);
       pushToast("ok", t("已重命名为 {0}", n));
-      void loadDir(sftpPathRef.current);
+      // 同上：期间有人导航就交给新导航，不回拽浏览面
+      if (sftpNavRef.current === navAt) void loadDir(sftpPathRef.current);
     } catch (err) {
       setBusy(false);
       pushToast("err", friendlyError(err));

@@ -266,6 +266,76 @@ module.exports = {
     ck.check(`手动检测回「已是最新（v${pkgVer}）」toast`,
       await page.evaluate((v) => [...document.querySelectorAll(".toast")].some((t) => t.textContent.includes(`已是最新（v${v}）`)), pkgVer));
 
+    // GitHub 加星（关于卡）：仓库路径可见 + 打开入口；演示域默认没有本机 gh，
+    // 一键加星如实退到「打开仓库 / 关闭」提醒，文案里带仓库路径。
+    ck.check("关于卡有 GitHub 仓库入口、一键加星与仓库路径",
+      await page.evaluate(() => {
+        const row = document.querySelector("[data-testid=about-github]");
+        return !!document.querySelector("[data-testid=about-github-open]")
+          && !!document.querySelector("[data-testid=about-github-star]")
+          && (row?.textContent ?? "").includes("github.com/chenpu17/TinySSH");
+      }));
+    await page.click("[data-testid=about-github-star]");
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll(".toast")].some((t) => t.textContent.includes("GitHub CLI")),
+      null, { timeout: 5000 });
+    const starToast = await page.evaluate(() => {
+      const el = [...document.querySelectorAll(".toast")].find((t) => t.textContent.includes("GitHub CLI"));
+      return el ? el.textContent : "";
+    });
+    ck.check("无 gh 时一键加星给提醒：带仓库路径与「打开 GitHub」动作",
+      starToast.includes("github.com/chenpu17/TinySSH") && starToast.includes("打开 GitHub"), starToast);
+    ck.check("提醒的 × 语义是「不再提醒」",
+      await page.evaluate(() => {
+        const el = [...document.querySelectorAll(".toast")].find((t) => t.textContent.includes("GitHub CLI"));
+        return el?.querySelector(".toast-x")?.getAttribute("title") === "不再提醒";
+      }));
+    ck.check("加星提醒可关闭（toast ×）", await page.evaluate(() => {
+      const el = [...document.querySelectorAll(".toast")].find((t) => t.textContent.includes("GitHub CLI"));
+      el?.querySelector(".toast-x")?.click();
+      return !!el;
+    }));
+    await page.waitForFunction(() =>
+      ![...document.querySelectorAll(".toast")].some((t) => t.textContent.includes("GitHub CLI")),
+      null, { timeout: 3000 });
+    ck.check("关闭提醒后永久静默（ui.starNudge.off=1）",
+      await page.evaluate(() => localStorage.getItem("ui.starNudge.off") === "1"));
+
+    // 失败是偶发的：错误 toast 的 × 只关本条、不得永久静默（否则「每版本一次」
+    // 的提醒被一次网络抖动吞掉）
+    await page.evaluate(() => {
+      localStorage.removeItem("ui.starNudge.off");
+      window.__demoInvoke?.("demo_github_state", { starStatus: "failed", starMessage: "网络错误" });
+    });
+    await page.click("[data-testid=about-github-star]");
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll(".toast")].some((t) => t.textContent.includes("加星失败")),
+      null, { timeout: 5000 });
+    const failToast = await page.evaluate(() => {
+      const el = [...document.querySelectorAll(".toast")].find((t) => t.textContent.includes("加星失败"));
+      return el ? { text: el.textContent, title: el.querySelector(".toast-x")?.getAttribute("title") } : null;
+    });
+    ck.check("加星失败如实报因且 × 不是「不再提醒」",
+      !!failToast && failToast.text.includes("网络错误") && failToast.title !== "不再提醒",
+      JSON.stringify(failToast));
+    await page.evaluate(() => {
+      [...document.querySelectorAll(".toast")].find((t) => t.textContent.includes("加星失败"))
+        ?.querySelector(".toast-x")?.click();
+    });
+    ck.check("关掉失败提示不永久静默",
+      await page.evaluate(() => localStorage.getItem("ui.starNudge.off") !== "1"));
+
+    // 已登录 → 一键加星成功：致谢 toast + 自动静默后续提醒
+    await page.evaluate(() => window.__demoInvoke?.("demo_github_state", { status: "ready", starStatus: "starred" }));
+    await page.click("[data-testid=about-github-star]");
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll(".toast")].some((t) => t.textContent.includes("已加星")),
+      null, { timeout: 5000 });
+    ck.check("有已登录 gh 时一键加星成功：致谢并静默后续提醒",
+      await page.evaluate(() => localStorage.getItem("ui.starNudge.off") === "1"));
+    // 复位，避免影响后续「关闭设置」等无关断言
+    await page.evaluate(() => window.__demoInvoke?.("demo_github_state", { status: "gh_missing", starStatus: "gh_missing" }));
+
     // 关闭
     await page.click("[data-testid=settings-close]");
     await page.waitForTimeout(500);

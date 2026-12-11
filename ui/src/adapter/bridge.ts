@@ -76,6 +76,9 @@ interface CmdArgs {
   debug_subscriptions: undefined;
   output_activity: undefined;
   open_url: { url: string };
+  // GitHub 加星：状态查询 / 一键加星（复用本机 gh；无参——仓库名是后端常量）
+  github_status: undefined;
+  github_star: undefined;
   set_system_bars_light: { light: boolean };
   // 移动端外接键盘探测（USB/蓝牙/OTG）：无参，true=硬件键盘在线（辅助键条隐藏、
   // 连上后允许自动聚焦终端）；桌面装配不会调用。
@@ -240,6 +243,8 @@ interface CmdRet {
   debug_subscriptions: wire.DebugSubscriptions;
   output_activity: wire.OutputActivity[];
   open_url: void;
+  github_status: "ready" | "gh_missing" | "gh_unauthenticated" | "gh_unavailable";
+  github_star: { status: "starred" | "gh_missing" | "gh_unauthenticated" | "failed"; message: string | null };
   set_system_bars_light: void;
   has_hardware_keyboard: boolean;
   set_auto_orientation: void;

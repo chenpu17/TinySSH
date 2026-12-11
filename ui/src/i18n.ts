@@ -1766,6 +1766,8 @@ const EN: Record<string, string> = {
   "{0} 个目录": "{0} directories",
   "{0} 个特殊文件": "{0} special files",
   "已开始下载 {0} 个文件；{1}不支持直接下载": "Started downloading {0} files; {1} cannot be downloaded directly",
+  "已发起 {0}/{1} 个文件，失败项见传输队列；{2}不支持直接下载":
+    "Started {0} of {1} files; see the transfer queue for failures; {2} cannot be downloaded directly",
   "{0}不支持直接下载——请进入目录选择其中的文件": "{0} cannot be downloaded directly — enter the directory and select the files",
   "、": ", ",
   "监听地址不能为空（默认 127.0.0.1）": "Listen address required (default 127.0.0.1)",
@@ -2021,6 +2023,23 @@ const EN: Record<string, string> = {
   // —— 主机重名防呆（UX2-2）——
   "已存在同名主机「{0}」——请换一个名称，或删除旧条目后再建": "A host named \"{0}\" already exists — pick another name, or delete the old entry first",
   "同一地址和端口已有主机「{0}」——如需同一台机器请直接使用该条目": "Another host already uses the same address and port ({0}) — use that entry for the same machine",
+  // —— GitHub 加星（关于卡 + 启动提醒）——
+  "打开 GitHub 仓库": "Open GitHub repository",
+  "一键加星": "Star on GitHub",
+  "复用本机已登录的 gh，不打开浏览器": "Reuse the locally signed-in gh — no browser needed",
+  "喜欢的话给个项目加个星；检测到已登录的 GitHub CLI 时可直接加星，不必打开浏览器。":
+    "If you like the project, give it a star. With a signed-in GitHub CLI, you can star it right here — no browser needed.",
+  "如果 TinySSH 对你有帮助，点一下给 GitHub 加个星": "If TinySSH helps you, give it a star on GitHub",
+  "如果 TinySSH 对你有帮助，去 GitHub 加个星：{0}": "If TinySSH helps you, give it a star on GitHub: {0}",
+  "加星": "Star",
+  "打开 GitHub": "Open GitHub",
+  "已加星，谢谢支持": "Starred — thank you for the support",
+  "未检测到已登录的 GitHub CLI，可在浏览器里加星：{0}": "No signed-in GitHub CLI found; you can star it in the browser: {0}",
+  "已安装 GitHub CLI 但未登录——在终端运行 gh auth login 后可直接加星；也可在浏览器打开：{0}":
+    "GitHub CLI is installed but not signed in — run `gh auth login` in a terminal to star right here, or open it in the browser: {0}",
+  "加星失败：{0}": "Failed to star: {0}",
+  "原因未知": "unknown reason",
+  "不再提醒": "Don't remind me again",
 };
 
 export const LOCALE_OPTIONS: { id: Locale; label: string }[] = [

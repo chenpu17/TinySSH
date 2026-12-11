@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   APP_VERSION,
-  APPEARANCES, FONT_DEFAULT, FONT_MAX, FONT_MIN, PALETTES, SETTINGS_CATS,
+  APPEARANCES, FONT_DEFAULT, FONT_MAX, FONT_MIN, GITHUB_REPO_URL, PALETTES, SETTINGS_CATS,
   friendlyError,
   settingsCatIcon, settingsCatLabel,
   TERM_CURSOR_STYLES, TERM_FONTS, TERM_LETTER_SPACINGS, TERM_LINE_HEIGHTS, TERM_LINE_HEIGHT_DEFAULT,
@@ -184,6 +184,10 @@ interface SettingsPanelProps {
   onCheckUpdate: () => void;
   // KI-063：打开外部链接的唯一入口（宿主统一弹失败 toast，不再静默 catch）
   onOpenUrl: (url: string) => void;
+  /** GitHub 加星：复用本机已登录的 gh，不打开浏览器（失败自动退到打开仓库提醒）。 */
+  onStarRepo: () => void;
+  /** 打开仓库并静默后续加星提醒（与 toast「打开 GitHub」动作同语义）。 */
+  onOpenRepo: () => void;
   // 外观与字号/缩放
   appearance: Appearance;
   changeAppearance: (a: Appearance) => void;
@@ -329,7 +333,7 @@ interface SettingsPanelProps {
 
 export function SettingsPanel({
   settingsCat, switchSettingsCat, closeSettings, settingsPanelRef, appVersion, buildTime, locale, onChangeLocale,
-  updateInfo, diagBusy, onExportDiagnostics, updaterCap, updaterBusy, onAutoUpdate, checkBusy, onCheckUpdate, onOpenUrl,
+  updateInfo, diagBusy, onExportDiagnostics, updaterCap, updaterBusy, onAutoUpdate, checkBusy, onCheckUpdate, onOpenUrl, onStarRepo, onOpenRepo,
   appearance, changeAppearance, palette, changePalette, fontSize, changeFontSize, zoomLevel,
   uiFontScale, changeUiFontScale, uiDensity, changeUiDensity, focusMetrics, onChangeFocusMetrics,
   autoRotate, onChangeAutoRotate,
@@ -1297,6 +1301,27 @@ env: TINYSSH_TOKEN=<TOKEN>  TINYSSH_MCP_URL=${mcp.endpoint || "http://127.0.0.1:
                     {inTauri ? "" : t("（浏览器演示模式）")}
                   </div>
                   <div data-testid="about-author">{t("作者：陈普")}</div>
+                  {/* GitHub 加星：有已登录的 gh 时一键加星（不开浏览器）；没有时
+                      一键加星退到「打开仓库 / 关闭」提醒。移动端没有 gh，只留仓库入口。 */}
+                  <div data-testid="about-github" style={{ marginTop: 4 }}>
+                    <button className="ghost" data-testid="about-github-open" title={GITHUB_REPO_URL}
+                      onClick={onOpenRepo}>
+                      {t("打开 GitHub 仓库")}
+                    </button>
+                    {!isMobilePlatform() && (
+                      <button className="ghost" data-testid="about-github-star" style={{ marginLeft: 8 }}
+                        title={t("复用本机已登录的 gh，不打开浏览器")} onClick={onStarRepo}>
+                        {t("一键加星")}
+                      </button>
+                    )}
+                    <span className="dim" data-testid="about-github-url"
+                      style={{ marginLeft: 8, fontSize: "calc(11px * var(--ui-font-scale))" }}>
+                      {GITHUB_REPO_URL.replace(/^https:\/\//, "")}
+                    </span>
+                  </div>
+                  <div className="dim" data-testid="about-github-hint">
+                    {t("喜欢的话给个项目加个星；检测到已登录的 GitHub CLI 时可直接加星，不必打开浏览器。")}
+                  </div>
                   <div className="dim">{t("本地优先的 SSH 客户端：终端、主机库与凭据都留在本机。")}</div>
                   <div className="dim">{t("凭据以加密形式存于本机凭据库，界面与日志只显示指纹。")}</div>
                   {/* 发布轮：有新版才出现的更新行（demo 域 check_update 恒 hasUpdate=false） */}
