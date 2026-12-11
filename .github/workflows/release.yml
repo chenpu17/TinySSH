@@ -16,6 +16,9 @@ on:
 
 permissions:
   contents: write
+  # summary 作业经 jobs API 读本 run 各档耗时；不显式声明会在
+  # 「指定了 permissions」时被置 none 而 403。
+  actions: read
 
 # 不设 concurrency：同 tag 重打后新旧 run 并行跑，Release 侧靠
 # create||edit + upload --clobber 收敛到最新构建；并发组反而会让新 run
@@ -24,7 +27,12 @@ permissions:
 jobs:
   # tag 不触发 ci.yml（CI 只监听 main/PR），所以发布必须自带测试门：
   # 编译绿 ≠ 可发布，尤其 core/审批/传输这类跨 crate 改动。这里跑与
-  # tier1 同构的 fmt + 单元测试 + 前端构建；完整 UI specs 仍由 PR 档覆盖。
+  # tier1 同构的 fmt + 单元测试 + 前端构建。
+  #
+  # R03 发布门禁：verify 之外，gate_windows / gate_ui / gate_e2e 三档与构建
+  # 并行跑，release 作业要求**本 run 同一 SHA** 的五档全部成功才允许上传。
+  # 不同 SHA 的成功 run 不参与判定（needs 只认本 run），所以「上一次绿、
+  # 这一次红」不会被旧结果顶替；失败档位各自独立成 job，红在哪档一眼可见。
   verify:
     name: verify · fmt + unit tests + ui build
     runs-on: ubuntu-24.04
@@ -44,6 +52,114 @@ jobs:
       - run: cargo test -p session-api --features ts --test wire_codegen -- --test-threads=1
       - run: npm ci && npm run build
         working-directory: ui
+
+  # ── 发布质量门（R03）────────────────────────────────────────────────────
+  # 三档与 build/android 并行，不串行等待：失败定位互不遮蔽，墙钟取决于
+  # 最长的一档（构建），门禁本身几乎不增加总时长。
+  gate_windows:
+    name: gate · windows 全 workspace
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: ui/package-lock.json }
+      - run: npm ci
+        working-directory: ui
+      - run: npm run build
+        working-directory: ui
+      # 与 ci.yml 的 windows 作业同构（-j 4 避免页面文件耗尽）。
+      - name: cargo test（失败尾部写 summary + 注解）
+        shell: pwsh
+        run: |
+          cargo test --workspace -j 4 2>&1 | Tee-Object -FilePath test.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Add-Content $env:GITHUB_STEP_SUMMARY '### gate · windows cargo test tail'
+            Add-Content $env:GITHUB_STEP_SUMMARY '```'
+            Get-Content test.log -Tail 250 | Add-Content $env:GITHUB_STEP_SUMMARY
+            Add-Content $env:GITHUB_STEP_SUMMARY '```'
+            $lines = Get-Content test.log
+            $hit = $lines | Select-String -Pattern 'failures:|panicked at|test result: FAILED|error\['
+            $tail = @($hit | Select-Object -First 20 | ForEach-Object { $_.Line })
+            if (-not $tail -or $tail.Count -eq 0) { $tail = @($lines | Select-Object -Last 20) }
+            $chunk = ''; $n = 0
+            foreach ($l in $tail) {
+              if (($chunk + ' ' + $l).Length -gt 230) {
+                Write-Host "::error::GATE-WIN $chunk"
+                $chunk = ''; $n++; if ($n -ge 10) { break }
+              }
+              $chunk = ($chunk + ' ' + $l).Trim()
+            }
+            if ($chunk -and $n -lt 10) { Write-Host "::error::GATE-WIN $chunk" }
+            exit $code
+          }
+
+  gate_ui:
+    name: gate · UI specs 全量
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: ui/package-lock.json }
+      - run: npm ci
+        working-directory: ui
+      - run: cargo test --workspace --exclude tinyssh-app
+      # 浏览器版本与 vendored playwright-core 对齐（理由见 ci.yml tier2）。
+      - run: npx -y "playwright@$(node -p 'require("playwright-core/package.json").version')" install chromium
+        working-directory: ui
+      - name: dev server + 全量 specs
+        working-directory: ui
+        run: |
+          set -o pipefail
+          npm run dev -- --port 5183 > dev.log 2>&1 &
+          DEV_PID=$!
+          trap 'kill "$DEV_PID" 2>/dev/null || true' EXIT
+          ok=0
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:5183 > /dev/null; then ok=1; break; fi
+            sleep 1
+          done
+          [ "$ok" = 1 ] || { echo "::error::GATE-UI dev server 30s 内未就绪"; cat dev.log; exit 1; }
+          npm test 2>&1 | tee test.log
+
+  gate_e2e:
+    name: gate · 真实 sshd + tmux e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # 夹具启动抖动（KI-156/162：sshd not ready after 30s）只重试夹具本身，
+      # 测试失败一律不重跑——不把红测试改绿。
+      - name: 启动 docker sshd 夹具（仅夹具重试 3 次）
+        run: |
+          ok=0
+          for i in 1 2 3; do
+            if bash scripts/dev-sshd.sh; then ok=1; break; fi
+            echo "::warning::sshd 夹具启动失败（第 $i 次），仅重试夹具"
+            sleep 5
+          done
+          [ "$ok" = 1 ] || { echo "::error::GATE-E2E sshd 夹具三次启动失败（夹具问题，未执行测试）"; exit 1; }
+      # --no-fail-fast：一次拿到完整红名单（理由见 ci.yml tier3）。
+      - name: e2e 全量
+        run: TINYSSH_E2E_SSHD=1 cargo test --workspace --exclude tinyssh-app --no-fail-fast 2>&1 | tee e2e.log
+      - name: 失败尾部进 summary
+        if: failure()
+        run: |
+          [ -f e2e.log ] || exit 0
+          printf '### gate · e2e tail\n```\n' >> "$GITHUB_STEP_SUMMARY"
+          tail -n 200 e2e.log >> "$GITHUB_STEP_SUMMARY"
+          printf '```\n' >> "$GITHUB_STEP_SUMMARY"
 
   build:
     name: ${{ matrix.label }}
@@ -638,13 +754,37 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [build, android]
-    # always()：android 被 secrets_probe 跳过（或失败）时也不得吞掉桌面发布——
-    # PC 是主链路。真正的底线是 build 三平台成功（失败则不发 Release）。
-    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success'
+    needs: [verify, build, android, gate_windows, gate_ui, gate_e2e]
+    # 发布门禁（R03）：verify + gate_windows + gate_ui + gate_e2e 必须全部
+    # success，且 build 三平台成功；任一红 = 不上传、不替换已有产物。
+    # needs 只解析本次 run 的结果，跨 run 的旧绿不参与——「不同 SHA 的成功
+    # run 顶替本次红」在结构上不可能发生。android 是可选档（secrets 未配时
+    # 整体 skipped），不阻断桌面发布；always() 保证 build 红时 release 仍能
+    # 被调度到并明确失败，而不是被 needs 静默跳过。
+    if: >
+      always() && startsWith(github.ref, 'refs/tags/v')
+      && needs.verify.result == 'success'
+      && needs.build.result == 'success'
+      && needs.gate_windows.result == 'success'
+      && needs.gate_ui.result == 'success'
+      && needs.gate_e2e.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: 门禁结果复核（上传前再确认一次同 SHA 全绿）
+        env:
+          VERIFY: ${{ needs.verify.result }}
+          BUILD: ${{ needs.build.result }}
+          GATE_WINDOWS: ${{ needs.gate_windows.result }}
+          GATE_UI: ${{ needs.gate_ui.result }}
+          GATE_E2E: ${{ needs.gate_e2e.result }}
+        run: |
+          echo "SHA=$GITHUB_SHA"
+          for pair in "verify:$VERIFY" "build:$BUILD" "gate_windows:$GATE_WINDOWS" "gate_ui:$GATE_UI" "gate_e2e:$GATE_E2E"; do
+            name="${pair%%:*}"; res="${pair#*:}"
+            echo "$name=$res"
+            [ "$res" = "success" ] || { echo "::error::GATE $name=$res，禁止上传产物"; exit 1; }
+          done
       - uses: actions/download-artifact@v4
         with: { pattern: "dist-*", merge-multiple: true, path: rel }
       - name: 合并更新清单（updater-frag-* → latest.json；无片段如实跳过）
@@ -779,4 +919,97 @@ jobs:
           for c in chunk_*; do
             msg=$(cat "$c" | tr '\n' ' ' | cut -c1-240)
             echo "::error::GH-REL $msg"
+          done
+
+  # ── 门禁摘要（R03）：SHA、各档结果、耗时、失败类别与未运行档位 ──────────
+  # 用户与维护者只看 run 页即可判断「能不能发、红在哪一档、是不是夹具/环境」。
+  # 注解（::error::GATE）匿名读者也能在 run 页看到，日志 404 时仍可定位档位。
+  summary:
+    name: 门禁摘要
+    needs: [verify, build, android, gate_windows, gate_ui, gate_e2e, release]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: 汇总各档结果与耗时
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          EVT: ${{ github.event_name }}
+          VERIFY: ${{ needs.verify.result }}
+          BUILD: ${{ needs.build.result }}
+          ANDROID: ${{ needs.android.result }}
+          GATE_WINDOWS: ${{ needs.gate_windows.result }}
+          GATE_UI: ${{ needs.gate_ui.result }}
+          GATE_E2E: ${{ needs.gate_e2e.result }}
+          RELEASE: ${{ needs.release.result }}
+        run: |
+          set -o pipefail
+          {
+            echo "## 发布门禁摘要"
+            echo ""
+            echo "- 事件：\`$EVT\` · ref：\`$REF\`"
+            echo "- SHA：\`$SHA\`（本 run 所有档位都是这一提交；跨 run 的旧结果不参与判定）"
+            echo ""
+            echo "| 档位 | 结果 | 失败定位提示 |"
+            echo "|---|---|---|"
+            echo "| verify（fmt + 单元 + ui build） | ${VERIFY} | 构建/lint 层；先看 clippy/fmt 日志 |"
+            echo "| build（三平台产物） | ${BUILD} | 平台构建或启动冒烟；日志缺失时按环境抖动重跑同 SHA |"
+            echo "| gate · windows 全 workspace | ${GATE_WINDOWS} | 代码/测试竞态优先；0xC0000142 等启动错或 \`lost communication\` 属环境抖动，重跑同 SHA |"
+            echo "| gate · UI specs 全量 | ${GATE_UI} | 先看随机列与 spec 名；负载/时序抖动重跑同 SHA，不改断言语义 |"
+            echo "| gate · 真实 sshd + tmux e2e | ${GATE_E2E} | 先区分夹具（\`sshd not ready\`/docker）与真实缺陷；夹具问题不推断产品回归 |"
+            echo "| android（可选，secrets 未配则 skipped） | ${ANDROID} | APK 签名/16KB/版本号；不阻断桌面发布 |"
+            echo "| GitHub Release | ${RELEASE} | 仅 tag 且上述必需档全绿才会走到这里 |"
+            echo ""
+            echo "**判定规则**：必需档 = verify / build / gate_windows / gate_ui / gate_e2e；"
+            echo "任一非 success，Release 作业不上传、不替换任何已有产物。"
+            echo ""
+            echo "### 各档耗时（jobs API）"
+            echo ""
+            echo "| 作业 | 状态 | 耗时 |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" > jobs.json 2>/dev/null; then
+            jq -r '
+              def dur:
+                if (.started_at and .completed_at) then
+                  (((.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601))) as $s
+                  | (($s / 60 | floor | tostring) + "m" + (($s % 60) | tostring) + "s")
+                else "—" end;
+              .jobs[]
+              | "| \(.name) | \(.conclusion // .status) | \(dur) |"
+            ' jobs.json >> "$GITHUB_STEP_SUMMARY" || echo '（jobs API 解析失败，耗时见 run 页面）' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '（jobs API 不可读，耗时见 run 页面）' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          {
+            echo ""
+            echo "### 未运行 / 跳过档位"
+            echo ""
+            missing=""
+            for pair in "verify:$VERIFY" "build:$BUILD" "android:$ANDROID" \
+                        "gate_windows:$GATE_WINDOWS" "gate_ui:$GATE_UI" \
+                        "gate_e2e:$GATE_E2E" "release:$RELEASE"; do
+              name="${pair%%:*}"; res="${pair#*:}"
+              case "$res" in
+                success|failure|cancelled) ;;
+                *) missing="$missing \`$name=$res\`" ;;
+              esac
+            done
+            if [ -n "$missing" ]; then echo "$missing"; else echo "无（全部档位已执行）"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # 失败档位写注解：日志 404 时仍能公开定位档位与分类。
+          for pair in "verify:$VERIFY" "build:$BUILD" "gate_windows:$GATE_WINDOWS" \
+                      "gate_ui:$GATE_UI" "gate_e2e:$GATE_E2E"; do
+            name="${pair%%:*}"; res="${pair#*:}"
+            case "$res" in
+              success) ;;
+              *) echo "::error::GATE $name=$res（SHA $SHA；分类见 run summary）" ;;
+            esac
           done

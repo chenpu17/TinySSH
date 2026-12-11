@@ -38,6 +38,32 @@ CARGO_BUILD_JOBS=4 bash scripts/dist-portable.sh   # 低内存机限并行
 # 或直接：npm run build --prefix ui && cargo build --release -p tinyssh-app
 ```
 
+## 发布质量门禁（R03）
+
+tag 触发的 `release.yml` 在构建之外自带同 SHA 门禁，任一必需档红即**不上传、不替换**
+Release 产物（`release` 作业的 `if` 与上传前的复核步骤双重拦截）：
+
+| 档位 | 内容 | 失败定位 |
+| --- | --- | --- |
+| `verify` | fmt + 除桌面壳外全 crate 单元测试 + ui build | 编译 / lint 层 |
+| `build` | Windows / macOS / Linux 产物 + 启动冒烟 | 平台构建或运行期启动 |
+| `gate_windows` | Windows 全 workspace `cargo test -j 4` | 代码或测试竞态；`0xC0000142` / runner 失联属环境抖动 |
+| `gate_ui` | UI specs 全量（demo + chromium） | spec 名与随机列；负载抖动重跑同 SHA |
+| `gate_e2e` | docker sshd + 真实 tmux e2e | 先区分夹具（`sshd not ready`）与真实缺陷 |
+
+- 三档门禁与构建**并行**跑，总墙钟取决于最长的构建档；`needs` 只解析本 run，
+  跨 run 的旧绿不能顶替本次红。
+- `gate_e2e` 只对**夹具启动**重试 3 次，测试失败不重跑（不把红测试改绿）。
+- `summary` 作业（`if: always()`）把 SHA、各档结果、耗时与失败分类写进 run summary，
+  并对失败档位发 `::error::GATE` 注解——job 日志 404 时仍能公开定位档位。
+- 手动演练：`workflow_dispatch` 只产 artifacts、不发 Release，用于在正式打 tag 前
+  验证门禁本身。
+
+证据（v1.1.4 基线）：main `2ef138b` 的 [run 48498955546](https://github.com/chenpu17/TinySSH/actions/runs/48498955546)
+首跑 Windows job 失败且日志 API 404，**同 SHA attempt 2 全绿**（Windows 47m，
+fmt/clippy/单元 2m38s），佐证首跑为 runner 环境抖动而非静林主题引入的回归；该次 UI/e2e
+档按 push 事件设计跳过，由新增的 tag 门禁覆盖。
+
 ## 发布前核查清单（每版必跑）
 
 1. **导入表核查（每版必跑）**：对 exe 解析 PE 导入表（`objdump -p` 或 python 结构化解析

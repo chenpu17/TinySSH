@@ -4,15 +4,18 @@
 [![release](https://img.shields.io/github/v/release/chenpu17/TinySSH)](https://github.com/chenpu17/TinySSH/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**A human–AI collaborative terminal.** An SSH client, a first-class local terminal, and an embedded AI agent in one app — Windows, macOS, Linux, and Android (SSH + tmux). The agent kernel is the sister project [TinyAgent](https://github.com/chenpu17/TinyAgent); TinySSH wires it to real sessions behind approvals, audit, and explicit control hand-off.
+**A modern SSH client that feels like home.** Fast connections, reliable workspace restore, a first-class local terminal, SFTP, and multi-host monitoring — Windows, macOS, Linux, and Android (SSH + tmux). An optional embedded AI agent, powered by the sister project [TinyAgent](https://github.com/chenpu17/TinyAgent), can take tasks behind approvals, audit, and explicit control hand-off.
 
 **English** · [中文](README.zh-CN.md) · [Website](https://chenpu17.github.io/TinySSH/)
 
-Built for developers who juggle a few to a dozen servers: connections that just work, a terminal that feels right, files when you need them, and an agent you can hand tasks to — without handing over your keys.
+Built for developers who juggle a few to a dozen servers: connections that just work, a terminal that feels right, the workspace you left behind, files when you need them — and, only if you want it, an agent you can hand tasks to without handing over your keys.
 
 ## Why
 
-- **One approval chain for everyone.** An agent command walks the same dangerous-pattern gate as a human pasting `rm -rf /`. Transfers are always approved, one by one.
+- **SSH first.** Quick connect (including pasting an `ssh user@host -p 2222` command), `~/.ssh/config` import, jump hosts, port forwarding, TOFU fingerprint checks, and 2FA — a complete client without configuring the agent.
+- **Your workspace comes back.** Tabs, splits, tmux bindings, and encrypted scrollback snapshots survive restarts, reconnects, and WebView reloads.
+- **A terminal that feels right.** Unicode 11 widths, OSC 133 command blocks, 18 themes, 13 terminal fonts, and a local terminal that is a first-class citizen.
+- **Optional AI, one approval chain for everyone.** An agent command walks the same dangerous-pattern gate as a human pasting `rm -rf /`. Transfers are always approved, one by one.
 - **Explicit control hand-off.** The agent only drives a session after you delegate; take over with one click anytime.
 - **Autonomy is opt-in and visible.** A per-session switch skips per-item approvals but keeps hard blocks on dangerous patterns and transfers, banners its state, and has a kill switch. Memory-only — a restart revokes it.
 - **Everything is recorded.** Encrypted execution records (including refusals), kept 30 days, queryable by you *and* the agent, on a two-layer swim-lane timeline.
@@ -21,7 +24,7 @@ Built for developers who juggle a few to a dozen servers: connections that just 
 | | TinySSH | Classic SSH (XShell, Termius…) | AI terminals (Warp…) |
 |---|---|---|---|
 | License | Apache-2.0 | usually proprietary | usually proprietary |
-| Scope | SSH + local + files + monitoring | SSH-centric | local-first shell |
+| Scope | SSH + local + files + monitoring (AI optional) | SSH-centric | local-first shell |
 | Agent operates your servers | yes — approvals + audit + hand-off | no | rarely per-action approved |
 | Extensibility | built-in MCP server (24 tools) | plugins | limited |
 
@@ -42,7 +45,7 @@ Each release also ships the `tinyssh` CLI and `SHA256SUMS.txt`. Windows is the p
 
 No code-signing certificate is behind these builds, so the OS warns on first launch. The app is fine — it needs a one-time approval:
 
-- **macOS** — drag `TinySSH.app` into `/Applications`, then **right-click → Open → Open** (not double-click). Or System Settings → Privacy & Security → **Open Anyway**, or `xattr -cr /Applications/TinySSH.app`. A Keychain prompt may follow (the vault's master key lives there) — choose Allow.
+- **macOS** — drag `TinySSH.app` into `/Applications`, then **right-click → Open → Open** (not double-click). Or use System Settings → Privacy & Security → **Open Anyway**. A Keychain prompt may follow (the vault's master key lives there) — choose Allow.
 - **Windows** — SmartScreen: **More info → Run anyway**.
 - **Linux** — no quarantine; the `.deb` installs and the `.tar.gz` just unpacks.
 
@@ -103,6 +106,8 @@ TINYSSH_E2E_SSHD=1 cargo test --workspace
 ## Docs & contributing
 
 Design docs are in Chinese: [L0 system design](docs/architecture/l0-system-design.md) · [L1 component design](docs/architecture/l1-component-design.md) · [PRD](docs/prd.md) · [UX-R1 refactor](docs/ux/ssh-client-ux-refactor.md) · [known issues](docs/known-issues.md).
+
+User docs: [FAQ](docs/faq.md) · [migration guide](docs/migration.md) · [security policy](SECURITY.md) · [contributing](CONTRIBUTING.md).
 
 PRs welcome — CI must stay green (fmt, clippy, tests on both runners). Commit messages: a dense one-line Chinese summary. For architecture decisions read L0/L1 first; cross-crate contract changes need an ADR. The embedded agent is [TinyAgent](https://github.com/chenpu17/TinyAgent), consumed as a git dependency pinned by revision.
 

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞（私密报告）
+    url: https://github.com/chenpu17/TinySSH/security/advisories/new
+    about: 不要在公开 issue 里放漏洞细节、利用代码或任何凭据。
+  - name: 常见问题与迁移指南
+    url: https://github.com/chenpu17/TinySSH/blob/main/docs/faq.md
+    about: 安装、未签名提示、更新、SSH Config 导入、tmux 恢复等常见问题。
+  - name: 参与贡献
+    url: https://github.com/chenpu17/TinySSH/blob/main/CONTRIBUTING.md
+    about: 开发环境、测试门禁、代码约定与 PR 说明。

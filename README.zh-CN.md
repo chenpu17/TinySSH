@@ -4,15 +4,18 @@
 [![release](https://img.shields.io/github/v/release/chenpu17/TinySSH)](https://github.com/chenpu17/TinySSH/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**人机协同终端。** SSH 客户端 + 一等公民本地终端 + 内置 AI Agent，一个应用搞定——Windows、macOS、Linux，以及 Android（SSH + tmux）。Agent 内核是姊妹项目 [TinyAgent](https://github.com/chenpu17/TinyAgent)；TinySSH 把它接到真实会话上，全程有审批、审计与显式的控制权交接。
+**一款值得每天使用的现代 SSH 客户端。** 连接开箱即用、现场可靠恢复、一等公民本地终端、SFTP 与多机监控——Windows、macOS、Linux，以及 Android（SSH + tmux）。内置 AI Agent 为可选项，内核是姊妹项目 [TinyAgent](https://github.com/chenpu17/TinyAgent)；启用后全程有审批、审计与显式的控制权交接。
 
 [English](README.md) · **中文** · [品牌主页](https://chenpu17.github.io/TinySSH/)
 
-为同时打理几台到十几台服务器的开发者而做：连接开箱即用、终端手感对路、需要时能传文件、可以把任务交给 Agent——但不必把钥匙也交出去。
+为同时打理几台到十几台服务器的开发者而做：连接开箱即用、终端手感对路、上次的工作现场还在、需要时能传文件——只有在你想用时，才把任务交给 Agent，而不必把钥匙也交出去。
 
 ## 为什么选它
 
-- **人机同一条审批链。** Agent 执行命令走的是和人类粘贴 `rm -rf /` 同一张危险形态表。传输必审，逐条确认。
+- **SSH 优先。** 快速连接（支持粘贴 `ssh user@host -p 2222` 命令）、`~/.ssh/config` 导入、跳板、端口转发、TOFU 指纹校验与 2FA——不配置 Agent 也是完整客户端。
+- **现场会回来。** 标签、分屏、tmux 绑定与加密滚回快照跨重启、重连与页面重载保留。
+- **终端手感对路。** Unicode 11 宽度、OSC 133 命令块、18 套配色、13 种终端字体，本地终端同样是一等公民。
+- **可选的 AI，同一条审批链。** Agent 执行命令走的是和人类粘贴 `rm -rf /` 同一张危险形态表。传输必审，逐条确认。
 - **显式的控制权交接。** Agent 只有在你委派后才驱动会话；随时一键接管。
 - **自主模式可选且可见。** 按会话开关，跳过逐条审批，但对危险形态与传输仍硬拦截；状态有横幅提示，带急停开关。仅内存态——重启即失效。
 - **一切皆有记录。** 加密的执行记录（含拒绝），保留 30 天，你和 Agent 都可查询，落在双层泳道时间线上。
@@ -21,7 +24,7 @@
 | | TinySSH | 传统 SSH（XShell、Termius…） | AI 终端（Warp…） |
 |---|---|---|---|
 | 许可 | Apache-2.0 | 多为闭源 | 多为闭源 |
-| 范围 | SSH + 本地 + 文件 + 监控 | 以 SSH 为主 | 以本地 shell 为主 |
+| 范围 | SSH + 本地 + 文件 + 监控（AI 可选） | 以 SSH 为主 | 以本地 shell 为主 |
 | Agent 操作你的服务器 | 支持——审批 + 审计 + 交接 | 不支持 | 少有逐动作审批 |
 | 可扩展性 | 内置 MCP server（24 工具） | 插件 | 有限 |
 
@@ -42,7 +45,7 @@
 
 这些构建没有代码签名证书，所以系统首次启动会告警。应用本身没问题——只需一次性放行：
 
-- **macOS**——把 `TinySSH.app` 拖进 `/Applications`，然后**右键 → 打开 → 打开**（不要双击）。或 系统设置 → 隐私与安全性 → **仍要打开**，或 `xattr -cr /Applications/TinySSH.app`。随后可能弹出钥匙串提示（保险库主密钥存在那里）——选「允许」。
+- **macOS**——把 `TinySSH.app` 拖进 `/Applications`，然后**右键 → 打开 → 打开**（不要双击）。或 系统设置 → 隐私与安全性 → **仍要打开**。随后可能弹出钥匙串提示（保险库主密钥存在那里）——选「允许」。
 - **Windows**——SmartScreen：**更多信息 → 仍要运行**。
 - **Linux**——无隔离机制；`.deb` 直接装，`.tar.gz` 解压即用。
 
@@ -103,6 +106,8 @@ TINYSSH_E2E_SSHD=1 cargo test --workspace
 ## 文档与贡献
 
 设计文档为中文：[L0 系统设计](docs/architecture/l0-system-design.md) · [L1 组件设计](docs/architecture/l1-component-design.md) · [PRD](docs/prd.md) · [UX-R1 重构](docs/ux/ssh-client-ux-refactor.md) · [已知问题](docs/known-issues.md)。
+
+用户文档：[常见问题](docs/faq.md) · [迁移指南](docs/migration.md) · [安全政策](SECURITY.md) · [贡献指南](CONTRIBUTING.md)。
 
 欢迎 PR——CI 须保持绿（fmt、clippy、双平台测试）。提交信息：一句话中文摘要，密度向既有 git log 看齐。架构决策先读 L0/L1；跨 crate 契约改动需 ADR。内置 Agent 是 [TinyAgent](https://github.com/chenpu17/TinyAgent)，以钉 rev 的 git 依赖引入。
 
