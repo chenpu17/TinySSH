@@ -6,6 +6,11 @@ license.workspace = true
 authors.workspace = true
 description = "Wire protocol v2, framing, strict JSON codec, flow control, and deterministic reference state machines for TinySSH persistent sessions."
 
+[features]
+default = []
+# Optional pure-async BridgeClient over generic AsyncRead + AsyncWrite (desktop, CLI & Batch-2 Android).
+async-client = ["dep:tokio"]
+
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -14,3 +19,4 @@ rand = { workspace = true }
 hex = { workspace = true }
 sha2 = { workspace = true }
 zeroize = { workspace = true }
+tokio = { workspace = true, optional = true }

@@ -2,7 +2,12 @@
 //!
 //! 本 crate 只含类型与 trait，无实现、无重依赖。
 
+pub mod persistent;
 pub mod transport;
+pub use persistent::{
+    DaemonManifest, PersistentResumeQuality, PersistentResumeReport, RemoteSessionRef,
+    TerminalNotificationEvent,
+};
 
 /// 契约代码生成 PoC（仅 `--features ts` 编译；默认构建不依赖 ts-rs）。
 #[cfg(feature = "ts")]

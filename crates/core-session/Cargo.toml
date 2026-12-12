@@ -15,9 +15,12 @@ mobile = ["tinyssh-vault/mobile"]
 session-api = { workspace = true }
 term-core = { workspace = true }
 transport-ssh = { workspace = true }
+remote-protocol = { workspace = true, features = ["async-client"] }
 tinyssh-platform-api = { workspace = true }
 tinyssh-vault = { workspace = true }
 zeroize = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
@@ -33,6 +36,9 @@ encoding_rs = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 tinyssh-testbed = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+remote-daemon = { workspace = true }
 
 # 桌面本地终端实现（portable-pty）。移动端不编译：iOS 禁止 fork/exec，
 # Android 的 /system/bin/sh 也没有可用环境；核心域只认 platform-api 的 trait。

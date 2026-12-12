@@ -17,7 +17,7 @@ default = []
 remote-screen = ["dep:alacritty_terminal"]
 
 [dependencies]
-remote-protocol = { workspace = true }
+remote-protocol = { workspace = true, features = ["async-client"] }
 tokio = { workspace = true }
 portable-pty = { workspace = true }
 libc = { workspace = true }

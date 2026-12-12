@@ -6,14 +6,18 @@
 //! 3. 可丢 broadcast 流（UI 渲染）+ 无损环形缓冲（wait_output / 审批卡片）。
 
 mod block;
+pub mod kitty_keys;
 mod osc;
 mod render;
 mod screen;
+pub mod sync_output;
 mod wait;
 
 pub use block::{BlockIndex, BlockSource, CommandBlock};
-pub use osc::{OscEvent, OscScanner};
-pub use screen::{Screen, ScreenConfig};
+pub use kitty_keys::{encode_key, KeyModifiers, KittyKeyboardFlags, LogicalKey};
+pub use osc::{NotificationSource, OscEvent, OscScanner};
+pub use screen::{Screen, ScreenConfig, TerminalNotice};
+pub use sync_output::SyncOutputCoalescer;
 pub use wait::{ScreenWaitErr, ScreenWaitOk};
 
 /// 跨 feed 的 ANSI/UTF-8 增量解码器。传输分片可能落在多字节字符中间，

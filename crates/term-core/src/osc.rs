@@ -2,6 +2,16 @@
 //! 独立于 alacritty 的 vte 处理器（alacritty 不外露这些 OSC），
 //! 以旁路状态机实现，不消费原始流。
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationSource {
+    /// OSC 9;<message> (iTerm2 / ConEmu notification; excludes OSC 9;4 progress)
+    Osc9,
+    /// OSC 99;<params>;<payload> (Kitty notification protocol)
+    Osc99,
+    /// OSC 777;notify;<title>;<body> (rxvt / VTE / Claude Code)
+    Osc777,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OscEvent {
     /// OSC 133;A — 提示符开始。
@@ -14,6 +24,12 @@ pub enum OscEvent {
     CommandDone { exit: Option<i32> },
     /// OSC 7;file://host/path — cwd 报告。
     Cwd { path: String },
+    /// OSC 9 / 99 / 777 终端桌面/标签提醒（用于 Claude Code / Codex 任务完成或待确认提醒）。
+    Notification {
+        source: NotificationSource,
+        title: Option<String>,
+        body: String,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -142,6 +158,58 @@ impl OscScanner {
                 }
                 None
             }
+            "9" => {
+                // ConEmu progress sequences (`OSC 9;4;state;progress`) are NOT user notifications.
+                if rest.starts_with("4;") || rest == "4" || rest.trim().is_empty() {
+                    return None;
+                }
+                Some(OscEvent::Notification {
+                    source: NotificationSource::Osc9,
+                    title: None,
+                    body: rest.trim().to_string(),
+                })
+            }
+            "99" => {
+                // Kitty notification protocol: `OSC 99;<metadata>;<payload>`
+                let mut sub = rest.splitn(2, ';');
+                let meta = sub.next().unwrap_or("");
+                let payload = sub.next().unwrap_or("").trim();
+                if payload.is_empty() {
+                    return None;
+                }
+                let is_title = meta.split(':').any(|kv| kv == "p=title");
+                Some(OscEvent::Notification {
+                    source: NotificationSource::Osc99,
+                    title: if is_title { Some(payload.to_string()) } else { None },
+                    body: payload.to_string(),
+                })
+            }
+            "777" => {
+                // `OSC 777;notify;<title>;<body>`
+                let mut sub = rest.splitn(3, ';');
+                let verb = sub.next()?;
+                if verb != "notify" {
+                    return None;
+                }
+                let title = sub.next().unwrap_or("").trim();
+                let body = sub.next().unwrap_or("").trim();
+                if title.is_empty() && body.is_empty() {
+                    return None;
+                }
+                Some(OscEvent::Notification {
+                    source: NotificationSource::Osc777,
+                    title: if title.is_empty() {
+                        None
+                    } else {
+                        Some(title.to_string())
+                    },
+                    body: if body.is_empty() {
+                        title.to_string()
+                    } else {
+                        body.to_string()
+                    },
+                })
+            }
             _ => None,
         }
     }
@@ -216,6 +284,46 @@ mod tests {
         let evs = sc.feed(b"3;B\x07");
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].0, OscEvent::CommandStart);
+    }
+
+    #[test]
+    fn parses_osc_9_99_777_notifications_and_skips_progress() {
+        let mut sc = OscScanner::new();
+        // OSC 9;4 progress bar is ignored
+        assert!(sc.feed(b"\x1b]9;4;1;50\x07").is_empty());
+
+        let e9 = sc.feed(b"\x1b]9;Claude finished editing\x07");
+        assert_eq!(e9.len(), 1);
+        assert_eq!(
+            e9[0].0,
+            OscEvent::Notification {
+                source: NotificationSource::Osc9,
+                title: None,
+                body: "Claude finished editing".into(),
+            }
+        );
+
+        let e777 = sc.feed(b"\x1b]777;notify;Codex;Waiting for approval\x1b\\");
+        assert_eq!(e777.len(), 1);
+        assert_eq!(
+            e777[0].0,
+            OscEvent::Notification {
+                source: NotificationSource::Osc777,
+                title: Some("Codex".into()),
+                body: "Waiting for approval".into(),
+            }
+        );
+
+        let e99 = sc.feed(b"\x1b]99;i=1:d=0:p=body;Build green\x1b\\");
+        assert_eq!(e99.len(), 1);
+        assert_eq!(
+            e99[0].0,
+            OscEvent::Notification {
+                source: NotificationSource::Osc99,
+                title: None,
+                body: "Build green".into(),
+            }
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@
 #[allow(unused_imports)]
 use crate::block::BlockPhase;
 use crate::block::{BlockIndex, BlockSource};
-use crate::osc::{OscEvent, OscScanner};
+use crate::osc::{NotificationSource, OscEvent, OscScanner};
 use crate::render::{cursor_pos, render_screen_only, render_text, GridSize};
 use crate::AnsiTextDecoder;
 use alacritty_terminal::event::EventListener;
@@ -222,6 +222,17 @@ fn parse_cup(params: &[u8]) -> Option<(u32, u32)> {
     Some((r, c))
 }
 
+/// Terminal notification extracted from OSC 9 / 99 / 777 (e.g. Claude Code / Codex attention alert).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalNotice {
+    pub source: NotificationSource,
+    pub title: Option<String>,
+    pub body: String,
+    pub ts: DateTime<Utc>,
+}
+
+const MAX_PENDING_NOTICES: usize = 64;
+
 pub struct Screen {
     config: ScreenConfig,
     term: Term<TermEventListener>,
@@ -252,6 +263,9 @@ pub struct Screen {
     /// 重置型就绪信号：重连后等首个 B 标记（见 prompt_ready）。
     saw_prompt: bool,
     last_output_ts: Option<DateTime<Utc>>,
+    /// When true (e.g. during persistent-session historical replay), suppresses OSC 9/99/777 side effects (T12).
+    suppress_side_effects: bool,
+    notices: VecDeque<TerminalNotice>,
 }
 
 use std::borrow::Cow;
@@ -286,7 +300,17 @@ impl Screen {
             saw_133: false,
             saw_prompt: false,
             last_output_ts: None,
+            suppress_side_effects: false,
+            notices: VecDeque::new(),
         }
+    }
+
+    pub fn set_suppress_side_effects(&mut self, suppress: bool) {
+        self.suppress_side_effects = suppress;
+    }
+
+    pub fn drain_notifications(&mut self) -> Vec<TerminalNotice> {
+        self.notices.drain(..).collect()
     }
 
     pub fn config(&self) -> &ScreenConfig {
@@ -422,8 +446,22 @@ impl Screen {
                         self.blocks.on_osc(&ev, now, current_line);
                     }
                 }
-                other => {
-                    self.blocks.on_osc(&other, now, current_line);
+                OscEvent::Notification {
+                    source,
+                    title,
+                    body,
+                } => {
+                    if !self.suppress_side_effects {
+                        if self.notices.len() >= MAX_PENDING_NOTICES {
+                            self.notices.pop_front();
+                        }
+                        self.notices.push_back(TerminalNotice {
+                            source,
+                            title,
+                            body,
+                            ts: now,
+                        });
+                    }
                 }
             }
             last_off = ev_end;
@@ -796,6 +834,7 @@ impl Screen {
     }
 }
 
+#[allow(dead_code)]
 pub fn quiet_dur(quiet_ms: u64) -> std::time::Duration {
     std::time::Duration::from_millis(quiet_ms)
 }
@@ -869,6 +908,7 @@ fn row_runs(row: &[alacritty_terminal::term::cell::Cell], cols: usize) -> Vec<Ce
     let mut cur_flags: Option<u32> = None;
     macro_rules! flush {
         () => {
+            #[allow(unused_assignments)]
             if let (Some(fg), Some(bg), Some(fl)) = (cur_fg, cur_bg, cur_flags) {
                 if !cur_text.is_empty() {
                     runs.push(CellRun {
@@ -879,9 +919,12 @@ fn row_runs(row: &[alacritty_terminal::term::cell::Cell], cols: usize) -> Vec<Ce
                     });
                 }
             }
-            cur_fg = None;
-            cur_bg = None;
-            cur_flags = None;
+            #[allow(unused_assignments)]
+            {
+                cur_fg = None;
+                cur_bg = None;
+                cur_flags = None;
+            }
         };
     }
     for c in 0..cols {

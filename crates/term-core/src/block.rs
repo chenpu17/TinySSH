@@ -199,7 +199,7 @@ impl BlockIndex {
                 }
             }
             // cwd 事件由 Screen 直接处理，不进块索引
-            OscEvent::Cwd { .. } => {}
+            OscEvent::Cwd { .. } | OscEvent::Notification { .. } => {}
         }
     }
 

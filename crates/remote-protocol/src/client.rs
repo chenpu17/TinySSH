@@ -3,16 +3,16 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use remote_protocol::frame::{FrameDecoder, InputPayload, RawFrame};
-use remote_protocol::id::{CanonicalU64, Cursor, Geometry, Id128, TakeoverToken};
-use remote_protocol::messages::*;
-use remote_protocol::preface::{negotiate_major, AlignStatus, BoundedPrefixAligner, ClientPreface};
-use remote_protocol::{
-    MAX_PREFACE_PREFIX_SCAN, MAX_SUPPORTED_MAJOR, MIN_SUPPORTED_MAJOR, ProtocolError,
-};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, Mutex};
+
+use crate::error::ProtocolError;
+use crate::frame::{DataPayload, FrameDecoder, InputPayload, RawFrame};
+use crate::id::{CanonicalU64, Cursor, Geometry, Id128, TakeoverToken};
+use crate::messages::*;
+use crate::preface::{negotiate_major, AlignStatus, BoundedPrefixAligner, ClientPreface};
+use crate::{MAX_PREFACE_PREFIX_SCAN, MAX_SUPPORTED_MAJOR, MIN_SUPPORTED_MAJOR};
 
 #[derive(Debug, Error)]
 pub enum ClientError {
@@ -40,7 +40,7 @@ pub enum ClientError {
 pub enum StreamEvent {
     ReplayBegin(ReplayBegin),
     Data {
-        payload: remote_protocol::frame::DataPayload,
+        payload: DataPayload,
         encoded_frame_len: usize,
     },
     ResizeEvent {
@@ -125,7 +125,6 @@ impl BridgeClient {
             streams: HashMap::new(),
         }));
 
-        // Writer task
         tokio::spawn(async move {
             while let Some(frame) = rx_out.recv().await {
                 if let Ok(bytes) = frame.encode() {
@@ -139,7 +138,6 @@ impl BridgeClient {
             }
         });
 
-        // Reader / demux task
         let pending_reader = Arc::clone(&pending);
         tokio::spawn(async move {
             let mut decoder = FrameDecoder::new();
@@ -179,14 +177,11 @@ impl BridgeClient {
             pending,
         };
 
+        let mut caps: Vec<String> = REQUIRED_CAPS.iter().map(|s| s.to_string()).collect();
+        caps.push(CAP_REMOTE_SCREEN_V1.to_string());
+
         let hello_ok = match client
-            .request(
-                0,
-                Message::Hello(Hello {
-                    major,
-                    caps: REQUIRED_CAPS.iter().map(|s| s.to_string()).collect(),
-                }),
-            )
+            .request(0, Message::Hello(Hello { major, caps }))
             .await?
         {
             Message::HelloOk(ok) => ok,
@@ -202,6 +197,10 @@ impl BridgeClient {
 
     pub fn skipped_prefix_bytes(&self) -> usize {
         self.skipped_prefix_bytes
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.tx_out.is_closed()
     }
 
     async fn request(&self, stream_id: u32, msg: Message) -> Result<Message, ClientError> {
@@ -478,7 +477,6 @@ async fn dispatch_ready_frames(decoder: &mut FrameDecoder, pending: &Arc<Mutex<P
             continue;
         }
 
-        // Async event (request_id == 0)
         if sid > 0 {
             let ev = match msg {
                 Message::ReplayBegin(m) => Some(StreamEvent::ReplayBegin(m)),

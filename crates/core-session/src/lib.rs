@@ -7,7 +7,9 @@ mod charset;
 mod fault;
 mod handle;
 mod local_metrics;
+pub mod manifest;
 pub mod paste_guard;
+pub mod persistent;
 pub mod restore;
 mod shell_probe;
 mod ssh_config;
@@ -119,6 +121,10 @@ pub struct SessionManager {
     xfer_gate_global: std::sync::Arc<tokio::sync::Semaphore>,
     /// C5 事件通道（可丢 broadcast；漏收由 list_transfers 查询对账兜底）。
     pub transfer_tx: broadcast::Sender<TransferTask>,
+    /// 2.0 安全上下文级 SSH 连接池（按 BridgeKey 严格隔离）。
+    pub ssh_pool: Arc<transport_ssh::SshConnectionPool>,
+    /// 2.0 原生持久会话 Bridge 注册表与内存态 takeover_token 缓存。
+    pub persistent: Arc<persistent::PersistentBridgeRegistry>,
 }
 
 
@@ -192,6 +198,8 @@ impl SessionManager {
             tmux_claims: StdMutex::new(()),
             xfer_gate_global: Arc::new(tokio::sync::Semaphore::new(handle::TRANSFER_GLOBAL)),
             transfer_tx,
+            ssh_pool: Arc::new(transport_ssh::SshConnectionPool::new()),
+            persistent: Arc::new(persistent::PersistentBridgeRegistry::new()),
         });
         *arc.self_weak.lock().unwrap() = Some(Arc::downgrade(&arc));
         // C5（§560）+ C6（R34）重启恢复：journal 活动行按提交语义分类——

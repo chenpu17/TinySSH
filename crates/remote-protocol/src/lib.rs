@@ -4,6 +4,8 @@
 //! Designed with **zero** UI, vault, desktop, or async runtime assumptions so
 //! desktop, Linux daemon, and Batch-2 Android clients share the exact same crate.
 
+#[cfg(feature = "async-client")]
+pub mod client;
 pub mod error;
 pub mod flow;
 pub mod frame;

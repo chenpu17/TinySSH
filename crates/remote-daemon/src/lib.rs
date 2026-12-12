@@ -2,7 +2,7 @@
 //! multiplexed bridge server, and reusable async `BridgeClient`.
 
 pub mod bridge;
-pub mod client;
+pub use remote_protocol::client;
 pub mod env;
 pub mod ipc;
 pub mod manager;

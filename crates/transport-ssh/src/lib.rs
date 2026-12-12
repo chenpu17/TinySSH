@@ -1,5 +1,10 @@
-//! SSH 通路（russh 0.63）：持久 shell channel（PTY）+ 同连接 Fresh exec channel + SFTP。
+//! SSH 通路（russh 0.65）：持久 shell channel（PTY）+ 同连接 Fresh exec channel + SFTP + 持久会话无 PTY exec bridge 与安全上下文连接池。
 //! 主机指纹 TOFU 记录；断线检测 + 重连；shell 集成由 core 在会话建立后注入。
+
+pub mod pool;
+pub use pool::{
+    BridgeKey, JumpKey, SshConnectionPool, BRIDGE_RUSSH_MAX_PACKET_SIZE, BRIDGE_RUSSH_WINDOW_SIZE,
+};
 
 use async_trait::async_trait;
 use russh::client::{self, Handle};
@@ -238,6 +243,20 @@ fn ssh_config() -> Arc<client::Config> {
     })
 }
 
+/// 持久会话 bridge 专用 SSH 配置（WIRE-SPEC §6 / TDD §1）：
+/// 显式约束 `russh` 通道接收窗口为 256 KiB（而非默认 2 MiB），与应用层自适应
+/// `STREAM_CREDIT` 联动，避免弱网 1 Mbps 下 SSH 层囤积数 MiB 缓冲拖垮 Ctrl-C 响应。
+pub(crate) fn ssh_bridge_config() -> Arc<client::Config> {
+    Arc::new(client::Config {
+        inactivity_timeout: None,
+        keepalive_interval: Some(std::time::Duration::from_secs(5)),
+        keepalive_max: 2,
+        window_size: BRIDGE_RUSSH_WINDOW_SIZE,
+        maximum_packet_size: BRIDGE_RUSSH_MAX_PACKET_SIZE,
+        ..Default::default()
+    })
+}
+
 /// SFTP 临时通道（upload/download/list_dir/resolve/stat 同模式）：
 /// handle guard 与 session 成对返回（guard 保活期间连接不可被并发 close）。
 type SftpBorne<'a> = (
@@ -390,6 +409,99 @@ impl SshChannel {
         Ok(chan)
     }
 
+    /// 仅建立已认证 SSH 传输连接（不申请外层 PTY/Shell），用于持久会话 bridge 复用与连接池。
+    /// 配置有界 256 KiB `russh` 接收窗口，且不占用额外 SSH session channel（支持 `MaxSessions=1`）。
+    pub async fn connect_for_bridge(target: SshTarget) -> Result<Arc<Self>> {
+        let (output_tx, keepalive_rx) = broadcast::channel(64);
+        let alive = Arc::new(AtomicBool::new(true));
+        let gen = Arc::new(AtomicU64::new(0));
+        let seen = Arc::new(Mutex::new(None));
+        let router = Arc::new(StdMutex::new(HashMap::new()));
+
+        let chan = Arc::new(Self {
+            handle: Mutex::new(None),
+            hop_handles: Mutex::new(Vec::new()),
+            shell: Mutex::new(None),
+            output_tx,
+            keepalive_rx,
+            alive,
+            gen,
+            size: Mutex::new((80, 24)),
+            seen_fingerprint: seen,
+            forwards: StdMutex::new(HashMap::new()),
+            router,
+            self_ref: StdMutex::new(None),
+            forward_cb: StdMutex::new(None),
+            target,
+        });
+        *chan.self_ref.lock().unwrap() = Some(Arc::downgrade(&chan));
+        let mut hops: Vec<Handle<ClientHandler>> = Vec::new();
+        let r = chan
+            .establish_chain_with_config(&mut hops, ssh_bridge_config(), false)
+            .await;
+        if r.is_err() {
+            for h in hops.drain(..) {
+                let _ = h
+                    .disconnect(Disconnect::ByApplication, "bridge jump chain aborted", "EN")
+                    .await;
+            }
+            return Err(r.unwrap_err());
+        }
+        *chan.hop_handles.lock().await = hops;
+        Ok(chan)
+    }
+
+    /// 在已认证 SSH 连接上打开一条无 PTY `exec` 双向字节流通道（RFC 4254 §6.5），
+    /// 供 `remote_daemon::client::BridgeClient` 承载 `TSSESS02` 持久会话复用协议。
+    pub async fn open_exec_bridge(
+        &self,
+        command: &str,
+    ) -> Result<russh::ChannelStream<russh::client::Msg>> {
+        let guard = self.handle.lock().await;
+        let handle = guard
+            .as_ref()
+            .ok_or_else(|| Error::ConnectFailed("ssh transport not connected".into()))?;
+        let mut channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| Error::ConnectFailed(format!("open exec bridge channel: {e}")))?;
+        drop(guard);
+
+        channel
+            .exec(true, command)
+            .await
+            .map_err(|e| Error::ConnectFailed(format!("exec bridge command: {e}")))?;
+
+        loop {
+            match channel.wait().await {
+                Some(ChannelMsg::Success) => break,
+                Some(ChannelMsg::Failure) => {
+                    return Err(Error::ConnectFailed(
+                        "remote server rejected exec bridge request".into(),
+                    ))
+                }
+                Some(_) => continue,
+                None => {
+                    return Err(Error::ConnectFailed(
+                        "exec bridge channel closed before confirmation".into(),
+                    ))
+                }
+            }
+        }
+
+        Ok(channel.into_stream())
+    }
+
+    /// 当前传输连接是否仍然存活（同步快速检查，供连接池查表用）。
+    pub fn is_transport_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
+    /// 返回本次已核验通过的远端主机密钥指纹（供构建 `BridgeKey` 使用）。
+    pub async fn seen_fingerprint(&self) -> Option<String> {
+        self.seen_fingerprint.lock().await.clone()
+    }
+
     /// 连接 + 认证 + 打开持久 shell（PTY）。
     /// ProxyJump（FR-9）：hops 非空时逐跳建链——hop0 直接 TCP，第 i 跳经前一跳
     /// direct-tcpip 通道（into_stream 字节流）connect_stream 握手。每跳独立
@@ -400,7 +512,9 @@ impl SshChannel {
         // 代际推进不在 establish：首次连接无旧泵；reconnect 的推进已提前到
         // alive 再武装之前（闸窗口在武装与推进之间，见 reconnect）。
         let mut hops: Vec<Handle<ClientHandler>> = Vec::new();
-        let r = self.establish_chain(&mut hops).await;
+        let r = self
+            .establish_chain_with_config(&mut hops, ssh_config(), true)
+            .await;
         if r.is_err() {
             for h in hops.drain(..) {
                 let _ = h
@@ -413,7 +527,12 @@ impl SshChannel {
         Ok(())
     }
 
-    async fn establish_chain(&self, hops: &mut Vec<Handle<ClientHandler>>) -> Result<()> {
+    async fn establish_chain_with_config(
+        &self,
+        hops: &mut Vec<Handle<ClientHandler>>,
+        cfg: Arc<client::Config>,
+        open_pty_shell: bool,
+    ) -> Result<()> {
         // —— 逐跳：hops[i] 握手成功后向下一节点（后续跳板或最终目标）开转发通道 ——
         let mut prev_stream: Option<russh::ChannelStream<russh::client::Msg>> = None;
         for (i, hop) in self.target.hops.iter().enumerate() {
@@ -431,7 +550,7 @@ impl SshChannel {
             let hop_gate = handler.gate_pending.clone();
             let mut handle = match prev_stream.take() {
                 None => connect_bounded(
-                    russh::client::connect(ssh_config(), (hop.address.as_str(), hop.port), handler),
+                    russh::client::connect(cfg.clone(), (hop.address.as_str(), hop.port), handler),
                     &hop_gate,
                 )
                 .await
@@ -446,7 +565,7 @@ impl SshChannel {
                     other => Error::ConnectFailed(format!("{other}")),
                 })?,
                 Some(stream) => connect_bounded(
-                    russh::client::connect_stream(ssh_config(), stream, handler),
+                    russh::client::connect_stream(cfg.clone(), stream, handler),
                     &hop_gate,
                 )
                 .await
@@ -498,7 +617,7 @@ impl SshChannel {
             None => {
                 connect_bounded(
                     russh::client::connect(
-                        ssh_config(),
+                        cfg.clone(),
                         (self.target.address.as_str(), self.target.port),
                         handler,
                     ),
@@ -515,7 +634,7 @@ impl SshChannel {
                 })?
             }
             Some(stream) => connect_bounded(
-                russh::client::connect_stream(ssh_config(), stream, handler),
+                russh::client::connect_stream(cfg, stream, handler),
                 &target_gate,
             )
             .await
@@ -538,6 +657,12 @@ impl SshChannel {
             &self.target.kb_prompt_check,
         )
         .await?;
+
+        if !open_pty_shell {
+            *self.handle.lock().await = Some(handle);
+            self.restore_remote_forwards().await;
+            return Ok(());
+        }
 
         // ---------- 认证完成，打开 PTY shell ----------
 
