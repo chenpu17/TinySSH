@@ -1,0 +1,524 @@
+/* ===== AppShell（R12 §4.1/§4.2）：标题区 38 / 主机栏 224(200–300 可拖可收) /
+   标签 34 / 会话工具栏 34 / 页脚状态条 26（资源采样合并进行）；布局优先级：可操作 > 当前任务 > 终端空间 ===== */
+.app-shell { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+.titlebar {
+  height: var(--chrome-title-h); flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 0 10px; background: var(--panel); border-bottom: 1px solid var(--border);
+}
+.titlebar .app-title { font-weight: 700; font-size: calc(13px * var(--ui-font-scale)); letter-spacing: 0.3px; color: var(--text); }
+.tb-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* 标题栏自身开销读数（自监控轮迁移）：紧贴 app-title，分隔线起头；纯读数留在拖拽链上，
+   核心不可达组件自隐藏（无「不可用」占位） */
+.tb-self {
+  display: inline-flex; align-items: baseline; gap: 7px;
+  margin-left: 6px; padding-left: 11px;
+  border-left: 1px solid var(--border);
+  font-size: calc(11px * var(--ui-font-scale)); font-variant-numeric: tabular-nums; color: var(--dim);
+  white-space: nowrap; -webkit-user-select: none; user-select: none;
+}
+.tb-self .tb-self-val { color: var(--text); opacity: 0.85; }
+.tb-right { display: flex; align-items: center; gap: 6px; }
+/* #27 升级提醒：标题栏常驻小徽标——有新版本才出现，accent 系与协作徽标区分，
+   悬停箭头轻抬一下（reduced-motion 关掉）；点击直接打开发布页 */
+.update-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px 2px 7px;
+  font-size: calc(11px * var(--ui-font-scale)); font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent); background: var(--accent-soft);
+  border: 1px solid var(--accent-ring); border-radius: 999px;
+  cursor: pointer; box-shadow: none; flex: none;
+}
+.update-badge svg { flex: none; transition: transform 0.15s ease; }
+button.update-badge:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+button.update-badge:not(:disabled):hover svg { transform: translateY(-1px); }
+@media (prefers-reduced-motion: reduce) { .update-badge svg { transition: none; } }
+/* 版本号轮：常驻版本标签——11px 次要色随主题，不与控制权徽标抢眼；
+   0.10.0 起挪到标题栏应用名右边（tb-left 内），紧贴名称比贴右侧窗口钮更直观 */
+.ver-tag {
+  font-size: calc(11px * var(--ui-font-scale)); color: var(--text-sub); font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+.workspace { flex: 1; display: flex; min-height: 0; position: relative; }
+.hostbar {
+  flex: none; display: flex; flex-direction: column; min-height: 0;
+  background: var(--panel); border-right: 1px solid var(--border);
+}
+.hb-top { flex: none; display: flex; gap: 5px; padding: 8px; align-items: center; }
+.hb-search {
+  flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0;
+  border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px;
+  background: var(--bg); color: var(--dim);
+}
+/* UX 八轮：仅 1px 描边变色对键盘用户太弱——补与全局输入框一致的 accent 光晕 */
+.hb-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.hb-search input {
+  border: none; background: transparent; outline: none; width: 100%; min-width: 0;
+  font-size: calc(12px * var(--ui-font-scale)); color: var(--text); padding: 0;
+}
+button.hb-search-clear {
+  position: relative; flex: none; width: 18px; height: 18px; padding: 2px;
+  border: none; border-radius: 5px; background: transparent; color: var(--dim); box-shadow: none;
+}
+button.hb-search-clear:not(:disabled):hover { background: var(--panel3); color: var(--text); }
+button.hb-search-clear::after { content: ""; position: absolute; inset: -4px; }
+.hb-scroll { flex: 1; overflow-y: auto; padding: 2px 8px 8px; min-height: 0; }
+.hb-bottom { flex: none; border-top: 1px solid var(--border); padding: 5px 6px; }
+.hb-settings {
+  display: flex; width: 100%; gap: 7px; align-items: center;
+  background: none; border: none; color: var(--text-sub); cursor: pointer;
+  padding: 6px 8px; border-radius: 6px; font-size: calc(12px * var(--ui-font-scale)); box-shadow: none;
+}
+button.hb-settings:not(:disabled):hover { background: var(--panel2); color: var(--text); }
+/* 拖宽把手：叠在主机栏右缘，命中区 7px；悬停给可见反馈 */
+.hb-grip {
+  flex: none; width: 7px; margin-left: -5px; cursor: col-resize; z-index: 5; touch-action: none;
+}
+.hb-grip:hover, .hb-grip:active { background: var(--accent-fill); opacity: 0.45; }
+/* 主机栏收展钮只住左活动栏顶部（rail-hosts）；折叠态不再有浮动展开钮/标题栏收起钮 */
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+/* 会话工具栏 32（用户反馈再压一档）：与 26px 钮上下各留 3px；仍保留 wrap
+   （审查二轮 UX2-9）：Agent 面板开着时终端区可被压到 ~480px，按钮组装不下时
+   折第二行而不是裁切。 */
+.session-toolbar {
+  min-height: var(--chrome-toolbar-h); flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  padding: 0 10px; border-bottom: 1px solid var(--border); background: var(--panel);
+  white-space: nowrap;
+}
+.st-ident { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
+.st-title { font-size: calc(12px * var(--ui-font-scale)); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.st-state { font-size: calc(11px * var(--ui-font-scale)); flex: none; }
+/* UX 三轮：工具栏连接状态胶囊化（scoped 于 .session-toolbar，别处 .ok/.err/.dim 通用
+   色类不受影响）——软底+描边按状态色分档；inset 描边不挤 34px 行高 */
+.session-toolbar .st-state {
+  padding: 1px 8px; border-radius: 999px; line-height: 16px;
+  background: var(--panel2); box-shadow: inset 0 0 0 1px var(--border);
+}
+.session-toolbar .st-state.ok { background: var(--ok-soft); color: var(--ok); box-shadow: inset 0 0 0 1px var(--ok-line); }
+.session-toolbar .st-state.warn { background: var(--warn-soft); color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn-line); }
+.session-toolbar .st-state.err { background: var(--danger-soft); color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger-ring); }
+.content { flex: 1; display: flex; min-height: 0; position: relative; }
+.term-col { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* 右侧任务面板 384（§4.2 并排 320–560）；窄窗 tp-full 覆盖内容区（完整视图，终端持续运行）。
+   宽度可拖（用户反馈固定宽读文件/日志太窄）：左缘抓手 7px 叠在边框上，命中区不占布局 */
+.task-panel {
+  position: relative;
+  flex: none; width: 384px; display: flex; flex-direction: column; min-height: 0;
+  background: var(--panel); border-left: 1px solid var(--border);
+}
+.tp-grip {
+  position: absolute; left: -4px; top: 0; bottom: 0; width: 7px;
+  cursor: col-resize; z-index: 6; touch-action: none;
+}
+.tp-grip:hover, .tp-grip:active { background: var(--accent-fill); opacity: 0.45; }
+.task-panel.tp-full { position: absolute; inset: 0; width: auto; border-left: none; z-index: 55; }
+/* 拖拽上传悬在文件面板上：面板本体的落点高亮（覆盖层只铺终端区，此前面板无反馈） */
+.task-panel.drop-target { outline: 2px dashed var(--accent); outline-offset: -3px; }
+.tp-head {
+  min-height: 40px; flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 0 10px; border-bottom: 1px solid var(--border); font-size: calc(12px * var(--ui-font-scale));
+}
+.tp-head b { font-size: calc(13px * var(--ui-font-scale)); font-weight: 600; letter-spacing: 0.01em; }
+.tp-scroll { flex: 1; overflow-y: auto; padding: 8px 10px; min-height: 0; }
+/* 页脚状态条 26（用户反馈合并两栏）：原「28px 资源监控条 + 24px 状态条」上下两行
+   合并为一行——左侧 SSH/编码短标与远端资源采样共用，右侧任务入口。井色底与标签
+   条带同色（内容区上下各一条凹槽）。 */
+.statusbar {
+  height: var(--chrome-status-h); flex: none; display: flex; align-items: center; gap: 10px;
+  padding: 0 10px; border-top: 1px solid var(--border); background: var(--bg);
+  font-size: calc(11px * var(--ui-font-scale)); color: var(--dim); overflow: hidden;
+}
+.sb-left { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
+/* 左端协议标与资源采样之间的细分隔线 */
+.sb-div { flex: none; width: 1px; height: 12px; background: var(--border); }
+/* 右侧任务入口自己靠右（margin-left:auto）——不再放泛用 spacer，避免与
+   flex:1 的资源采样段平分剩余宽度把采样压窄 */
+.sb-right { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 2px; }
+.sb-btn {
+  background: none; border: none; color: var(--text-sub); cursor: pointer;
+  font-size: calc(11px * var(--ui-font-scale)); font-weight: 500; display: inline-flex; gap: 4px; align-items: center;
+  padding: 2px 6px; border-radius: 4px; box-shadow: none;
+}
+/* 特异度须胜过通用 button:not(:disabled):hover(--accent-hover)——否则悬停文字落 accent 底
+   近乎不可读（vis-r35 低-2：深 1.83:1 / 浅 3.37:1）。按钮美化轮：悬停走中性浅底（与工具栏
+   静默钮同一口径），并补重置主按钮的内高光/投影（此前每个状态钮浮着一圈淡框） */
+button.sb-btn:not(:disabled):hover { background: var(--quiet-hover); color: var(--text); }
+.sb-btn b { color: var(--text); font-weight: 600; }
+/* 传输计数注意态（冲突待裁决）：计数含 awaiting 但裸数字不引人——warn 色提醒
+   「有卡在等人」（用户实测 mac：决策卡只活在抽屉里时二次下载观感=静默无响应）。
+   特异度同 346/461 行既有陷阱：hover 前景与 accent 实底都要显式压过 */
+button.sb-btn.attn:not(:disabled),
+button.sb-btn.attn:not(:disabled):hover,
+button.ghost.attn:not(:disabled):hover { color: var(--warn); background: var(--panel2); }
+.sb-btn.attn b, .ghost.attn { color: var(--warn); }
+
+/* ===== 专注模式（F11 轮）：chrome 全让位 + 系统级全屏（Tauri setFullscreen）。
+   显隐全走 CSS——退出后 titlebar/主机栏/工具栏/状态条原样恢复，状态零破坏。
+   标签条形态二选一（ui.zenStrip，默认常驻）：常驻 = 保持普通流内一行（多标签
+   环境感知，很多用户习惯常驻）；.zen-auto = 自动隐藏（v1 行为）——藏态留 6px
+   抓手 + 顶缘迷你浮标，hover 滑出；.zen-pin（搜索/重命名/待审批/断线/响铃，见
+   App zenPin）时回流 static——回流是位置跳变不参与过渡，重要信息即时出现正是
+   想要的；此时它是常规流内一行，notice 横幅在其下正常排版，绝不被盖。 ===== */
+.focus-mode .titlebar, .focus-mode .hostbar, .focus-mode .hb-grip,
+.focus-mode .session-toolbar,
+.focus-mode .actrail,
+.focus-mode .rb-rail { display: none; }
+/* 专注态状态条默认让位；设置里开启「底部显示主机资源」且当前会话确有采样条时，
+   只保留 MetricsBar——左右两侧的协议短标与任务入口仍隐藏。用 :has 而不是固定
+   显示整条：采样不可用（MetricsBar 返回 null）时整条一起消失，不留空条。 */
+.focus-mode .statusbar { display: none; }
+.focus-mode.focus-metrics .statusbar:has(.metrics-bar) { display: flex; padding: 0 12px; }
+.focus-mode.focus-metrics .statusbar .sb-left,
+.focus-mode.focus-metrics .statusbar .sb-div,
+.focus-mode.focus-metrics .statusbar .sb-right { display: none; }
+.focus-mode.zen-auto .tabbar-row {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 45;
+  transform: translateY(calc(-100% + 6px));
+  transition: transform 0.16s ease;
+  background: color-mix(in srgb, var(--panel) 86%, transparent);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border);
+}
+/* 顶缘迷你浮标（tmux 状态条最小形态，仅自动隐藏形态渲染）：藏条时唯一可见物，
+   活动标签名 + 标签数。DOM 在 tabbar-row 之前：hover 浮标经相邻选择器展开标签
+   条，鼠标顺势下移即被条自身 :hover 接管；展开后浮标（z 44）被条（z 45）盖住。 */
+.zen-pill {
+  position: absolute; top: 0; left: 50%; z-index: 44;
+  display: none; align-items: center; gap: 5px;
+  height: 20px; padding: 0 10px; border-radius: 0 0 8px 8px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--border); border-top: none;
+  font-size: calc(11px * var(--ui-font-scale)); color: var(--text-sub); white-space: nowrap;
+  -webkit-user-select: none; user-select: none; cursor: default;
+}
+.focus-mode.zen-auto .zen-pill { display: inline-flex; }
+.focus-mode.zen-auto .zen-pill:hover ~ .tabbar-row,
+.focus-mode.zen-auto .zen-pill:focus-within ~ .tabbar-row { transform: none; }
+/* 键盘可达：Tab 进藏条内的钮（focus-within）与鼠标 hover 同权唤出 */
+.focus-mode.zen-auto .tabbar-row:hover, .focus-mode.zen-auto .tabbar-row:focus-within { transform: none; }
+.focus-mode.zen-auto .tabbar-row.zen-pin { position: static; transform: none; }
+@media (prefers-reduced-motion: reduce) { .focus-mode.zen-auto .tabbar-row { transition: none; } }
+
+/* 新建/编辑主机 & 快速连接对话框（用户反馈二轮）：主机栏 220px 塞不下表单——
+   居中大对话框（hk-mask 复用，Esc/✕/取消 关，浮层链既有）。表单组件零改动，
+   仅拨壳：内部 .card 去盒化避免双框。 */
+.add-host-dlg { width: min(560px, 92vw); max-height: 86vh; overflow-y: auto; line-height: 1.7; }
+.add-host-dlg .card.add-host { background: transparent; border: none; padding: 0; margin: 0; }
+/* 表单底部与确认框共用「说明在左、操作在右」的层级；窄窗/大字号时说明先
+   独占一行，按钮组自然换到下一行，不压缩主按钮，也不让安全说明挤在按钮尾端。 */
+.form-actions {
+  display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap;
+  gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
+}
+.form-note {
+  flex: 1 1 160px; min-width: 0; margin-right: auto;
+  color: var(--dim); font-size: calc(11px * var(--ui-font-scale)); line-height: 1.5;
+}
+.dlg-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.dlg-head b { font-size: calc(14px * var(--ui-font-scale)); }
+
+/* 工具/标签列表 下拉菜单（菜单项样式见下方「菜单项统一」块） */
+.st-tools { position: relative; display: flex; flex: none; }
+.tools-menu {
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 70; min-width: 180px; max-width: 320px;
+  background: var(--panel2); border: 1px solid var(--border); border-radius: var(--radius-menu);
+  padding: var(--space-1); box-shadow: var(--shadow-menu);
+  display: flex; flex-direction: column; gap: 1px;
+  /* 无滚动上限（找茬四轮 C2）：tmux 快接清单/标签列表是无上界列表——条目多时
+     菜单底部直接捅出视口（768 高约 16-17 项触顶，末尾条目不可达）。钳到工具钮
+     上缘之内可滚动；对照组 .ctx-menu 有 JS 测量回夹，这里纯 CSS 即够。 */
+  max-height: calc(100vh - 120px); overflow-y: auto; overscroll-behavior: contain;
+}
+.tools-menu .tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tools-menu .tm-row { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
+.tools-menu .tm-main { flex: 1; }
+/* 标签列表里的批量动作（收纳其余/展开全部）：不是会话行，用独立类以免被
+   「会话数/关闭动作」类断言误计 */
+.tools-menu .tm-batch { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
+.tools-menu .tm-batch .tm-main { flex: 1; }
+/* 标签列表：状态字不折行（窄行曾把「已断开」挤成两行），名称让位省略；当前会话行
+   accent 软底（旧值 panel2 与菜单底同色，等于没标） */
+.tools-menu.tm-right { min-width: 240px; }
+.tools-menu .tm-main > .mono { flex: none; white-space: nowrap; }
+.tools-menu .tm-active { background: var(--accent-soft); }
+/* 专注模式紧凑连接菜单：主机名让位省略、地址右对齐常显、会话数徽标收尾 */
+.tools-menu .focus-host-item { min-width: 0; }
+.tools-menu .focus-host-item .focus-host-addr {
+  margin-left: auto; color: var(--dim); font-size: calc(11px * var(--ui-font-scale)); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; max-width: 130px;
+}
+.tools-menu .focus-host-item .auth-tag { flex: none; }
+
+.panel-title {
+  padding: 6px 12px; min-height: 32px; align-items: center;
+  font-weight: 600; letter-spacing: 0.4px;
+  color: var(--dim); font-size: calc(11px * var(--ui-font-scale));
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  /* 不 uppercase：中栏标题内嵌用户数据（主机名/会话 id），PROD-1/S-DEMO-0001 是失真 */
+}
+/* 中栏顶栏底色 panel 与中栏终端区 bg 区分，顶栏+标签栏视为连续 chrome 带 */
+.card {
+  background: var(--panel2); border: 1px solid var(--border); border-radius: 10px;
+  padding: 10px; margin-bottom: 8px;
+}
+.card .cmd { font-family: var(--mono); font-size: calc(12px * var(--ui-font-scale)); word-break: break-all; }
+.row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+
+/* ---- T32 交互反馈层：所有可交互元素统一过渡/hover/focus ---- */
+button, input, select, textarea, .tab {
+  transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease,
+    color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, opacity var(--motion-fast) ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  button, input, select, textarea, .tab { transition: none; }
+}
+/* 浮层统一只做 120ms 透明度入场：不改 transform，居中设置/连接详情等
+   已有位移链不受影响；墨水屏与 reduced-motion 由各自全局门统一关闭。 */
+@keyframes surface-enter { from { opacity: 0; } }
+:is(.hk-mask, .confirm-mask, .restore-mask, .term-settings, .ctx-menu, .tools-menu, .split-menu, .sftp-menu, .palette, .assist-menu) {
+  animation: surface-enter var(--motion-fast) ease-out;
+}
+/* ---- 入场动效（视觉品质轮）：高频时刻统一「淡入 + 微位移落位」，幅度 ≤12px、
+   时长 ≤160ms——仪表工具的克制感，不做营销页式编排。面板在 App.tsx 条件挂载，
+   动画随挂载播一次；拖宽/切面板内容不重挂载、不会重播。终端布局一步到位，
+   动画只移动面板自身，不触发 xterm 连续 resize。动画结束 transform 归 none，
+   不留永久的 fixed 定位包含块。 ---- */
+@keyframes panel-in-l { from { opacity: 0; transform: translateX(-12px); } }
+@keyframes panel-in-r { from { opacity: 0; transform: translateX(12px); } }
+@keyframes palette-in { from { opacity: 0; transform: translateY(-5px); } }
+.hostbar { animation: panel-in-l var(--motion-in) var(--ease-out); }
+.task-panel { animation: panel-in-r var(--motion-in) var(--ease-out); }
+/* 命令面板是键盘旗舰入口：比通用浮层多一档 5px 下落 settle（同特异度靠后覆写） */
+.palette { animation: palette-in 0.14s var(--ease-out); }
+/* 全屏视图（监控大屏/会话墙）复用纯透明度入场，不做位移 */
+.mon-dash, .tmux-wall { animation: surface-enter var(--motion-in) ease-out; }
+button {
+  /* 主按钮 135° 品牌渐变（tiny-worker 同工艺）：--grad-a/b 随色板覆写，两端对
+     --on-accent 均 ≥4.5:1；ghost/danger/warn 的 background 简写会一并重置渐变 */
+  background-color: var(--accent-fill);
+  background-image: linear-gradient(135deg, var(--grad-a), var(--grad-b));
+  color: var(--on-accent); border: none; border-radius: var(--radius-control);
+  padding: 6px 13px; font-weight: 600; cursor: pointer; font-size: calc(12px * var(--ui-font-scale));
+  /* 按钮美化轮：表单控件不继承字体（UA 默认 Arial）——此前全应用按钮的中文都落到
+     系统回退微软雅黑（CDP getPlatformFontsForNode 实测），正是 UX 五轮内置 MiSans VF
+     要根治的「土」观感，唯独漏了按钮与输入框；此处与 input/select 一并改继承 */
+  font-family: inherit;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  box-shadow: var(--shadow-control);
+}
+/* UX 改版：ghost 从「accent 描边+accent 字」改**中性次级**——accent 只留给真正的主操作，
+   一屏内实心彩块收敛到 1-2 个（Linear/Warp 一派的克制用法）；hover 才提亮到正文色。
+   按钮美化轮：次级钮字重 600→500——与实心主钮（600）拉开层级，对话框「保存并连接 /
+   仅保存 / 取消」一排不再三颗一样粗 */
+button.ghost { background: transparent; color: var(--text-sub); border: 1px solid var(--border); box-shadow: none; font-weight: 500; }
+/* T40 私钥「从文件导入…」：label 包隐藏 file input，外观与 button.ghost 同族 */
+label.file-btn { display: inline-flex; align-items: center; padding: 6px 13px; border: 1px solid var(--border);
+  border-radius: 8px; background: transparent; color: var(--text-sub); font-size: calc(12px * var(--ui-font-scale)); font-weight: 500;
+  cursor: pointer; white-space: nowrap; box-shadow: none; }
+label.file-btn:hover { background-color: var(--panel3); color: var(--text); border-color: var(--border-hover); }
+button.danger { background: var(--danger); color: var(--on-danger); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 2px var(--shadow-soft); }
+button.warn { background: var(--warn); color: var(--on-warn); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 2px var(--shadow-soft); }
+/* 移动装配里关掉「悬停提亮成 accent 实底」：触屏没有真正的 hover，Chrome 会把最后
+   一次点按的元素长期当作 :hover，点过的键就此常亮 accent，冒充选中/粘滞态（辅助键条
+   的实测症状）。按下反馈交给 :active，其余各变体的中性 hover 规则不受影响。
+   :where() 归零前缀特异性——必须仍是 0,2,1，否则会压过 .ghost/.rail-btn 等族规则
+   （64 号「悬停陷阱」spec 会拦）。 */
+:where(:root:not([data-platform="android"]):not([data-platform="ios"])) button:not(:disabled):hover { background-color: var(--accent-fill-hover); background-image: none; }
+button:not(:disabled):active { transform: translateY(0.5px); }
+button.ghost:not(:disabled):hover { background-color: var(--panel3); color: var(--text); border-color: var(--border-hover); }
+button.danger:not(:disabled):hover { background-color: var(--danger-hover); }
+button.warn:not(:disabled):hover { background-color: var(--warn-hover); }
+/* 危险次级动作（接管并停止任务）：描边而非实心——与主接管拉开层级，按下才加底。
+   描边钮不带主按钮的内高光/投影（按钮美化轮：此前漏重置，描边框里浮一道亮线） */
+button.ghost-danger {
+  background: transparent; color: var(--danger);
+  border: 1px solid var(--danger-line); box-shadow: none; font-weight: 500;
+}
+button.ghost-danger:not(:disabled):hover { background-color: var(--danger-soft-hover); border-color: var(--danger); }
+button:disabled { opacity: 0.4; cursor: default; }
+:where(button, .tab):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+/* ===== 菜单项统一（按钮美化轮，2026-11-02）=====
+   右键菜单 .ctx-menu / 下拉菜单 .tools-menu（工具、tmux 快接、标签列表）/ 分屏会话表
+   .split-menu / 文件菜单 .sftp-menu 共用一套项样式。此前各族只覆盖了上面主按钮基础
+   规则的一部分：右键项继承 ghost 描边 + 600 粗体灰字（像一摞描边按钮）、下拉项继承
+   内高光阴影（项间一道道亮线）且悬停底 = 菜单底（实测同色，等于没反馈）。统一为：
+   28px 行、无描边无阴影、正文色正文字重（430 同 body——MiSans VF 是真变量字体，
+   450 就已显粗）、悬停与键盘焦点同一中性高亮（菜单内不画
+   2px 焦点环——高亮本身就是焦点指示，原生菜单同款）、危险项红字、禁用灰字不叠
+   透明度（「面板中」等状态仍要读得清）。项级属性只在本块写，各族容器块不再碰项。 */
+:is(.ctx-menu, .split-menu) button.sm-item, .tools-menu button, .sftp-menu button {
+  display: flex; align-items: center; justify-content: flex-start; gap: 8px; min-width: 0;
+  min-height: 28px; padding: 4px 10px; border: none; border-radius: 6px;
+  background: transparent; box-shadow: none; cursor: pointer;
+  color: var(--text); font-size: calc(13px * var(--ui-font-scale)); font-weight: 430; line-height: 1.4; text-align: left;
+}
+:is(.ctx-menu, .split-menu) button.sm-item:not(:disabled):hover,
+.tools-menu button:not(:disabled):hover, .sftp-menu button:not(:disabled):hover {
+  background: var(--quiet-hover); color: var(--text);
+}
+/* 键盘焦点：同一种中性高亮、浓一档（--quiet-focus）——菜单内它是唯一焦点指示，不画 2px 环 */
+.tools-menu button:focus-visible, .sftp-menu button:focus-visible { background: var(--quiet-focus); color: var(--text); outline: none; }
+/* 右键/分屏菜单开即聚焦首项（审查二轮 UX2-4 键盘可达）——但鼠标打开时不该亮首项：
+   终端右键时焦点从 xterm 文本框转来，会命中 :focus-visible。只在键盘态（ctx-menus.tsx
+   打 data-kbd：键盘打开菜单，或菜单里按过键）才显示焦点高亮，否则首项常亮 + 悬停项 = 双亮 */
+:is(.ctx-menu, .split-menu) button.sm-item:focus-visible { outline: none; }
+:is(.ctx-menu, .split-menu)[data-kbd] button.sm-item:focus { background: var(--quiet-focus); }
+:is(.ctx-menu, .split-menu, .tools-menu, .sftp-menu) button:not(:disabled):active { transform: none; }
+:is(.ctx-menu, .split-menu, .tools-menu, .sftp-menu) button.tm-danger { color: var(--danger); }
+:is(.ctx-menu, .split-menu, .tools-menu, .sftp-menu) button.tm-danger:not(:disabled):hover,
+:is(.ctx-menu, .split-menu)[data-kbd] button.tm-danger:focus,
+:is(.tools-menu, .sftp-menu) button.tm-danger:focus-visible { background: var(--danger-soft); color: var(--danger); }
+:is(.ctx-menu, .split-menu, .tools-menu, .sftp-menu) button:disabled { color: var(--dim); opacity: 1; cursor: not-allowed; }
+:is(.ctx-menu, .tools-menu) .ctx-menu-sep { height: 1px; background: var(--border); margin: 4px 8px; flex: none; }
+/* 行内次级动作（标签列表「重连」、tmux 快接「＋面板」、作曲行「创建」）：紧凑
+   accent 字钮，悬停 accent 软底——创建是行内主操作，被菜单统一块剥成纯灰字
+   弱于同菜单的「＋面板」不合常理（审查轮 P3） */
+.tools-menu button:is(.tm-act, .tmux-pane-add, .tmux-create-ok) {
+  flex: none; min-height: 24px; padding: 2px 8px; font-size: calc(12px * var(--ui-font-scale)); font-weight: 500; color: var(--accent-text);
+}
+.tools-menu button:is(.tm-act, .tmux-pane-add, .tmux-create-ok):not(:disabled):hover { background: var(--accent-soft); color: var(--accent-text); }
+.tools-menu button:is(.tm-act, .tmux-pane-add, .tmux-create-ok):disabled { color: var(--dim); }
+
+/* ===== 工具栏钮统一（按钮美化轮）=====
+   会话工具栏 / 标签条尾部控件 / 任务面板头：此前每个钮都是描边框 + 600 粗体，高度
+   27/28/30px 三种混排（图标钮、带图标文字钮、纯文字钮各算各的）。统一为 26px 静默钮
+   （用户反馈再紧凑一档；菜单项仍是 28px 行）：静息无描边无底、500 字重；悬停中性浅底；
+   开合/按下态（.ts-open / aria-pressed / aria-expanded）accent 软底 + accent 字 +
+   细 accent 内描边；纯图标钮 26×26 方钮。
+   接管（warn 实底）/ 接管并停止（危险描边）保持醒目配色，只并入统一高度与 500 字重。
+   结构选择器只认这几处容器的直接子钮——标签药丸里的分屏/关闭钮、菜单里的项都不受波及 */
+:is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button:not(.tab-scroll) {
+  height: 26px; padding: 0 8px; gap: 5px; font-weight: 500; flex: none;
+}
+:is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button.ghost {
+  border-color: transparent; background: transparent; color: var(--text-sub);
+}
+:is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button.ghost.icon-btn { width: 26px; padding: 0; }
+:is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button.ghost:not(:disabled):hover {
+  background-color: var(--quiet-hover); border-color: transparent; color: var(--text);
+}
+:is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button.ghost:is(.ts-open, [aria-pressed="true"], [aria-expanded="true"]),
+:is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button.ghost:is(.ts-open, [aria-pressed="true"], [aria-expanded="true"]):not(:disabled):hover {
+  background-color: var(--accent-soft); color: var(--accent-text); border-color: transparent;
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+/* 注意态（专注模式标签条「传输 N」有冲突待裁决）压过开合态的 accent 字（同特异度、靠后） */
+:is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button.ghost.attn,
+:is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button.ghost.attn:not(:disabled):hover { color: var(--warn); }
+/* 专注模式标签条控件（#32）：标题栏隐藏后控件 flush 贴窗口顶缘，观感「挤到顶上」——
+   顶部留 3px 呼吸位（border-box，标签条外高仍 34px，01-shell 契约不变）；按钮压矮一档
+   26→24，圆角取**半高** 12px（用户点名「苹果半圆角」：文字钮成胶囊、24×24 图标钮成正圆，
+   不是 8/9px 的圆角矩形）。命中区用 ::after 纵向透明扩展保住 ≥28（同 KI-029 工艺）。
+   只认 ghost 控件：标签药丸/滚动钮不受波及；69-focus-tmux 断言静态细框与命令面板安全入口，
+   64-button-hygiene 只查 session-toolbar，均不冲突。 */
+.focus-mode .tabbar-row { padding-top: 3px; }
+.focus-mode .tabbar-row > button.ghost,
+.focus-mode .tabbar-row > .st-tools > button.ghost { height: 24px; border-radius: 12px; position: relative; }
+.focus-mode .tabbar-row > button.ghost.icon-btn,
+.focus-mode .tabbar-row > .st-tools > button.ghost.icon-btn {
+  width: 24px; border-color: var(--border);
+}
+/* #57：专注态所有图标钮都呈现同一套正圆细框，不再只有 tmux/激活钮显形。
+   激活态保留 accent 软底，用 1px accent 实边替代通用内描边，避免双圈。 */
+.focus-mode .tabbar-row > button.ghost.icon-btn:is(.ts-open, [aria-pressed="true"], [aria-expanded="true"]),
+.focus-mode .tabbar-row > .st-tools > button.ghost.icon-btn:is(.ts-open, [aria-pressed="true"], [aria-expanded="true"]) {
+  border-color: var(--accent-line); box-shadow: none;
+}
+.focus-mode .tabbar-row > button.ghost::after,
+.focus-mode .tabbar-row > .st-tools > button.ghost::after { content: ""; position: absolute; inset: -3px 0; }
+input, select {
+  /* UX 改版：输入框用 --bg 井底（比所在面板深一档的「凹陷」隐喻），panel2 留给浮起卡片 */
+  background: var(--bg); border: 1px solid var(--control-border); color: var(--text);
+  border-radius: var(--radius-control); padding: 6px 9px; font-size: calc(12px * var(--ui-font-scale)); width: 100%;
+  font-family: inherit; /* 按钮美化轮：同 button，UA 默认 Arial→中文落雅黑 */
+}
+/* width:100% 只该管文本输入；checkbox/radio 是固定尺寸控件，放行后在 flex 行里
+   会把 .bp-name 这类 flex:1 兄弟挤到 0 宽（vis-r42：广播浮层整列主机名消失） */
+input[type="checkbox"], input[type="radio"] {
+  width: auto; flex: none; padding: 0;
+  background: transparent; border: none;
+}
+input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: none; border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+/* 悬停加深描边（不能落回 --border-hover：常态已按 3:1 加浓，悬停反而变淡会失去反馈） */
+input:hover:not(:disabled):not(:focus), select:hover:not(:disabled):not(:focus), textarea:hover:not(:disabled):not(:focus) { border-color: color-mix(in srgb, var(--text) 88%, transparent); }
+/* 禁用态：弱化底 + 明确不可用光标；文字走 --text-sub（全主题 ≥4.5:1），不用会掉档的 --dim */
+input:disabled:not([type="checkbox"]):not([type="radio"]), select:disabled, textarea:disabled {
+  background: color-mix(in srgb, var(--text) 4%, var(--bg));
+  color: var(--text-sub); cursor: not-allowed; opacity: 0.85;
+}
+/* 字段级错误态：表单把错误关联到具体输入框（aria-invalid）时描边同步转危险色。
+   添加主机/快速连接/tmux 新建此前只挂了无障碍属性，画面上没有对应变化；端口转发
+   表单连属性也没挂，只有字段下方一行红字。终端搜索框原本已有同款局部规则，这里提为
+   通用。:not 链压过上面的悬停加深规则（同特异度、靠后生效）——错误色在悬停/聚焦下
+   都不被改写，聚焦环仍是 accent。 */
+:is(input, select, textarea)[aria-invalid="true"]:not([type="checkbox"]):not([type="radio"]) { border-color: var(--danger); }
+.ico { flex: none; }
+.badge {
+  display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: calc(11px * var(--ui-font-scale));
+  background: var(--panel); border: 1px solid var(--border); color: var(--dim);
+}
+
+/* Toast（精致化 §六/P3）：右下角轻通知，左侧色条分语义，自动消失由 JS 计时 */
+.toast-stack {
+  position: fixed; right: 16px; bottom: 40px; z-index: 120;
+  display: flex; flex-direction: column; gap: 8px;
+  pointer-events: none;
+}
+.toast {
+  padding: 8px 14px; border-radius: var(--radius-menu); font-size: calc(12px * var(--ui-font-scale)); color: var(--text);
+  background: var(--panel2); border: 1px solid var(--border);
+  box-shadow: var(--shadow-menu);
+  max-width: 320px;
+  animation: toast-in 0.18s ease;
+}
+/* 语义只留在左侧色条，正文保持常规文字色：kind 类名 ok/err 与通用文字工具类 .ok/.err
+   同名，通用规则会把整段成功/失败提示染成饱和语义色（info 反而不染），右下角轻通知
+   成了全屏最亮的一块（走查实测 color = --ok）。同特异度压不回去，这里带 .toast 前缀 */
+.toast.ok   { border-left: 3px solid var(--ok); color: var(--text); }
+.toast.err  { border-left: 3px solid var(--danger); color: var(--text); }
+/* 带动作的 toast（下载完成「打开所在文件夹」）：栈整体 pointer-events:none 放行
+   点击，动作钮自己收回事件；点按后组件侧移除该条 toast */
+.toast .toast-act {
+  pointer-events: auto;
+  margin-left: 8px; padding: 2px 9px; font-size: calc(11px * var(--ui-font-scale));
+  background: transparent; border: 1px solid var(--border); border-radius: 7px;
+  color: var(--text); cursor: pointer;
+}
+.toast .toast-act:not(:disabled):hover {
+  background: transparent; border-color: var(--accent); color: var(--accent);
+}
+.toast.info { border-left: 3px solid var(--accent); }
+.toast .toast-x {
+  pointer-events: auto;
+  margin-left: 8px; padding: 0 3px; font-size: calc(13px * var(--ui-font-scale)); line-height: 1;
+  background: transparent; border: 0; color: var(--dim); cursor: pointer;
+}
+.toast .toast-x:hover { color: var(--text); }
+@keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } } /* spinner 停转只留图形 */
+
+/* 连接失败横幅 */
+.conn-error {
+  margin: 8px; padding: 10px 12px; border-radius: 10px;
+  background: var(--danger-soft); border: 1px solid var(--danger);
+  display: flex; gap: 8px; align-items: flex-start; justify-content: space-between;
+}
+.conn-error b { color: var(--danger); }
+
+/* 添加主机表单 */
+textarea {
+  background: var(--bg); border: 1px solid var(--control-border); color: var(--text);
+  border-radius: var(--radius-control); padding: 6px 9px; font-size: calc(12px * var(--ui-font-scale));
+  font-family: var(--mono); resize: vertical;
+}
+.add-host code {
+  font-family: var(--mono); font-size: calc(11px * var(--ui-font-scale));
+  background: var(--panel); padding: 1px 5px; border-radius: 4px;
+}

@@ -1,6 +1,31 @@
-// 主题变量公共解析库（wcag-themes / semantic-hues 共用，防两套解析漂移）：
-// 解析 src/styles.css 的 :root / [data-chrome=light] / [data-theme]×[data-chrome]
+// 主题变量公共解析库（wcag-themes / semantic-hues / ansi-gen 共用，防多套解析漂移）：
+// 展开 src/styles.css 的 @import 链，解析 :root / [data-chrome=light] / [data-theme]×[data-chrome]
 // 变量块，按继承链合成「色板×深浅」态；附 sRGB/OKLCH 色值工具。
+import { readFileSync } from "node:fs";
+
+const CSS_IMPORT_RE = /^\s*@import\s+(?:url\(\s*)?["']([^"']+)["']\s*\)?\s*;\s*$/gm;
+
+/**
+ * 递归展开 CSS 入口文件里的本地 `@import "./..."`，严格保持原始级联顺序。
+ * 返回合并后的 CSS 文本 `css` 以及按顺序排列的源文件列表 `files`。
+ */
+export function readBundledStyles(entryUrl) {
+  const url = entryUrl instanceof URL ? entryUrl : new URL(entryUrl);
+  const raw = readFileSync(url, "utf8");
+  const files = [];
+  let hasImports = false;
+  const own = raw.replace(CSS_IMPORT_RE, () => { hasImports = true; return ""; });
+  const css = raw.replace(CSS_IMPORT_RE, (_m, rel) => {
+    const child = readBundledStyles(new URL(rel, url));
+    files.push(...child.files);
+    return child.css;
+  });
+  if (!hasImports || own.replace(/\/\*[\s\S]*?\*\//g, "").trim().length > 0) {
+    files.push({ url, css: hasImports ? own : raw });
+  }
+  return { css, files };
+}
+
 export function loadThemeCss(cssText) {
   const css = cssText.replace(/\/\*[\s\S]*?\*\//g, ""); // 去注释，防注释文本混进选择器
 

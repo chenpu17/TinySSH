@@ -1,0 +1,682 @@
+/* 触屏可用性不跟宽度断点走：手机横屏常见 800–915 CSS px，超过 760 后移动布局块
+   整体失效，但触屏依旧没有 hover——主机卡操作组（收藏/编辑/删除）、SFTP 行下载钮、
+   「回到底部」浮钮原本只靠 :hover 显形，横屏后入口凭空消失。这里按平台标记（与
+   isMobilePlatform 同源）兜底，任意宽度生效；桌面（含窄窗口）仍是悬停显形。
+   （不用 @media (hover:none)：平台标记与行为裁剪、其余移动样式同一判据，也可测。） */
+:root[data-platform="android"] .host-card-side,
+:root[data-platform="ios"] .host-card-side { opacity: 1; pointer-events: auto; }
+:root[data-platform="android"] .host-card .host-line,
+:root[data-platform="ios"] .host-card .host-line,
+:root[data-platform="android"] .host-card .host-sub,
+:root[data-platform="ios"] .host-card .host-sub { padding-right: 88px; }
+:root[data-platform="android"] .sftp-row .sftp-dl,
+:root[data-platform="ios"] .sftp-row .sftp-dl { opacity: 1; pointer-events: auto; }
+:root[data-platform="android"] .term-scroll-bottom:not([hidden]),
+:root[data-platform="ios"] .term-scroll-bottom:not([hidden]) { opacity: 1; pointer-events: auto; }
+/* 移动端右缘常驻助力球与胶囊同为右下角浮件，但锚点不同（球锚 workspace、胶囊
+   锚终端容器）：竖屏页脚更高时球会压在胶囊右端（411×914 实测重叠 27×23px，
+   胶囊文字被切）。移动端把主终端胶囊左移 44px 让出球的列，二者都可点；分屏
+   格子的小胶囊维持原锚点。 */
+:root[data-platform="android"] .term-scroll-bottom:not(.pane),
+:root[data-platform="ios"] .term-scroll-bottom:not(.pane) { right: 60px; }
+
+/* ===== 移动端（Android / iOS webview + 窄视口）=====
+   桌面是「活动栏 + 主机栏 + 主区」三栏并排；手机没有横向空间，改成单列：
+   顶栏 → 主区 → 底部活动栏，侧栏（主机栏 / Agent / 文件面板）一律全屏覆盖。
+   只在 ≤760px 生效，桌面窗口与 UI 套件视口完全不受影响。
+
+   安全区：Android 15 起 app 强制 edge-to-edge，webview 内容会画到系统栏底下；
+   Android WebView 的 env(safe-area-inset-top) 恒为 0（只反映屏幕挖孔），所以
+   顶栏用 24dp 标准状态栏高度兜底，底部导航同样留 20dp 给手势条；刘海/灵动岛
+   由 env() 取更大值。平台级的顶栏/左右安全区在文件末尾（横屏越过 760 后仍生效）。 */
+@media (max-width: 760px) {
+  .app-shell { height: 100dvh; }
+
+  .titlebar {
+    height: auto; min-height: 44px;
+    padding: max(env(safe-area-inset-top, 0px), 26px) 12px 6px;
+  }
+  .ver-tag, .tb-self, .update-badge { display: none; }
+
+  .workspace { position: relative; flex-direction: column; }
+
+  /* 左活动栏 → 底部导航（拇指区）：主机栏入口在左、设置钉右 */
+  .actrail {
+    order: 2; width: 100%; min-height: 56px; height: auto;
+    padding: 2px 10px max(env(safe-area-inset-bottom, 0px), 20px);
+    flex-direction: row; align-items: center; justify-content: flex-start; gap: 6px;
+    border-right: none; border-top: 1px solid var(--border);
+    position: relative; z-index: 41;
+  }
+  .actrail .rail-btn { width: 44px; height: 44px; border-radius: 12px; }
+  /* 选中态朝内容一侧的 2px 内标识：竖栏是左缘，横栏改成下缘 */
+  .actrail .rail-btn.ts-open { box-shadow: inset 0 -2px 0 var(--accent); }
+  .rail-btn.rail-tail { margin-top: 0; margin-left: auto; }
+
+  .main { order: 1; }
+
+  /* 侧栏面板改全屏覆盖内容区；底部导航 z-index 更高，任何时候都够得着，
+     否则面板一打开就关不掉 */
+  .hostbar {
+    position: absolute; inset: 0; z-index: 40;
+    width: 100% !important; border-right: none;
+  }
+  .hb-grip { display: none; }
+  .hb-scroll { padding: 2px 10px 12px; }
+  /* 触屏没有 hover：主机卡的「更多（编辑/删除/收藏）」与 SFTP 行的下载钮原本只在
+     :hover 才出现，等于手机上没有入口。改为常显，并给主机名/地址行让出按钮宽度。 */
+  .host-card-side { opacity: 1; pointer-events: auto; }
+  .host-card .host-line, .host-card .host-sub { padding-right: 88px; }
+  .sftp-row .sftp-dl { opacity: 1; pointer-events: auto; }
+
+  /* 文件面板（SFTP）：384px 固定宽在手机上会把终端挤没，改成覆盖式全屏 */
+  .task-panel { position: absolute; inset: 0; z-index: 30; width: auto; border-left: none; }
+  .tp-grip { display: none; }
+
+  /* 右缘任务面板竖栏（文件/协作/转发/记录/命令块）：移动端 v1 只保 SSH + tmux，
+     这条竖栏固定吃掉 40px 终端宽度且入口都在桌面侧；面板本体（.task-panel）
+     已改整屏覆盖，工具栏/状态栏的既有开关仍可打开它 */
+  .rb-rail { display: none; }
+
+  /* 触控目标：标签药丸、滚动钮抬到 34px 以上，关闭钮扩到 24px */
+  .tabbar-row { padding: 0 8px; }
+  .tab { height: 34px; min-width: 132px; }
+  .tab-x { width: 24px; height: 24px; }
+  .tab-scroll { width: 28px; height: 28px; }
+  .session-toolbar { min-height: 40px; }
+  /* 26px 桌面钮在触屏上低于 44dp 判据又挤在一起（误触接管/断开）；抬到 34px。
+     选择器与工具栏统一钮同权重，靠后面声明覆盖高度，不碰桌面。 */
+  :is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button:not(.tab-scroll) {
+    height: 34px; padding: 0 10px;
+  }
+  :is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button.ghost.icon-btn {
+    width: 34px;
+  }
+
+  /* 欢迎页：单列铺满，按钮不再两列（手机上两列会把中文标签折行） */
+  .welcome { padding: 12px; }
+  .welcome-box { max-width: none; width: 100%; margin: 0; padding: 22px 20px; }
+  .welcome-actions { grid-template-columns: 1fr; }
+  .welcome-actions button:last-child:nth-child(odd) { grid-column: auto; }
+
+  /* 弹层：全宽贴边，高度让出顶栏与安全区 */
+  .add-host-dlg { width: calc(100vw - 20px); max-height: calc(100dvh - 96px); }
+  /* 终端搜索条约 450px（输入框 180 + 选项/计数/上下/关闭），360dp 上左侧输入框
+     跑到屏外。窄屏改成左右贴边、输入框弹性、放不下就换行。 */
+  .term-search { left: 8px; right: 8px; flex-wrap: wrap; }
+  .term-search input { flex: 1 1 140px; width: auto; min-width: 0; }
+
+  /* 设置面板：左侧类别栏改横向滚动条，内容区整幅占满 */
+  .term-settings.settings-wide {
+    width: calc(100vw - 16px); height: calc(100dvh - 96px);
+    padding: 14px 14px 12px;
+  }
+  .settings-body { flex-direction: column; gap: 10px; }
+  .settings-nav {
+    flex-direction: row; width: auto; overflow-x: auto; overflow-y: hidden;
+    border-right: none; border-bottom: 1px solid var(--border);
+    padding: 0 0 8px;
+  }
+  .settings-nav button { flex: none; }
+  .set-nav-desc { display: none; }
+}
+
+/* 移动端辅助键条（.mobile-keys，仅手机、有会话时渲染）：常驻在 workspace 之后，
+   即 WebView 内容的最后一行——原生侧把 IME inset 转成内容区底部内边距后，它正好
+   紧贴软键盘上沿。Ctrl 为粘滞键（点亮态），其余按钮即发即走。 */
+.mobile-keys {
+  flex: 0 0 auto;
+  display: flex; align-items: center; gap: 4px;
+  padding: 5px 6px calc(5px + max(env(safe-area-inset-bottom, 0px), 10px));
+  background: var(--panel, #121722);
+  border-top: 1px solid var(--border);
+  /* 一行装完：按钮按等分收缩（min-width:0），不允许横向滚动——手机上滚条本身
+     就占掉一行高度，且末键会被推到屏外。 */
+  overflow: hidden;
+}
+.mobile-keys .mk-btn {
+  flex: 1 1 0;
+  min-width: 0; height: 36px; padding: 0 2px;
+  white-space: nowrap; overflow: hidden;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--panel2);
+  color: var(--text);
+  font: inherit; font-size: calc(13px * var(--ui-font-scale));
+  line-height: 1;
+  touch-action: manipulation;
+}
+.mobile-keys .mk-btn:active { background: var(--panel3); }
+.mobile-keys .mk-btn.ts-open {
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.mobile-keys .mk-gap { flex: 0 0 4px; }
+
+/* 助力球（GitHub #40 / #45）：右缘悬浮球 + 展开动作面板。锚在 .workspace
+   右下角（workspace 已有 position:relative），随内容区在软键盘让位后一起收缩，
+   不会飘到键盘底下；bottom 抬高靠近右下角常驻的「回到底部」胶囊，移动端胶囊
+   左移让出球的列（见 :root[data-platform] .term-scroll-bottom 规则），面板向上
+   展开。正常手机横竖屏整板满铺完整显示（版式见 .assist-menu 一节），仅极矮视口保留应急滚动。移动平台常显；桌面端经设置「在桌面端显示助力球」开启
+   （手机远程桌面触控场景，默认关）。 */
+.assist-ball-wrap {
+  position: absolute; right: 10px; bottom: 96px; z-index: 67;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+}
+/* 球拖到左半屏时面板翻到左侧（右对齐会把面板推出视口左缘） */
+.assist-ball-wrap.assist-left { align-items: flex-start; }
+.assist-scrim { position: fixed; inset: 0; z-index: 65; background: transparent; }
+.assist-ball {
+  /* 尺寸三档（设置 → 助力球大小）：--assist-ball-size 由 App 落
+     documentElement，缺省回 40px（中档）。 */
+  width: var(--assist-ball-size, 40px); height: var(--assist-ball-size, 40px); flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--accent) 58%, var(--border));
+  background:
+    radial-gradient(circle at 32% 24%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 58%),
+    color-mix(in srgb, var(--panel2) 90%, var(--accent));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 9%, transparent),
+    0 4px 14px var(--shadow-soft),
+    inset 0 1px 0 color-mix(in srgb, var(--text) 10%, transparent);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  color: var(--accent-text);
+  opacity: .96;
+  cursor: grab;
+  -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none;
+  /* 拖动球位需要 pointermove 流：manipulation 允许的原位滚动会把 move 吞成
+     页面滚动，必须 none（点按不受影响，激活走 pointerup）。 */
+  touch-action: none;
+  transition: border-color .12s ease, box-shadow .12s ease, background .12s ease;
+}
+.assist-ball:hover { opacity: 1; border-color: var(--accent); }
+.assist-ball.ts-open {
+  opacity: 1; color: var(--on-accent); border-color: var(--accent);
+  background: linear-gradient(135deg, var(--grad-a), var(--grad-b));
+  box-shadow: 0 0 0 3px var(--accent-soft), 0 4px 14px var(--shadow-soft);
+}
+.assist-ball:active { cursor: grabbing; }
+/* 助力球面板（2026-11 紧凑改版）：一块满铺的控制板，两段——命令格（图标在上、文案
+   在下）+ 连点区（键排 + 字号摇杆）。竖屏：命令格一行四格（专注态再起一行两枚宽格），
+   下方键排两行各五键、右缘竖向摇杆与键排等高；宽横屏并成两行：命令格单行、十键
+   单行，摇杆跨两行。常规手机横竖屏整板完整显示、不出滚动条。
+   放不下时逐级收三档（组件实测球两侧余量后挂类，见下方 .ts-tight / .ts-mini）：
+   常规 → 收紧（目标 36、间距 5）→ 图标版（命令格只剩图标，宽横屏并成单行）；三档
+   都放不下才留应急滚动。
+   改前的问题（视觉走查实测）：字号行独占一行却只放两枚小钮，其余是空白；滚动项是
+   「图标芯片 + 文案」的宽按钮，芯片还自带描边，三层描边套叠；横屏专注态再折一行。
+   触控目标：命令格/键帽/摇杆半区固定 ≥40px 高，不随界面字号缩水；面板宽不整体乘
+   字号；文案放不下时先逐行实测缩字号（fitTileLabels），缩不动再按词折行。
+   层次：命令格是淡底弱描边的「磁贴」，键帽是实底加键程线的「物理键」，摇杆是唯一
+   带 accent 的一枚（连续控件，调的是终端字号）；accent 其余只落在工具栏开关的开合态。
+   全部 token 驱动，主题族自适应；eink 铲平阴影/动画后靠实线描边表达层次，
+   reduced-motion 全局门关闭入场与按压过渡。 */
+/* 菜单 fixed 到视口（组件实测球的坐标摆位），不参与 wrap 盒——wrap 恒等于球盒，
+   拖动/钳制几何在开关两态统一（旧流内布局曾把球推离落点）。上下翻边、左右 8px
+   安全边距与应急 max-height 均由组件计算。 */
+.assist-menu {
+  position: fixed; left: 8px; top: 8px;
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content;
+  --assist-gap: 7px; --assist-sep: 7px;
+  row-gap: var(--assist-gap); padding: 6px;
+  width: min(480px, calc(100vw - 20px));
+  max-height: calc(100dvh - 16px); overflow-y: auto;
+  border-radius: var(--radius-dialog);
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
+  background: var(--panel2);
+  box-shadow: var(--shadow-popover);
+}
+/* 面板内所有可点元素的公共底：实底 panel3、1px 描边、8px 圆角，重置全局 button 的
+   主按钮渐变/600 字重/投影（accent 只留给下面的摇杆与开合态）。 */
+.assist-menu .assist-item {
+  display: flex; align-items: center; justify-content: center;
+  min-width: 0; height: 40px; padding: 0 4px;
+  white-space: nowrap; text-align: center;
+  border: 1px solid var(--border); border-radius: var(--radius-control);
+  background: var(--panel3); color: var(--text);
+  font: inherit; font-size: calc(12.5px * var(--ui-font-scale)); font-weight: 500;
+  box-shadow: none; touch-action: manipulation;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease;
+}
+/* 命令格行：flex 换行按「份数 − 一个间距」定基准宽，四格一行；专注态两枚界面开关
+   （.assist-chrome）占半行，自然落到第二行。桌面专注态只有一枚开关时五格同宽一行，
+   不留半行空位。宽横屏整行不换（见下方媒体查询）。 */
+.assist-menu .assist-actions { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
+.assist-menu .assist-actions > .assist-item { flex: 1 1 calc(25% - 5px); }
+.assist-menu .assist-actions > .assist-chrome { flex-basis: calc(50% - 5px); }
+.assist-menu .assist-actions:where(:has(.assist-chrome):has(> :last-child:nth-child(5))) > .assist-item { flex-basis: calc(20% - 5px); }
+/* 命令格：图标在上、文案在下，比「图标 + 文案」横排省一半高度。淡底弱描边——与下方
+   实底键帽拉开层次（动作 vs 按键）。文案字号由组件逐行实测后写在内联 style 上
+   （assist-ball.tsx 的 fitTileLabels）：整行都能排成单行才整行一起缩，否则保持期望
+   字号、按词折行。 */
+.assist-menu .assist-cmd {
+  /* space-between：同行里有折行文案时（英文 125%），图标一律贴上、文案一律贴下——
+     四格图标成一条线、文案末行成一条线；全单行时没有余量，等同紧排 */
+  display: grid; grid-template-rows: auto auto; align-content: space-between; justify-items: center;
+  row-gap: 2px; height: auto; min-height: 44px; padding: 4px;
+  border-color: color-mix(in srgb, var(--border) 55%, transparent);
+  background: color-mix(in srgb, var(--panel3) 34%, transparent);
+}
+.assist-menu .assist-cmd .assist-ico { display: inline-flex; color: var(--text-sub); line-height: 0; }
+.assist-menu .assist-cmd .assist-ico svg { width: 18px; height: 18px; }
+.assist-menu .assist-cmd .assist-label {
+  max-width: 100%; line-height: 1.15; white-space: normal; overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.assist-menu .assist-cmd.ts-open { background: var(--accent-soft); border-color: var(--accent-ring); }
+.assist-menu .assist-cmd.ts-open .assist-ico { color: var(--accent); }
+/* 工具栏开关开合态：墨水屏没有 accent 软底的明度余量，补一道实线描边（同族惯例） */
+:root[data-theme="eink"] .assist-menu .assist-cmd.ts-open { border-color: var(--accent); }
+
+/* 连点区（点了不收面板）：键排 + 字号摇杆。摇杆贴在键排右缘、与键排等高，上方分隔线
+   把「执行即收」的命令格与「连点区」分开。 */
+.assist-menu .assist-deck {
+  display: grid; grid-template-columns: minmax(0, 1fr) 50px; column-gap: 5px; min-width: 0;
+  padding-top: var(--assist-sep); border-top: 1px solid var(--border);
+}
+/* 常用键排（Esc/Tab/^C/↑/↓ + Home/End/PgUp/PgDn/^B）：两行各五等宽键帽（触控场景
+   没有键盘时的刚需）。键不收面板（历史上下翻常连点），与命令格的「执行即收」不同。
+   键帽文案必须精确（spec 按 textContent 全等匹配），装饰一律走 CSS 不掺文本。
+   平底 + 底部一道键程线读起来是「可以按下去的物理键」；按下沉 1px、键程线消失。 */
+.assist-menu .assist-keys { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; min-width: 0; }
+.assist-menu .assist-keys .assist-key {
+  padding: 0 2px;
+  font-family: var(--mono);
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--border) 75%, transparent);
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease, transform 0.06s ease, box-shadow 0.06s ease;
+}
+.assist-menu .assist-keys .assist-key:active {
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 2px var(--shadow-soft);
+}
+/* ^C 中断键：暖色危险提示（描边/键程/文字都染 danger，但克制——不喧宾夺主） */
+.assist-menu .assist-keys .assist-key-danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--danger) 38%, transparent);
+}
+/* 终端字号摇杆：一枚竖向胶囊，上半 A+ / 中间读数 / 下半 A−，两半各 ≥40px 高。调字号
+   要看着终端试，不收面板。不能用 overflow: hidden 收圆角——会连同 :focus-visible
+   聚焦环一起裁掉；圆角落在首末两钮上。读数绝对居中压在两钮的分隔线上，不响应指针
+   （命中区仍是上下各半）。 */
+.assist-menu .assist-fontstep {
+  position: relative; display: flex; flex-direction: column; align-self: stretch;
+  width: 50px;
+  border: 1px solid var(--accent-ring); border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 9%, var(--panel3));
+}
+.assist-menu .assist-fontbtn {
+  flex: 1 1 0; height: auto; min-height: 40px; padding: 0;
+  border: 0; border-radius: 8px; background: transparent;
+  color: var(--accent-text); font-family: var(--mono); font-weight: 600;
+}
+/* 横排降级（≤299px 宽 / 图标版单行）时钮的命中区下限；竖向摇杆的高度由 flex 拉满 */
+.assist-menu .assist-fontbtn { min-width: 30px; }
+.assist-menu .assist-fontbtn:first-child {
+  border-bottom: 1px solid var(--accent-ring); border-radius: 8px 8px 0 0;
+}
+.assist-menu .assist-fontbtn:last-child { border-radius: 0 0 8px 8px; }
+.assist-menu .assist-fontval {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  padding: 0 5px; border: 1px solid var(--accent-ring); border-radius: 999px;
+  background: var(--panel2); color: var(--text-sub);
+  font-family: var(--mono); font-size: max(10px, calc(10.5px * var(--ui-font-scale)));
+  line-height: 16px; font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+/* 按下与悬停：触屏只有 :active；悬停规则包在 (hover: hover) 里——触屏的粘滞 hover
+   不点亮任何东西，桌面端则压过通用 button:not(:disabled):hover 的 accent 实底。 */
+.assist-menu .assist-cmd:active { background: var(--panel3); border-color: var(--border); }
+.assist-menu .assist-cmd:active .assist-ico { color: var(--accent); }
+.assist-menu .assist-cmd.ts-open:active { background: color-mix(in srgb, var(--accent) 16%, var(--panel3)); }
+.assist-menu .assist-fontbtn:active { background: color-mix(in srgb, var(--accent) 18%, var(--panel3)); }
+@media (hover: hover) {
+  .assist-menu .assist-cmd:hover { background: color-mix(in srgb, var(--panel3) 72%, transparent); border-color: var(--border); }
+  .assist-menu .assist-cmd:hover .assist-ico { color: var(--accent); }
+  .assist-menu .assist-cmd.ts-open:hover { background: color-mix(in srgb, var(--accent) 15%, var(--panel3)); }
+  .assist-menu .assist-key:hover { background: color-mix(in srgb, var(--text) 7%, var(--panel3)); }
+  .assist-menu .assist-fontbtn:hover { background: color-mix(in srgb, var(--accent) 14%, var(--panel3)); }
+}
+
+/* 手机横屏有横向余量：命令格整行不换。基准宽归零、列宽只按增长权分配——两枚界面
+   开关 1.3 倍权（文案更长）；基准宽不归零的话，竖屏用的半行基准会让开关占去近半列宽，
+   滚动格只剩 53px（667 横屏专注实测），四字文案被压到折行。
+   门槛取 420 而不是 480：横屏分屏的半幅常见 400–480 宽（800–960 宽的屏对半），320 高的
+   半幅里换行版式放不下（三行 213px > 球上方 168px），单行 162px 放得下。 */
+@media (orientation: landscape) and (min-width: 420px) {
+  /* 不用再写 nowrap：基准宽归零 + 条目 min-width: 0，折行判定用的假想主尺寸是 0，
+     六格永远落在同一行（变异检验实测：加上 nowrap 与否版式完全一致） */
+  .assist-menu .assist-actions > .assist-item { flex: 1 1 0; }
+  .assist-menu .assist-actions > .assist-chrome { flex-grow: 1.3; }
+}
+/* 横屏宽度够十键单行时整板压成两行：命令格一行、键排一行，摇杆跨两行立在右缘。
+   门槛按「十键各 ≥40px 且键帽文案不溢出」反推：内宽 − 摇杆 50 − 间距 5 后十键均分。 */
+@media (orientation: landscape) and (min-width: 560px) {
+  .assist-menu {
+    grid-template-columns: minmax(0, 1fr) 50px;
+    grid-template-areas: "actions step" "keys step";
+    column-gap: 5px;
+    width: min(700px, calc(100vw - 20px));
+  }
+  .assist-menu .assist-actions { grid-area: actions; }
+  /* 连点区升格为菜单的两格：容器自身不占盒（描边/内边距随之移到键排上） */
+  .assist-menu .assist-deck { display: contents; }
+  .assist-menu .assist-keys {
+    grid-area: keys; grid-template-columns: repeat(10, minmax(0, 1fr));
+    padding-top: var(--assist-sep); border-top: 1px solid var(--border);
+  }
+  .assist-menu .assist-fontstep { grid-area: step; }
+}
+/* 收紧版式：组件实测「常规版式在球的上下两侧都放不下」时给面板挂 .ts-tight（软键盘
+   挤压、横屏分屏半幅、小屏上的大字号专注态）——间距收一档、目标高度 40→36（与移动端
+   底部辅助键条同高），整板矮约 14px；再放不下进图标版。按实际余量判定而不是按视口
+   高度：同为 320 高，568 宽常规版式放得下就不收，480 宽英文专注态放不下才收。
+   命令格保持 height:auto（文案折行时跟着长高，不被 36px 截断）。 */
+.assist-menu.ts-tight { --assist-gap: 5px; --assist-sep: 5px; padding: 5px; }
+.assist-menu.ts-tight .assist-item { height: 36px; }
+.assist-menu.ts-tight .assist-cmd { height: auto; min-height: 36px; padding: 2px 4px; }
+.assist-menu.ts-tight .assist-fontbtn { min-height: 36px; }
+/* 图标版：收紧后两侧仍放不下时再收一档——命令格只剩图标（文案转读屏可见），省出的
+   高度优先保键排与摇杆。窄视口：命令格并成一行图标（三行变两行，矮 41px）；宽横屏
+   （≥560，与两行版式同门槛）整板压成单行「命令图标 | 十键 | 横排摇杆」约 50px 高。
+   横屏软键盘开着时视口被压到 200–250 高、球上方只剩 50–100px（球默认离底 96px，
+   下方恒只有 80px），两行版式 95px 放不下——而键盘开着时 Esc/^C/方向键正是刚需。
+   窄视口里键帽会等比收到文案放不下：组件逐格查横向溢出，有就放弃这一档（见
+   place()），所以门槛可以放得比较宽。命令格行同样不用写 nowrap（道理同上方横屏
+   媒体查询：下面基准宽归零）。 */
+.assist-menu.ts-mini .assist-cmd {
+  display: flex; flex-wrap: nowrap; align-items: center; justify-content: center;
+  height: 36px; min-height: 36px; padding: 0;
+}
+.assist-menu.ts-mini .assist-actions > .assist-item,
+.assist-menu.ts-mini .assist-actions > .assist-chrome { flex: 1 1 0; }
+/* 文案转读屏可见：可访问名不变（menuitem 靠文本命名），1px 盒裁切、不留溢出 */
+.assist-menu.ts-mini .assist-cmd .assist-label {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+/* 键排作尺寸容器：键帽字号随键宽收——四字符的 Home/PgUp/PgDn 定上限（等宽约 0.6em/字，
+   留一成余量按 2.5em 计），每键可用 =（行宽 − 列间距 − 键帽描边 − 容器内衬）÷ 列数
+   （--key-fix 是括号里的固定扣减）；不低于期望字号的 66%（再窄就横向溢出，组件据此
+   放弃这一档）。下限从 72% 降到 66%：72% 时 560–615 宽 + 125% 字号的横屏软键盘下
+   键帽放不下，整档被放弃、退回应急滚动——键排被藏到折叠线以下，而键盘开着时
+   Esc/^C/方向键正是刚需；66% 这一段实测单行放得下。另垫 8.25px 绝对值，界面字号
+   调小时不跟着缩。 */
+.assist-menu.ts-mini .assist-keys {
+  --key-cols: 5; --key-fix: 30px;
+  container-type: inline-size;
+}
+.assist-menu.ts-mini .assist-key {
+  font-size: min(calc(12.5px * var(--ui-font-scale)),
+    max(8.25px, calc(8.25px * var(--ui-font-scale)), calc((100cqi - var(--key-fix)) / (var(--key-cols) * 2.5))));
+}
+/* 宽横屏单行：三个容器都不占盒，命令图标、键排、摇杆成同一行的三组。基准宽取
+   「图标 40 / 十键各 48（含列间距与左缘分隔线 531）/ 摇杆自然宽约 73」，放不下时按
+   基准宽等比收——图标格基数小，窄横屏里先让键帽保住文案。 */
+@media (min-width: 560px) {
+  .assist-menu.ts-mini {
+    display: flex; flex-wrap: nowrap; gap: 5px;
+    width: min(786px, calc(100vw - 20px));
+  }
+  .assist-menu.ts-mini:has(.assist-chrome) { width: min(866px, calc(100vw - 20px)); }
+  .assist-menu.ts-mini .assist-actions,
+  .assist-menu.ts-mini .assist-deck { display: contents; }
+  .assist-menu.ts-mini .assist-actions > .assist-item,
+  .assist-menu.ts-mini .assist-actions > .assist-chrome { flex: 1 1 40px; }
+  .assist-menu.ts-mini .assist-keys {
+    --key-cols: 10; --key-fix: 71px;
+    flex: 531 1 531px;
+    padding: 0 0 0 5px; border: 0; border-left: 1px solid var(--border);
+  }
+  .assist-menu.ts-mini .assist-fontstep {
+    flex: 0 0 auto; flex-direction: row-reverse; width: auto;
+  }
+  /* 横排摇杆：读数回到行内，两钮各保 24px 宽的命中区（单行里宽度让给键帽） */
+  .assist-menu.ts-mini .assist-fontbtn { min-height: 0; min-width: 24px; padding: 0 2px; }
+  .assist-menu.ts-mini .assist-fontbtn:first-child { border-bottom: 0; border-radius: 0 8px 8px 0; }
+  .assist-menu.ts-mini .assist-fontbtn:last-child { border-radius: 8px 0 0 8px; }
+  .assist-menu.ts-mini .assist-fontval {
+    /* 图标版单行没有读数余量：「100%」四字符会把键帽挤到 66% 下限之下（568 宽 125%
+       实测正是差这 10px 整档被放弃）；百分比照旧在组标签（读屏）与每次步进的 toast
+       里，腾出的宽度还给键帽。 */
+    display: none;
+  }
+}
+/* 300px 以下宽（分屏/浮窗的极端窄度）：键排旁放不下摇杆——摇杆降为横排独占一行，
+   DOM 顺序 A+ → A− 经 row-reverse 反向成「A− 读数 A+」，读数回到行内。图标版不走
+   这条降级（命令格已省出一行，摇杆留在键排右缘反而更矮）。
+   横排时钮的高由摇杆盒撑开（盒高 − 上下描边 2px），所以最小高按目标高 +2 取：
+   常规 42 → 钮 40，收紧 38 → 钮 36——写 40 的话钮只有 38（280 宽实测）。 */
+@media (max-width: 299px) {
+  .assist-menu:not(.ts-mini) .assist-deck { grid-template-columns: minmax(0, 1fr); row-gap: 5px; }
+  .assist-menu:not(.ts-mini) .assist-fontstep { flex-direction: row-reverse; width: auto; min-height: 42px; }
+  .assist-menu:not(.ts-mini).ts-tight .assist-fontstep { min-height: 38px; }
+  .assist-menu:not(.ts-mini) .assist-fontstep .assist-fontbtn { min-height: 0; }
+  .assist-menu:not(.ts-mini) .assist-fontbtn:first-child { border-bottom: 0; border-radius: 0 8px 8px 0; }
+  .assist-menu:not(.ts-mini) .assist-fontbtn:last-child { border-radius: 8px 0 0 8px; }
+  .assist-menu:not(.ts-mini) .assist-fontval {
+    position: static; transform: none; align-self: center; flex: 0 0 auto;
+  }
+}
+
+/* 移动端专注态收 chrome（GitHub #45）：标签条与工具栏默认不渲染，由助力球
+   面板「标签与工具栏」唤出（.m-chrome-open）。只作用于移动平台——桌面专注
+   模式维持原样（标签条本就不在专注态里）。zen-auto 的 -100% 位移在唤出时
+   一并抵消，否则被动过的标签条会从屏上滑走。 */
+:root[data-platform="android"] .focus-mode:not(.m-chrome-open) .tabbar-row,
+:root[data-platform="ios"] .focus-mode:not(.m-chrome-open) .tabbar-row {
+  display: none;
+}
+:root[data-platform="android"] .focus-mode.m-chrome-open .session-toolbar,
+:root[data-platform="ios"] .focus-mode.m-chrome-open .session-toolbar {
+  display: flex;
+}
+:root[data-platform="android"] .focus-mode.zen-auto.m-chrome-open .tabbar-row,
+:root[data-platform="ios"] .focus-mode.zen-auto.m-chrome-open .tabbar-row {
+  transform: none;
+}
+
+/* 移动端紧凑标签切换（GitHub #45）：标签按钮行白占一整行，收成一颗「当前会话 +
+  数量」下拉。标签流（.tabbar）与滚动钮在移动平台隐藏；尾部新建/快速连接/专注钮
+  保留。「标签列表」入口与切换器重复，桌面版 .st-tools.tabbar-admin 一并让位——
+  与切换器共用 tabsMenuOpen，菜单在移动端由 .m-tabs-menu 就地渲染。 */
+:root[data-platform="android"] .tabbar-row > .tabbar,
+:root[data-platform="ios"] .tabbar-row > .tabbar,
+:root[data-platform="android"] .tabbar-row > .tab-scroll,
+:root[data-platform="ios"] .tabbar-row > .tab-scroll,
+:root[data-platform="android"] .tabbar-row > .st-tools.tabbar-admin,
+:root[data-platform="ios"] .tabbar-row > .st-tools.tabbar-admin {
+  display: none;
+}
+.m-tabswitch {
+  position: relative; display: flex; align-items: center;
+  flex: 1 1 auto; min-width: 0;
+}
+.m-tabswitch-btn {
+  display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0;
+  height: 32px; padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel2);
+  color: var(--text);
+  font: inherit; font-size: calc(12px * var(--ui-font-scale));
+  -webkit-user-select: none; user-select: none;
+  touch-action: manipulation;
+}
+.m-tabswitch-btn.ts-open {
+  border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text);
+}
+.m-tabswitch-btn .tab-label { flex: 1 1 auto; min-width: 0; text-align: left; }
+.m-tabswitch-btn > svg { flex: none; color: var(--text-sub); }
+.m-tabswitch-rename {
+  flex: 1 1 auto; width: auto; min-width: 0; height: 32px;
+}
+/* 菜单相对切换器展开（.tools-menu 默认 right:0 会跑去右端），高度留给滚动 */
+.m-tabs-menu { left: 0; right: auto; min-width: min(260px, 84vw); max-height: 60vh; }
+.tools-menu .tm-close { display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; }
+
+/* 触屏浮条（终端选区/链接点按，KI-052）：与 .ctx-menu 同层的 fixed 小横条，
+   挂在全屏 .pop-mask（z56）之上。40dp 高按钮满足触控判据；不换行、按内容宽，
+   App 给锚点坐标、clampIntoView 兜底回夹视口。 */
+.touch-bar {
+  position: fixed; z-index: 66;
+  display: flex; align-items: center; gap: 2px;
+  /* 「更多」页 6 颗按钮在 360dp 竖屏放不下一行：换行居中，高度由 clampIntoView
+     实测后回夹，不会被视口裁掉 */
+  flex-wrap: wrap; justify-content: center;
+  padding: 4px; max-width: calc(100vw - 12px);
+  background: var(--panel2); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: var(--shadow-menu);
+}
+.touch-bar-btn {
+  height: 40px; padding: 0 12px; white-space: nowrap;
+  border: none; border-radius: 8px;
+  background: transparent; color: var(--text);
+  font: inherit; font-size: calc(13px * var(--ui-font-scale));
+}
+.touch-bar-btn:active { background: var(--panel3); }
+
+/* 移动端 v1 范围：只保 SSH + tmux。资源监控在移动装配里不出现（桌面不受影响）。 */
+:root[data-platform="android"] .rail-btn[data-testid="rail-monitor"],
+:root[data-platform="ios"] .rail-btn[data-testid="rail-monitor"] { display: none; }
+
+/* ===== 移动端安全区与触控尺寸（判据与 KI-055 同一把尺：平台标记，不跟宽度断点走）=====
+   Android 15 起 app 强制 edge-to-edge，webview 内容画到系统栏/挖孔底下；Android
+   WebView 的 env(safe-area-inset-top) 恒为 0（只反映屏幕挖孔），所以顶栏用 26px
+   标准状态栏高度兜底。此前这组安全区规则只写在 @media (max-width: 760px) 里，
+   手机横屏常见 800–915 CSS px 越过断点后整体失效（状态栏压住标题栏）；现按平台
+   标记提到任意宽度。左右安全区（横屏刘海/圆角屏）由根布局消费；桌面（无
+   data-platform）完全不受影响。 */
+:root[data-platform="android"] .app-shell,
+:root[data-platform="ios"] .app-shell {
+  padding-left: max(env(safe-area-inset-left, 0px), 0px);
+  padding-right: max(env(safe-area-inset-right, 0px), 0px);
+}
+/* 移动端标题栏只兜系统状态栏（GitHub #45「标题窗口太占空间」）：窄屏里版本/自监控/
+   协作/更新徽标已隐藏，这一行原本只剩品牌名。品牌让位，行高压到 26px 状态栏兜底
+   + 34px 下限（横屏再走下面 761px 档的 38px）；安全区更大的设备仍按 env() 撑开。
+   桌面窗口（无 data-platform）零影响。 */
+:root[data-platform="android"] .titlebar,
+:root[data-platform="ios"] .titlebar {
+  height: auto; min-height: 34px;
+  /* 长手写：媒体块里的 padding 简写仍管左右内边距，这里只覆盖上下 */
+  padding-top: max(env(safe-area-inset-top, 0px), 26px);
+  padding-bottom: 0;
+}
+:root[data-platform="android"] .titlebar .app-title,
+:root[data-platform="ios"] .titlebar .app-title {
+  display: none;
+}
+
+/* 触控命中高度（任意宽度，平板/横屏手机同样受益）：桌面 26–30px 钮低于 36dp
+   判据，图标又常相邻（误触接管/断开）。只用 min-* 抬命中盒，不覆盖既有视觉尺寸
+   与 hover 规则；.ghost.icon-btn 的 min-width 同步抬到 36 保持方形命中区。 */
+:root[data-platform="android"] .rail-btn,
+:root[data-platform="ios"] .rail-btn {
+  min-width: 36px; min-height: 36px;
+}
+:root[data-platform="android"] :is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button:not(.tab-scroll),
+:root[data-platform="ios"] :is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button:not(.tab-scroll) {
+  min-height: 36px;
+}
+:root[data-platform="android"] :is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button.ghost.icon-btn,
+:root[data-platform="ios"] :is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button.ghost.icon-btn {
+  min-width: 36px;
+}
+
+/* 手机横屏（800–915 CSS px 常见，高度 320–480）：宽度越过 760 后站点落回桌面
+   三栏，纵向又极紧。这里只做保守让位——顶栏/状态条压到最低可触高度、图标栏
+   收窄、纯读数隐藏；hostbar/右栏这类有状态的功能不隐藏（入口仍在，用既有收展钮）。
+   min-width: 761px 与移动布局块互补互斥：更窄的横屏设备仍走底部导航单列，
+   不能被这里的三栏收窄规则误伤。 */
+@media (orientation: landscape) and (min-width: 761px) and (max-height: 560px) {
+  :root[data-platform="android"] .titlebar,
+  :root[data-platform="ios"] .titlebar {
+    min-height: 38px;
+    /* 顶部仍保留 26px 状态栏兜底——横屏系统状态栏照旧压在标题栏上，只压
+       min-height/下内边距，不把内容塞到时钟下面 */
+    padding-top: max(env(safe-area-inset-top, 0px), 26px);
+    padding-bottom: 0;
+  }
+  /* 纯读数/版本标签让位终端（更新徽标、控制权徽标等功能入口不在此列） */
+  :root[data-platform="android"] .tb-self,
+  :root[data-platform="ios"] .tb-self,
+  :root[data-platform="android"] .ver-tag,
+  :root[data-platform="ios"] .ver-tag { display: none; }
+
+  /* 左右图标栏收窄（36px 命中盒由上面的 min-* 保证，不缩回 30px） */
+  :root[data-platform="android"] .actrail,
+  :root[data-platform="ios"] .actrail { width: 38px; padding: 6px 0; gap: 2px; }
+  :root[data-platform="android"] .rb-rail,
+  :root[data-platform="ios"] .rb-rail { width: 38px; padding: 6px 0; gap: 2px; }
+
+  /* 主机栏可拖 200–300：横屏封顶 232，把横向空间还给终端（inline width 会被
+     max-width 夹住；仍可拖窄，不隐藏功能） */
+  :root[data-platform="android"] .hostbar,
+  :root[data-platform="ios"] .hostbar { max-width: 232px; }
+
+  /* 底部状态条抬到可触高度：固定 26px 会把 36px 命中盒裁掉，故条高跟内容走 */
+  :root[data-platform="android"] .statusbar,
+  :root[data-platform="ios"] .statusbar { height: auto; min-height: 36px; padding: 0 8px; }
+  :root[data-platform="android"] .sb-btn,
+  :root[data-platform="ios"] .sb-btn { min-height: 36px; padding: 0 8px; }
+}
+
+/* 移动端软键盘挤压（横屏必现）：Android 把 IME inset 折成 WebView 底部内边距后，
+   横屏只剩 ~160 CSS px——标题栏 + 标签行 + 工具栏 + 状态条加起来超过可用高度，
+   flex 会把终端压成 0 行，键入等于对空气打字（0.12.16 模拟器实测，用户截图同态）。
+   矮视口下标题栏与页脚状态条让位给终端；26px 状态栏兜底挪到 shell 上，藏掉标题栏
+   后内容仍不会钻到时钟底下。341–560px 的正常横屏保留完整 chrome（上一条媒体块）。 */
+@media (max-height: 340px) {
+  :root[data-platform="android"] .titlebar,
+  :root[data-platform="ios"] .titlebar { display: none; }
+  :root[data-platform="android"] .app-shell,
+  :root[data-platform="ios"] .app-shell { padding-top: max(env(safe-area-inset-top, 0px), 26px); }
+  :root[data-platform="android"] .statusbar,
+  :root[data-platform="ios"] .statusbar { display: none; }
+  /* 会话工具栏也让位：Gboard 横屏全高时可用只剩 ~150px，光藏标题栏/状态条后
+     终端容器仍只有 ~53px——低于 fitOne 的 60px 门槛（藏起来的会话保护门），
+     终端不重算尺寸，光标行留在裁剪区外，等于「看得见字、看不见自己在哪」。
+     藏掉 37px 工具栏后容器 ≈116px，6 行（fit 下限）装得下，输入行回到可视区。
+     标签条保留：换标签/退出专注/关会话仍够得着。 */
+  :root[data-platform="android"] .session-toolbar,
+  :root[data-platform="ios"] .session-toolbar { display: none; }
+  /* 辅助键条（Ctrl/Esc/方向键）同样让位：真机无硬键盘时它常驻 57px，
+     加上工具栏会把终端压回 ~33px。软键盘在屏时优先保终端；收起键盘后键条回来。 */
+  :root[data-platform="android"] .mobile-keys,
+  :root[data-platform="ios"] .mobile-keys { display: none; }
+}
+
+/* 移动端长按：WebView 自带的选词菜单（Copy/Share/Select all/Read aloud）会压在我们
+   的选区浮条上同屏出现两份（模拟器实测：长按终端同时弹系统菜单和 CreateBar）。
+   终端选词由 480ms 长按门自己画浮条，DOM 层禁掉系统选词；输入框与可选中文本
+   （凭据指纹等自带 user-select: text 的节点）不受影响。 */
+:root[data-platform="android"] .app-shell,
+:root[data-platform="ios"] .app-shell {
+  -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none;
+}
+:root[data-platform="android"] :is(input, textarea, [contenteditable="true"]),
+:root[data-platform="ios"] :is(input, textarea, [contenteditable="true"]) {
+  -webkit-user-select: text; user-select: text;
+}
+
+/* 接入提示浮条在手机上会被 tmux 状态条顶穿（模拟器实测 bottom:16px 正好压住
+   最后一行状态条，两个圆角条叠在一起）。抬到状态条之上：一行 17px + 浮条半高。 */
+:root[data-platform="android"] .attach-hint,
+:root[data-platform="ios"] .attach-hint { bottom: 44px; }
+
+/* 专注模式把标题栏藏掉后，26px 状态栏兜底失去宿主：标签条直接钻到时钟/电芯底下
+   （0.12.16 模拟器实测，与用户截图同态）。兜底改挂 shell，仅专注态生效——常态
+   标题栏已自带同款内边距，叠加会双倍留白。 */
+:root[data-platform="android"] .app-shell.focus-mode,
+:root[data-platform="ios"] .app-shell.focus-mode {
+  padding-top: max(env(safe-area-inset-top, 0px), 26px);
+}
+

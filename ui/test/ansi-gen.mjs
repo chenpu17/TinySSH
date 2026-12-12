@@ -11,10 +11,12 @@
 //   node test/ansi-gen.mjs          # 校验 + 预览（不写文件）
 //   node test/ansi-gen.mjs --write  # 校验通过后回写 styles.css（幂等，可重跑）
 import { readFileSync, writeFileSync } from "node:fs";
-import { loadThemeCss, resolveColor, parseColor, contrast, oklch, hueDist } from "./theme-vars.mjs";
+import { relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { readBundledStyles, loadThemeCss, resolveColor, parseColor, contrast, oklch, hueDist } from "./theme-vars.mjs";
 
 const WRITE = process.argv.includes("--write");
-const CSS_PATH = new URL("../src/styles.css", import.meta.url);
+const CSS_ENTRY = new URL("../src/styles.css", import.meta.url);
 
 // ---- OKLCH → sRGB（Björn Ottosson 官方逆矩阵；出域时收敛 C 到域内）----
 function oklchToLinear(L, C, H) {
@@ -124,7 +126,7 @@ const famCfg = (id) => {
 };
 
 // ---- 逐态生成 ----
-const css = readFileSync(CSS_PATH, "utf8");
+const { css, files: cssFiles } = readBundledStyles(CSS_ENTRY);
 const { states } = loadThemeCss(css);
 // 主题③轮：9→11 族（+霓虹/水墨）；主题⑤轮：11→15 族（+诺德/复古/东京夜/摩卡）；
 // 主题⑥轮：15→16 族（+墨水屏）；主题⑦轮：16→17 族（+护眼）；主题⑧轮：17→18 族
@@ -211,10 +213,10 @@ for (const [key, { slots }] of out) {
   if (miss.length) { console.error(`✗ ${key} 槽位缺失：${miss.join(",")}`); process.exit(1); }
 }
 
-// ---- 回写（幂等：先剥旧 --ansi 行与生成注释行，再按选择器插回）----
+// ---- 回写（幂等：先剥旧 --ansi 行与生成注释行，再按选择器插回所属样式文件）----
 if (WRITE) {
-  let cssText = readFileSync(CSS_PATH, "utf8");
-  const eol = cssText.includes("\r\n") ? "\r\n" : "\n";
+  const buffers = new Map(cssFiles.map((f) => [f.url, readFileSync(f.url, "utf8")]));
+  const touched = new Set();
   for (const [key, { lines }] of out) {
     const [theme, chrome] = key.split("|");
     const sel = theme === "graphite"
@@ -222,23 +224,35 @@ if (WRITE) {
       : `:root[data-theme="${theme}"][data-chrome="${chrome}"] {`;
     // 同名选择器可能先命中只有 color-scheme 的语义块（KI-060 起）：以「块体内有
     // --bg:」认定为色板块，否则 ANSI 变量会被写进语义块、且底色取错。
+    let targetUrl = null;
     let start = -1;
-    for (let from = 0; ; ) {
-      const i = cssText.indexOf(sel, from);
-      if (i < 0) break;
-      const j = cssText.indexOf("}", i);
-      if (/--bg\s*:/.test(cssText.slice(i, j))) { start = i; break; }
-      from = j + 1;
+    for (const [fileUrl, text] of buffers) {
+      for (let from = 0; ; ) {
+        const i = text.indexOf(sel, from);
+        if (i < 0) break;
+        const j = text.indexOf("}", i);
+        if (/--bg\s*:/.test(text.slice(i, j))) { targetUrl = fileUrl; start = i; break; }
+        from = j + 1;
+      }
+      if (targetUrl) break;
     }
-    if (start < 0) { console.error(`✗ 找不到块：${sel}`); process.exit(1); }
+    if (!targetUrl || start < 0) { console.error(`✗ 找不到块：${sel}`); process.exit(1); }
+    const cssText = buffers.get(targetUrl);
+    const eol = cssText.includes("\r\n") ? "\r\n" : "\n";
     const end = cssText.indexOf("}", start);
     let body = cssText.slice(start, end);
     body = body.split(eol).filter((l) => !/^\s*--ansi-\d+:/.test(l) && !/^\s*\/\* ANSI 16 按族/.test(l)).join(eol);
     const insert = lines.join(eol);
-    cssText = cssText.slice(0, start) + body + insert + cssText.slice(end);
+    buffers.set(targetUrl, cssText.slice(0, start) + body + insert + cssText.slice(end));
+    touched.add(targetUrl);
   }
-  writeFileSync(CSS_PATH, cssText);
-  console.log(`✓ 已回写 ${out.size} 个块 → styles.css`);
+  const uiDir = fileURLToPath(new URL("..", import.meta.url));
+  const rels = [];
+  for (const fileUrl of touched) {
+    writeFileSync(fileUrl, buffers.get(fileUrl));
+    rels.push(relative(uiDir, fileURLToPath(fileUrl)).replace(/\\/g, "/"));
+  }
+  console.log(`✓ 已回写 ${out.size} 个块 → ${rels.join(", ")}`);
 } else {
   for (const [key, { lines }] of out) console.log(`\n# ${key}${lines.join("")}`);
 }

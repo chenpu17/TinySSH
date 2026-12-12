@@ -38,7 +38,26 @@ import {
   MAIN_KEY, defaultLayout, layoutRects, syncLayout, moveTile, resizeAt, equalizeAt, nodeAt, minExtent, dropZone,
   type PaneNode, type PaneTile, type PaneDivider, type DropZone,
 } from "./terminal/pane-grid.mjs";
-import { imePunctToAscii } from "./terminal/ime-punct.mjs";
+import {
+  sameShape, sameJson, hostKeyGateTimedOut, SETTING_TMUX_PREFS, type TmuxPrefs,
+  sameTabs, layoutLeafKeys, sessionStateRank, entryFocusSid, idleText,
+  type PaneTermEntry, PANE_ZOOM_OFF_SVG, PANE_ZOOM_ON_SVG, PANE_SWAP_SVG, PANE_MAX,
+  sanitizeLayoutTree, WEBGL_BUDGET, attachWebgl, detachWebgl, TERM_MIN_CONTRAST,
+  PANE_MIN_W, PANE_MIN_H, warnDeadPane, armTmuxPrefix, takeTmuxPrefixKey,
+  TMUX_FOLLOW_RENAME, TMUX_FOLLOW_CHORD, TMUX_FOLLOW_UNCONFIRMED,
+  scheduleTmuxProbeFollow, setTmuxProbeFollowHook, lastTmuxNotice,
+  type SearchPrefs, SEARCH_PREFS_DEFAULT, type TouchBarState,
+} from "./terminal/pane-helpers";
+import { useForwards } from "./hooks/use-forwards";
+import { useTmuxPrefs } from "./hooks/use-tmux-prefs";
+import { ForwardsPanel } from "./components/forwards-panel";
+import { Titlebar, ActivityRail, StatusBar } from "./components/app-chrome";
+import {
+  RestoreMask, HostKeyDialog, AuthPromptDialog, PasteConfirmDialog, Osc52Dialog, DropUploadDialog,
+  type PasteConfirmState, type Osc52AskItem, type PendingDropState,
+} from "./components/term-dialogs";
+import { ToastStack, BroadcastPopover, type ToastItem } from "./components/app-overlays";
+import { DisconnectedOverlay, DragUploadOverlay, TermSearchBar } from "./components/term-overlays";
 import type {
   Host, HostDraft, HostMeta, RecentHost, SshConfigPreview, SshImportOutcome, SessionInfo, AuthDraft,
   PendingHostKey, PendingAuthPrompt,
@@ -145,265 +164,6 @@ import { normalizeTmuxSessionName } from "./tmux-session-name";
 import { TmuxWall } from "./components/tmux-wall";
 import { FilesPanel, SftpFileMenu, TransferQueueDrawer } from "./components/sftp-panel";
 import { SelfMeterTitlebar } from "./self-meter";
-
-// —— UX 八轮（性能）：轮询对账 bailout ——
-// invoke 每轮返回全新对象，引用必不同：不拦截则整棵树每 3 秒空转一轮重渲染，
-// 并级联触发标题 setTitle IPC、workspace 写链、applyPanes 遍历等下游 effect。
-// 结构相同则复用 prev 引用，所有依赖 sessions/hosts/…的 useMemo/effect 全部静默。
-function sameShape<T>(prev: T[], next: T[]): T[] {
-  if (prev === next) return prev;
-  if (prev.length !== next.length) return next;
-  return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
-}
-
-// 稳定轮：对象版 bailout——brief/collab 的 3s 轮询曾每拍必换新引用，架空
-// sameShape 的「数据没变整树静默」承诺（空闲时也全量重渲染）。
-function sameJson<T>(prev: T, next: T): T {
-  return prev !== null && JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
-}
-
-// 指纹门等待超时同样以 host_key_rejected 结算（核心侧消息「确认超时」），但那不是
-// 用户的拒绝决定——横幅不能扣「是你主动拒绝」的帽子。文案按消息区分（本仓后端
-// 文案即中文契约，错误 kind 不细分超时/拒绝，避免为一句文案加 wire 变体）。
-const hostKeyGateTimedOut = (message: string | undefined): boolean =>
-  !!message && message.includes("确认超时");
-
-// 审批高危命令形态（rm -rf/格式化/关机类……后端内置 deny 只拦最狠子集）：
-// 模块级编译一次——原先在组件体内，每次渲染重建 RegExp
-// 五轮架构：主机过滤/排序/相位文案已提升 app-data.ts（hostMatches/byName/phaseText），
-// 宿主与 hostbar.tsx 共用同一口径。
-
-// tmux 联动偏好键（恢复现场轮）：单键 JSON，见组件内 tmuxPrefs 注释。
-const SETTING_TMUX_PREFS = "tmux.v1.prefs";
-/** tmux 联动偏好：auto = 勾了「下次断线自动恢复现场」的主机集；declined = 点过
- *  「不用了」的主机时间戳。只记按主机成立的偏好——「哪个标签接着哪个会话」是核心的
- *  视图记录（SessionInfo.tmux_attached / tmux_bound），前端不另存一份。 */
-type TmuxPrefs = { auto: Set<string>; declined: Record<string, number> };
-
-/** 两份存档是否同一结构（只比标签与活动下标；写入时刻每次都变，不参与）。 */
-const sameTabs = (a: WorkspaceTabs | null, b: WorkspaceTabs): boolean =>
-  !!a && a.active === b.active && JSON.stringify(a.tabs) === JSON.stringify(b.tabs);
-
-/** 布局树的叶子键（先序）：`:main` 与各格的 tmux 会话名。 */
-const layoutLeafKeys = (n: PaneNode | null, acc: string[] = []): string[] => {
-  if (!n) return acc;
-  if (n.kids) { for (const k of n.kids) layoutLeafKeys(k, acc); return acc; }
-  acc.push(n.key);
-  return acc;
-};
-
-/** 组标签状态点聚合：显式按会话状态排序——err > 已断开 > warn > ok > dim。
- *  不能沿用 stateLabel().cls 的档位：Disconnected 也归 dim，和「正常但无色」
- *  同档，一格断开 + 一格已连接时绿点反胜，组标签会把掉线藏起来。 */
-const SESSION_STATE_RANK: Record<string, number> = {
-  Degraded: 5, Reconnecting: 5,
-  // Closed 与 Disconnected 同属「会话已死」：展示同为「已断开」，聚合不能输给绿点
-  Disconnected: 4, Closed: 4,
-  Reconfirming: 3,
-  Connected: 2,
-};
-const sessionStateRank = (state: string): number => SESSION_STATE_RANK[state] ?? 0;
-
-/** 组标签点击/键盘切换的落点会话：组内上次焦点成员，缺省 main。 */
-function entryFocusSid(e: TabEntry, groupFocus: Map<string, string>): string {
-  return e.kind === "session" ? e.session.id : groupFocus.get(e.group.id) ?? e.group.main;
-}
-
-/** 标签闲置时长文案（terminal/activity.ts 的久未输出）：不满一小时报分钟，满一小时报时分。 */
-const idleText = (mins: number): string =>
-  mins < 60 ? t("{0} 分钟无输出", mins) : t("{0} 小时 {1} 分钟无输出", Math.floor(mins / 60), mins % 60);
-
-/** tmux 面板格子实例（会话内附加交互通道的前端视图）。 */
-type PaneTermEntry = {
-  sid: string; paneId: number; name: string;
-  /** 这个窗格视图的稳定身份（布局树/最大化/落焦按它记；改名不变，关格即消） */
-  viewId: string;
-  term: Terminal; cell: HTMLDivElement; body: HTMLDivElement;
-  zoomBtn: HTMLButtonElement; search: SearchAddon;
-  webgl: WebglAddon | null; liga: LigaturesAddon | null; bornAt: number; alive: boolean; deadWarned: boolean;
-  throttle: OutputThrottle;
-};
-
-// 窗格最大化/还原钮图标（imperative DOM 用；lucide maximize-2/minimize-2 同形——
-// 与 React 侧 icons.tsx 的 IconMaximize/IconMinimize 保持一体）
-const PANE_ZOOM_OFF_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
-const PANE_ZOOM_ON_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
-const PANE_SWAP_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h13"/><polyline points="14 4 17 7 14 10"/><path d="M20 17H7"/><polyline points="10 14 7 17 10 20"/></svg>';
-
-/** 面板格数上限（真实核心 handle.rs PANE_MAX / demo DEMO_PANE_MAX 同值）。 */
-const PANE_MAX = 5;
-
-/** 布局树形状校验（工作空间轮）：持久化读回/写入前双向把关——叶键非空串、w 为正
- * 有限数、容器必须 dir ∈ {row,col} 且至少两个孩子（容器无键，运行树如此）；非法
- * 整树弃用（恢复落自动平铺，几何仍正确）。就地返回 PaneNode 形（w 缺失按 1），
- * 不让脏数据进 viewStateRef.current.layout。 */
-function sanitizeLayoutTree(n: unknown): PaneNode | null {
-  if (!n || typeof n !== "object") return null;
-  const x = n as { key?: unknown; w?: unknown; dir?: unknown; kids?: unknown };
-  const w = typeof x.w === "number" && Number.isFinite(x.w) && x.w > 0 ? x.w : 1;
-  if (x.kids === undefined || x.kids === null) {
-    if (typeof x.key !== "string" || !x.key) return null;
-    if (x.dir !== undefined && x.dir !== null) return null;
-    return { key: x.key, w };
-  }
-  if (!Array.isArray(x.kids) || x.kids.length < 2 || (x.dir !== "row" && x.dir !== "col")) return null;
-  const kids: PaneNode[] = [];
-  for (const k of x.kids) {
-    const ok = sanitizeLayoutTree(k);
-    if (!ok) return null;
-    kids.push(ok);
-  }
-  return { dir: x.dir, w, kids };
-}
-
-/** 全局 WebGL 上下文预算（主终端 + tmux 格子共用）：浏览器每页活动 WebGL 上下文
- * 约 16 个，超出即强制驱逐最老的（静默回落 DOM 渲染）。此前只有格子有预算、主终端
- * 无条件挂——多标签时主终端随会话线性涨破上限触发驱逐（#22 真机探针：24 会话建
- * 24 个上下文、存活卡死 16、8 个被踢回落 DOM，滚动变卡的根因之一）。现主终端与
- * 格子共用此预算（留 2 个余量给链接层/搜索装饰等额外上下文），并在焦点切换时优先
- * 把 WebGL 让给当前可见的主终端，后台主终端退 DOM（顺带降后台渲染开销）。 */
-const WEBGL_BUDGET = 14;
-/** 移动端判定（见 platform.ts）：手机上一程序化聚焦终端，软键盘就顶着半屏盖住
- *  刚连上的输出——移动端只在用户点终端时由 xterm 自己聚焦（.term-wrap 的 click
- *  监听那条路径），连上/切标签不抢焦点。 */
-/** 挂 WebGL 渲染器（无 GPU/初始化失败静默回落 DOM）。上下文被浏览器驱逐时把句柄
- *  置空，让预算计数如实回落——旧实现 onContextLoss 只 dispose 不置空，被驱逐的
- *  句柄仍占计数名额，预算会虚高。entry 结构主终端/格子同形（term + webgl）。 */
-function attachWebgl(e: { term: Terminal; webgl: WebglAddon | null }): void {
-  if (e.webgl) return;
-  try {
-    const w = new WebglAddon({ customGlyphs: false });
-    w.onContextLoss(() => { try { w.dispose(); } catch { /* 已释放 */ } if (e.webgl === w) e.webgl = null; });
-    e.term.loadAddon(w);
-    e.webgl = w;
-  } catch { /* DOM 渲染器兜底 */ }
-}
-/** 卸 WebGL 渲染器回 DOM（不重建缓冲，滚动历史/在跑程序原地保留）。
- *  关键（#22）：xterm 0.19 的 dispose 只把画布移出 DOM、**不 loseContext**，上下文
- *  滞留到 GC 才释放，期间一直占浏览器 ~16 预算。焦点提升「卸一个挂一个」若不真释放
- *  就是净增，真实存活数照样涨破上限触发驱逐回落 DOM（探针实证：24 会话存活峰值 18、
- *  被驱逐 6）。故先抓画布引用、dispose 后显式 loseContext 把名额真正还回去。 */
-function detachWebgl(e: { term: Terminal; webgl: WebglAddon | null }): void {
-  const w = e.webgl;
-  if (!w) return;
-  e.webgl = null; // 先置空：loseContext 触发的 onContextLoss 回调不再动 entry
-  const canvases = e.term.element ? Array.from(e.term.element.querySelectorAll("canvas")) : [];
-  try { w.dispose(); } catch { /* 已释放 */ }
-  for (const c of canvases) {
-    try {
-      const gl = c.getContext("webgl2") || c.getContext("webgl");
-      gl?.getExtension("WEBGL_lose_context")?.loseContext();
-    } catch { /* 非 webgl 画布 / 已释放 */ }
-  }
-}
-
-/** 终端正文最小对比度（WCAG AA 4.5:1）。xterm 会按**每个单元格实际前景/背景**
- * 动态修正前景亮度（DOM 与 WebGL 两个渲染器都实现了该能力），不改变缓冲区文本、
- * 也不依赖远端配置。主题轮审计：tmux 默认 `status-style bg=green,fg=black` 在浅色
- * 色板下仅约 1.05:1、深色色板 3.95–4.50:1；htop/dialog 一类「彩色底 + 黑字」同病。
- * 调色板本身已按「ANSI 彩字对终端底 ≥4.5」生成，因此普通输出不受影响。 */
-const TERM_MIN_CONTRAST = 4.5;
-
-/** 拖拽布局：单格最小像素（宽够 20 列、高够标题栏+数行；分隔条两侧各守此下限）。 */
-const PANE_MIN_W = 180;
-const PANE_MIN_H = 100;
-
-/** 死格键入一次性告示（格子 onData 与窗口捕获层的 Ctrl/Alt 改投共用）。 */
-function warnDeadPane(e: PaneTermEntry) {
-  if (e.deadWarned) return;
-  e.deadWarned = true;
-  e.term.write(`\r\n\x1b[33m⚠ ${t("窗格已断开——键入未发送。")}\x1b[0m\r\n`);
-}
-
-/** tmux 前缀后一键的武装位（key = 主视图 sid 或格子 `sid:paneId`）。前缀之后的一键是
- * tmux 命令键不是文本，但中文输入法「中文标点」模式会把它提交成中文标点：Shift+4 → ￥、
- * " → “、: → ：、[ → 【……tmux 收到的是未绑定的键、静默丢弃——Ctrl+B $（改会话名）/
- * ,（改窗口名）/ "（上下分）/ :（命令行）/ [（复制模式）全都出不来（% 不变形，分屏照常）。
- * 窗口捕获层把 C-b 直发给 tmux 目标时武装，该目标下一份 onData 一次性消费并还原。 */
-let tmuxPrefixArm: { key: string; at: number } | null = null;
-
-/** 捕获层每次直发控制字符/Meta 序列后调用：C-b 发往 tmux 目标即武装，其余一律解除。 */
-function armTmuxPrefix(key: string | null) {
-  tmuxPrefixArm = key ? { key, at: performance.now() } : null;
-}
-
-/** 终端 onData 出口：本目标已武装则一次性消费——输入法标点还原成物理键位的 ASCII
- *（terminal/ime-punct.mjs），其余原样；前缀后 5s 未按键不再追认。回执里 chord=消费掉的
- * 是前缀后的命令键，dollar=其中是「$」（C-b $ 改会话名）：调用方据此排补探针。 */
-function takeTmuxPrefixKey(key: string, d: string): { keys: string; chord: boolean; dollar: boolean } {
-  const arm = tmuxPrefixArm;
-  if (!arm) return { keys: d, chord: false, dollar: false };
-  // 一次性消费不看目标：前缀+命令键实践中紧邻，武装后改在别处打字=已离开，
-  // 保留武装会让「回原目标打的第一键」被迟到还原
-  tmuxPrefixArm = null;
-  if (arm.key !== key || performance.now() - arm.at > 5000) return { keys: d, chord: false, dollar: false };
-  const keys = imePunctToAscii(d) ?? d;
-  return { keys, chord: true, dollar: keys === "$" };
-}
-
-/** 补探针时刻表（ms）：一次补探针 = 核心按服务器清单对账一遍（改名跟随、主视图此刻
- * 接在哪个会话上、迟到的接入），所以各原因之间互相顶替不丢事——后到的原因按自己的
- * 节奏重排即可。
- *  - RENAME：前缀 $ 只证明「改名框要弹」，提交（回车）时刻无从得知——三连补，改名提交后
- *    最近一发命中即刷新；
- *  - CHORD：主视图里的前缀和弦（C-b s / ( / ) / L 换会话、C-b d 分离）之后——核心没有
- *    「我的客户端换了会话」的事件，名牌只能靠探针跟随；连按只留最后一组的两发；
- *  - UNCONFIRMED：接入命令已发出、窗口内 tmux 没登记本视图的客户端（前台有程序占着
- *    提示符时，退出后才会接入）——拉长到 45s，把迟到的接入对账进记录。 */
-const TMUX_FOLLOW_RENAME = [2500, 7000, 20000];
-const TMUX_FOLLOW_CHORD = [1500, 6000];
-const TMUX_FOLLOW_UNCONFIRMED = [3000, 8000, 20000, 45000];
-const tmuxProbeFollowTimers = new Map<string, number[]>();
-function scheduleTmuxProbeFollow(sid: string, plan: readonly number[] = TMUX_FOLLOW_RENAME) {
-  const prev = tmuxProbeFollowTimers.get(sid);
-  if (prev) for (const id of prev) clearTimeout(id);
-  const last = plan.length - 1;
-  tmuxProbeFollowTimers.set(
-    sid,
-    plan.map((ms, i) =>
-      window.setTimeout(() => {
-        tmuxProbeFollowHook?.(sid);
-        if (i === last) tmuxProbeFollowTimers.delete(sid); // 末发后清表（关会话后不再空开枪）
-      }, ms),
-    ),
-  );
-}
-/** 组件侧挂钩（invoke tmux_probe → 回包后刷新会话清单）；onData 闭包不追 stale 引用。 */
-let tmuxProbeFollowHook: ((sid: string) => void) | null = null;
-
-/** 格子缓冲尾部的 tmux 收尾提示（`[detached (from session x)]`、`[exited]`、
- * `can't find session` 等），供「窗格已结束」toast 交代原因；没有就返回 null。 */
-function lastTmuxNotice(term: Terminal): string | null {
-  const b = term.buffer.active;
-  // 按逻辑行读：窄格子里 tmux 收尾行会软折行（isWrapped=本行是上一行的续行），
-  // 只读物理末行会把「[detached (from session x)]」截成半句
-  for (let end = b.length - 1, seen = 0; end >= 0 && seen < 12;) {
-    let start = end;
-    while (start > 0 && b.getLine(start)?.isWrapped) start--;
-    let line = "";
-    for (let i = start; i <= end; i++) line += b.getLine(i)?.translateToString(true) ?? "";
-    end = start - 1;
-    line = line.trim();
-    if (!line) continue;
-    seen++;
-    if (/^\[(detached|exited|server exited|lost tty|terminated)/.test(line)
-      || /can't find session|no server running|no sessions|session not found/i.test(line)) {
-      return line.length > 120 ? line.slice(0, 120) + "…" : line;
-    }
-  }
-  return null;
-}
-
-// 查找条选项（本轮）：区分大小写 / 全词 / 正则。会话内临时状态，关闭查找即复位。
-type SearchPrefs = { caseSensitive: boolean; wholeWord: boolean; regex: boolean };
-const SEARCH_PREFS_DEFAULT: SearchPrefs = { caseSensitive: false, wholeWord: false, regex: false };
-
-/** 触屏浮条（KI-052）：终端选区动作（复制/粘贴/全选）或链接点按动作。
- *  只存 sid/paneKey 与锚点坐标——终端实例在动作时再从 termsRef 取，避免持有
- *  已销毁实例（会话被关、窗格被收）。 */
-type TouchBarState =
-  | { kind: "sel"; sid: string; paneKey?: string; x: number; y: number }
-  | { kind: "link"; x: number; y: number; url: string };
 
 export default function App() {
 
@@ -801,29 +561,13 @@ export default function App() {
   // R33（§354/§356）上传下载入口：拖入终端的确认卡——目标会话在拖放开始时固定（§354
   // 「不随切标签转移」），目录输入预填可信 cwd（brief.cwd → 可见面板浏览目录；都无=
   // 空输入必填，不从不可见面板借用旧路径）
-  const [pendingDrop, setPendingDrop] = useState<{ paths: string[]; sid: string } | null>(null);
+  const [pendingDrop, setPendingDrop] = useState<PendingDropState | null>(null);
   const [pendingDropDir, setPendingDropDir] = useState("");
   const [pendingDropErr, setPendingDropErr] = useState<string | null>(null);
   const dropConfirmBusyRef = useRef(false);
   const dropConfirmRef = useRef<HTMLDivElement | null>(null);
   // 上次下载目录（§356；blob transfers 域持久化，首次=null=核心落系统 Downloads）
   const downloadDirRef = useRef<string | null>(null);
-  // 端口转发（T42 FR-8）：按 sid 归属；3s 轮询状态（断线→Failed 的变化要能看到）
-  const [forwards, setForwards] = useState<ForwardInfo[]>([]);
-  const [fwdKind, setFwdKind] = useState<"Local" | "Remote" | "Dynamic">("Local");
-  const [fwdPort, setFwdPort] = useState("");
-  // R40（§6.6）：监听地址是显式字段，默认回环 127.0.0.1
-  const [fwdLAddr, setFwdLAddr] = useState("127.0.0.1");
-  const [fwdHost, setFwdHost] = useState("");
-  const [fwdTPort, setFwdTPort] = useState("");
-  const [fwdBusy, setFwdBusy] = useState(false);
-  // R40：非回环监听「必须主动选择」——勾选后才放行启动（暴露范围提示见表单）
-  const [fwdExposeAck, setFwdExposeAck] = useState(false);
-  // R40：字段级错误（§6.6「端口冲突关联到对应字段」）——就地高亮而非只弹通用提示
-  const [fwdFieldErr, setFwdFieldErr] = useState<{ listen?: string; target?: string } | null>(null);
-  // R40：停止等待核心结果——停止中集合 + 失败可重试（记最后错误供行内提示）
-  const [fwdStopping, setFwdStopping] = useState<Set<string>>(new Set());
-  const [fwdStopErr, setFwdStopErr] = useState<Record<string, string>>({});
   // R41（§6.6/S09）连接详情：独立可关闭对话框（不放右栏，避免与审批共用长滚动页）
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [detailErr, setDetailErr] = useState<string | null>(null);
@@ -844,8 +588,7 @@ export default function App() {
   // Toast（精致化 §六/P3）：右下角轻通知；普通 2.6s 自动消失，带动作 8s（留出点击
   // 时间）；最多同屏 4 条。动作（0.10.0 轮）：下载完成 toast 附「打开所在文件夹」，
   // 不用为点定位先展开传输抽屉
-  const [toasts, setToasts] = useState<{ id: number; kind: "ok" | "err" | "info"; text: string;
-    action?: { label: string; title: string; run: () => void } }[]>([]);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeq = useRef(0);
   const pushToast = useCallback((kind: "ok" | "err" | "info", text: string,
     action?: { label: string; title: string; run: () => void }, ttlMs?: number) => {
@@ -975,13 +718,13 @@ export default function App() {
   const [osc52Policy, setOsc52Policy] = useState<"allow" | "ask" | "deny">("ask");
   const osc52PolicyRef = useRef<"allow" | "ask" | "deny">("ask");
   // 写入前的询问卡（同刻新请求覆盖旧待决——last-wins，预览只展最新一条）
-  const [osc52Queue, setOsc52Queue] = useState<{ sid: string; text: string; source?: string }[]>([]);
+  const [osc52Queue, setOsc52Queue] = useState<Osc52AskItem[]>([]);
   // 只渲染队首：多个格子/主机同时请求时逐张处理（旧实现单槽，后到直接覆盖前一张，
   // 前一个远端请求的预览与裁决被静默吞掉）。上限 8 条——不允许远端无限堆卡。
   const osc52Ask = osc52Queue[0] ?? null;
   const shiftOsc52Ask = useCallback(() => setOsc52Queue((q) => q.slice(1)), []);
   const osc52AskRef = useRef<HTMLDivElement | null>(null);
-  const [pasteConfirm, setPasteConfirm] = useState<{ sid: string; hostName: string; text: string; risk: PasteHit[]; multi: boolean; kind: "paste" | "rerun" | "wall"; paneKey?: string } | null>(null);
+  const [pasteConfirm, setPasteConfirm] = useState<PasteConfirmState | null>(null);
   // P0 终端品质轮：粘贴危险形态的**廉价预筛**——命中词根才过 Rust 扫描（判定唯一在
   // Rust：approval::scan_dangerous 的同一张内置 deny 表 + tree-sitter 逐段 + wrapper
   // 前缀；这里只决定「要不要问」，不做第二份规则）。漏筛=少一次提示，误筛=多一次 IPC。
@@ -2557,12 +2300,12 @@ export default function App() {
   // 绑定跟到的新名（tmux_bound）由核心在探针里对账，随 list_sessions 下发；两发并发
   // 时清单可能先于探针返回，读到的是旧世界
   useEffect(() => {
-    tmuxProbeFollowHook = (sid) => {
+    setTmuxProbeFollowHook((sid) => {
       void invoke("tmux_probe", { sid })
         .catch(() => { /* 探测失败保留旧清单 */ })
         .finally(() => { void refreshListsRef.current(); });
-    };
-    return () => { tmuxProbeFollowHook = null; };
+    });
+    return () => { setTmuxProbeFollowHook(null); };
   }, []);
   // 最近一次排版结果（拖拽命中与像素换算用）：哪个标签、哪棵树、各格几何与分隔条
   const paneLayoutLastRef = useRef<{ sid: string; root: PaneNode; tiles: PaneTile[]; dividers: PaneDivider[] } | null>(null);
@@ -4597,37 +4340,8 @@ export default function App() {
     else try { localStorage.setItem(key, value); } catch { noteSettingWriteErr(t("浏览器存储不可用")); }
   }, [inTauri, noteSettingWriteErr]);
 
-  // ---- tmux 联动偏好（恢复现场轮）：单键 JSON 双域持久化（真实域 vault KV，
-  // demo 域 get/set_setting 同通路）----
-  // auto = 勾了「下次断线自动恢复现场」的主机集；declined = 点过「不用了」的主机时间戳
-  //（30 天内不再在断线横幅里教——教一次就够，反复出现是打扰）。
-  // 「这个标签接着哪个 tmux 会话」不存在这里：它属于视图（核心 SessionInfo.tmux_bound
-  // ——按标签记、跨重连存活、随 tmux 改名跟随）。此前按主机记了一条 last：同一主机的
-  // 两个标签共用一份「上次接入」，横幅与切换都拿它当依据。旧键不读，下次写入即消失。
-  const [tmuxPrefs, setTmuxPrefs] = useState<TmuxPrefs>({ auto: new Set(), declined: {} });
-  useEffect(() => { tmuxPrefsRef.current = tmuxPrefs; }, [tmuxPrefs]);
-  useEffect(() => {
-    const load = inTauri
-      ? invoke("get_setting", { key: SETTING_TMUX_PREFS })
-      : Promise.resolve((() => { try { return localStorage.getItem(SETTING_TMUX_PREFS); } catch { return null; } })());
-    load.then((v) => {
-      if (!v) return;
-      try {
-        const j = JSON.parse(v) as { auto?: string[]; declined?: Record<string, number> };
-        setTmuxPrefs({ auto: new Set(j.auto ?? []), declined: j.declined ?? {} });
-      } catch { /* 坏值按空偏好 */ }
-    }).catch(() => {});
-  }, [inTauri]);
-  const updateTmuxPrefs = useCallback((fn: (p: TmuxPrefs) => TmuxPrefs) => {
-    setTmuxPrefs((cur) => {
-      const next = fn(cur);
-      tmuxPrefsRef.current = next;
-      const blob = JSON.stringify({ auto: [...next.auto], declined: next.declined });
-      if (inTauri) void invoke("set_setting", { key: SETTING_TMUX_PREFS, value: blob }).catch(() => {});
-      else try { localStorage.setItem(SETTING_TMUX_PREFS, blob); } catch { /* demo 尽力而为 */ }
-      return next;
-    });
-  }, [inTauri]);
+  // ---- tmux 联动偏好（恢复现场轮；已拆出 hooks/use-tmux-prefs.ts）----
+  const { tmuxPrefs, updateTmuxPrefs } = useTmuxPrefs(tmuxPrefsRef);
 
   // i18n 轮：切语言（设置面板唯一调用口）——写 t() 模块态 + App state 触发全树
   // 重渲染刷新读数 + 双域持久化（真实域 vault KV / demo 域 persistSetting 的 localStorage）
@@ -8014,115 +7728,23 @@ export default function App() {
     };
   }, [sftpMenu]);
 
-  // ---- 端口转发（T42 FR-8）----
-  const refreshForwards = useCallback(async (): Promise<ForwardInfo[]> => {
-    const s = sidRef.current;
-    if (!s) { setForwards([]); return []; }
-    try {
-      const fs2 = await invoke("list_forwards", { sid: s });
-      if (sidRef.current === s) setForwards(fs2);
-      return fs2;
-    } catch { return []; /* 会话已关 */ }
-  }, []);
-
-  useEffect(() => {
-    setForwards([]);
-    if (!sid) return;
-    void refreshForwards();
-    const t = setInterval(() => void refreshForwards(), 3000);
-    // T44 真机冒烟补口：转发状态事件驱动刷新（Agent 建的转发/Degraded 翻转即时
-    // 可见）；3s 盲轮询保留为兜底——真机实测 WKWebView 会节流 timer，纯轮询在
-    // 挂起场景丢数据面可见性。仅 Tauri 环境订阅（纯浏览器 demo 模式无事件通道，
-    // 轮询走 invoke shim——与 approval-event 同款守卫纪律，审核 D1）
-    const un = inTauri
-      ? tauriListen(
-          listen<{ session_id: string }>("forward-event", (e) => {
-            if (e.payload?.session_id === sidRef.current) void refreshForwards();
-          }),
-        )
-      : undefined;
-    return () => { clearInterval(t); un?.(); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sid]);
-
-  // 回环判定（§6.6）：非回环监听显示暴露范围 + 必须主动勾选确认
-  const isLoopbackAddr = (a: string): boolean => {
-    const t = a.trim().toLowerCase();
-    return t === "localhost" || t === "::1" || t === "0:0:0:0:0:0:0:1" || /^127(\.\d{1,3}){3}$/.test(t);
-  };
-  // 字段级错误的无障碍关联（与添加主机表单的 errA11y 同契约）：错误按监听/目标两组定位，
-  // 组内字段一起挂 aria-invalid（描边转危险色的钩子）并指向各自的错误行
-  const fwdErrA11y = (group: "listen" | "target") => fwdFieldErr?.[group]
-    ? { "aria-invalid": true as const, "aria-describedby": `fwd-err-${group}` }
-    : {};
-  const addForward = async () => {
-    const s = sidRef.current;
-    if (!s) return;
-    const p = parseInt(fwdPort, 10);
-    const tp = parseInt(fwdTPort, 10);
-    const laddr = fwdLAddr.trim();
-    const next: { listen?: string; target?: string } = {};
-    // 字段级校验（§6.6「端口冲突关联到对应字段」——就地高亮对应输入）
-    if (!laddr) next.listen = t("监听地址不能为空（默认 127.0.0.1）");
-    else if (!Number.isInteger(p) || p <= 0 || p > 65535) next.listen = t("监听端口必须是 1–65535 的数字");
-    // 非回环「必须主动选择」：未勾选确认时阻止启动并说明暴露范围
-    if (!next.listen && !isLoopbackAddr(laddr) && !fwdExposeAck) {
-      next.listen = t("非回环监听 {0} 将对本机所在网络可见——请勾选「我确认暴露范围」后再启动", laddr);
-    }
-    if (fwdKind !== "Dynamic" && (!fwdHost.trim() || !Number.isInteger(tp) || tp <= 0 || tp > 65535)) {
-      next.target = t("目标主机与端口（1–65535）都要填");
-    }
-    if (next.listen || next.target) { setFwdFieldErr(next); return; }
-    setFwdFieldErr(null);
-    const spec: ForwardSpec = fwdKind === "Dynamic"
-      ? { Dynamic: { listen_addr: laddr, listen_port: p } }
-      : fwdKind === "Remote"
-        ? { Remote: { listen_addr: laddr, listen_port: p, target_host: fwdHost.trim(), target_port: tp } }
-        : { Local: { listen_addr: laddr, listen_port: p, target_host: fwdHost.trim(), target_port: tp } };
-    setFwdBusy(true);
-    try {
-      // 远程转发「请求被服务器拒绝」不抛错（条目保留为 Failed 可见可停）——
-      // 按 refresh 后的实际状态决定提示（审核中-2：曾对 Failed 也绿「已启动」并清输入）
-      const fid = await invoke("start_forward", { sid: s, spec });
-      const fs2 = await refreshForwards();
-      const st = fs2.find((f) => f.id === fid);
-      if (st && st.state !== "Listening") {
-        // 远端服务器拒绝（监听侧）——定位到监听字段，如实报出服务器原因
-        setFwdFieldErr({ listen: t("远端拒绝监听 {0}:{1}：{2}", laddr, p, st.error ?? t("未知错误")) });
-        return; // 输入保留，用户改端口/主机即可重试（finally 里复位 busy）
-      }
-      setFwdPort(""); setFwdHost(""); setFwdTPort("");
-      pushToast("ok", fwdKind === "Local" ? t("本地转发已启动：{0}", `${laddr}:${p}`) : fwdKind === "Remote" ? t("远程转发已启动：远端 {0}", `${laddr}:${p}`) : t("SOCKS5 已启动：{0}", `${laddr}:${p}`));
-    } catch (e) {
-      // 结构化字段定位：核心 ForwardListenFailed{field} → 就地高亮；其余走通用提示
-      const pe = parseWireError(e);
-      if (pe.kind === "forward_listen_failed") {
-        const field = (pe.detail as { field?: string } | undefined)?.field === "target" ? "target" : "listen";
-        setFwdFieldErr({ [field]: friendlyError(e) } as { listen?: string; target?: string });
-      } else {
-        pushToast("err", t("转发启动失败：{0}", friendlyError(e)));
-      }
-      await refreshForwards();
-    } finally {
-      setFwdBusy(false);
-    }
-  };
-
-  const stopForward = async (id: string) => {
-    const s = sidRef.current;
-    if (!s) return;
-    setFwdStopping((prev) => new Set(prev).add(id));
-    setFwdStopErr((prev) => { const n = { ...prev }; delete n[id]; return n; });
-    try {
-      // 停止等待核心结果（§6.6）：核心确认后行才消失；失败保留行 + 可重试
-      await invoke("stop_forward", { sid: s, id });
-      await refreshForwards();
-    } catch (e) {
-      setFwdStopErr((prev) => ({ ...prev, [id]: friendlyError(e) }));
-    } finally {
-      setFwdStopping((prev) => { const n = new Set(prev); n.delete(id); return n; });
-    }
-  };
+  // ---- 端口转发（T42 FR-8；已拆出 hooks/use-forwards.ts）----
+  const {
+    forwards,
+    fwdKind, setFwdKind,
+    fwdPort, setFwdPort,
+    fwdLAddr, setFwdLAddr,
+    fwdHost, setFwdHost,
+    fwdTPort, setFwdTPort,
+    fwdBusy,
+    fwdExposeAck, setFwdExposeAck,
+    fwdFieldErr, setFwdFieldErr,
+    fwdStopping,
+    fwdStopErr,
+    fwdErrA11y,
+    addForward,
+    stopForward,
+  } = useForwards(sid, sidRef, pushToast);
 
   // C5（R32）传输对账（替代旧 800ms 审计猜测轮询——「完成/取消不靠审计猜测」）：
   // 真实环境 = transfer-event 即时推送 + 挂载时 list_transfers 全量对账；
@@ -9831,64 +9453,24 @@ export default function App() {
       + (focusMode && focusMetrics ? " focus-metrics" : "")
       + (focusMode && inTauri && isMacPlatform() && !nativeFullscreen ? " focus-windowed" : "")}>
       {/* 标题区 38（§4.2）：整行拖拽区；红绿灯安全区由 .native-chrome 留白；可交互控件不在拖拽链上 */}
-      <header className="titlebar" data-tauri-drag-region>
-        <div className="tb-left">
-          <span className="app-title" data-tauri-drag-region>TinySSH</span>
-          {/* 版本号轮：常驻版本标签（0.10.0 起挪到应用名右边，紧贴名称更直观；
-              关于卡另有编译时间，悬停提示指引） */}
-          <span className="ver-tag" data-tauri-drag-region
-            title={t("TinySSH v{0}——编译时间见 设置 → 关于", appVersion ?? APP_VERSION)}>
-            v{appVersion ?? APP_VERSION}
-          </span>
-          {/* 自身开销读数（监控条「本机」段迁此）：标题栏常显不依赖会话；纯读数留在拖拽链上 */}
-          <SelfMeterTitlebar />
-        </div>
-        <span style={{ flex: 1 }} data-tauri-drag-region />
-        <div className="tb-right">
-          {/* #27：升级提醒常驻小徽标——有新版本才出现（启动/6h 定时/聚焦补查），
-              点击直接打开发布页；无 URL 时退到关于卡，不出现死按钮 */}
-          {updateInfo?.hasUpdate && updateInfo.latest && (
-            <button className="update-badge" data-testid="update-badge"
-              title={t("新版本 v{0} 可用——点击打开发布页", updateInfo.latest)}
-              onClick={() => {
-                if (updateInfo.url) openExternal(updateInfo.url);
-                else { setSettingsCat("about"); setShowSettings(true); }
-              }}>
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <circle cx="8" cy="8" r="6.4" stroke="currentColor" strokeWidth="1.5" />
-                <path d="M8 11.4V5.4M5.6 7.8 8 5.4l2.4 2.4" stroke="currentColor"
-                  strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              <span>v{updateInfo.latest}</span>
-            </button>
-          )}
-        </div>
-        {inTauri && isWindowsPlatform() && <WinControls />}
-      </header>
+      <Titlebar
+        appVersion={appVersion}
+        updateInfo={updateInfo}
+        openExternal={openExternal}
+        onOpenAbout={() => { setSettingsCat("about"); setShowSettings(true); }}
+      />
       <div className="workspace">
-        {/* 活动栏（活动栏轮）：左缘图标栏 = 侧栏视图入口。连接/监控互斥，全关 = 纯终端；
-            专注模式整体隐藏（.focus-mode CSS）。设置常驻底部（不占互斥位）。 */}
-        <nav className="actrail" data-testid="actrail" aria-label={t("侧栏视图")}>
-          {/* 主机栏收/展的唯一入口（用户反馈合并两处收展钮）：动态标题说明当前动作，
-              开合态沿用 ts-open 点亮，与其余视图互斥位同一套语义 */}
-          <button className={"rail-btn" + (hostbarOpen ? " ts-open" : "")} data-testid="rail-hosts"
-            title={hostbarOpen ? t("收起主机栏（{0}）", formatBinding(keymap.hostbar, isMacPlatform())) : t("展开主机栏（{0}）", formatBinding(keymap.hostbar, isMacPlatform()))}
-            aria-label={hostbarOpen ? t("收起主机栏") : t("展开主机栏")} aria-pressed={hostbarOpen} onClick={() => toggleHostbar(!hostbarOpen)}>
-            <IconServer size={17} />
-          </button>
-          <button className={"rail-btn" + (monitorOpen ? " ts-open" : "")} data-testid="rail-monitor"
-            title={t("资源监控大屏：多服务器 CPU/内存/网络 与 Ascend NPU{0}", monGeneral || monNpu ? t("（后台采集中）") : "")} aria-label={t("资源监控大屏")} aria-pressed={monitorOpen}
-            onClick={() => toggleMonitor(!monitorOpen)}>
-            <IconGauge size={17} />
-            {/* 后台采集呼吸点（开关轮）：大屏关着也在采时给个环境提示 */}
-            {(monGeneral || monNpu) && <span className="rail-live" data-testid="rail-monitor-live" aria-hidden="true" />}
-          </button>
-          <button className={"rail-btn rail-tail" + (showSettings ? " ts-open" : "")} data-testid="rail-settings"
-            title={t("设置（外观 / 终端 / 凭据）")} aria-label={t("设置")}
-            onClick={() => dispatchRef.current({ id: "settings" })}>
-            <IconSliders size={17} />
-          </button>
-        </nav>
+        <ActivityRail
+          hostbarOpen={hostbarOpen}
+          toggleHostbar={toggleHostbar}
+          keymap={keymap}
+          monitorOpen={monitorOpen}
+          toggleMonitor={toggleMonitor}
+          monGeneral={monGeneral}
+          monNpu={monNpu}
+          showSettings={showSettings}
+          onOpenSettings={() => dispatchRef.current({ id: "settings" })}
+        />
         {hostbarOpen && (
           /* 主机栏（拆分⑤出仓 components/hostbar.tsx，零语义变更）：搜索防抖、
              标签筛选、收藏分组卡片、导入面板挂载点、设置钮与宽度抓手 */
@@ -10510,16 +10092,7 @@ export default function App() {
             ⌘ 组合键由模态门收编（modal/dialogModal 含 !!restoring）。z 95：高于
             confirm-mask(90) 与全部菜单，toast 更高不受影响（恢复完才弹）；故意低于
             hk-mask(100/110)——恢复途中建连弹 TOFU 指纹/双因素门仍可交互，不会死锁。 */}
-        {restoring && (
-          <div className="restore-mask" data-testid="restore-mask" role="alertdialog" aria-modal="true" aria-label={t("正在恢复上次现场")}>
-            <div className="restore-dialog">
-              <div className="restore-spin spin" aria-hidden="true" />
-              <b className="restore-title">{t("正在恢复上次现场")}</b>
-              <span className="restore-sub">{t("正在处理 {0}/{1}，恢复完成后才能继续操作", restoring.done, restoring.total)}</span>
-              <button className="btn" data-testid="restore-cancel" onClick={cancelRestore}>{t("取消恢复")}</button>
-            </div>
-          </div>
-        )}
+        <RestoreMask restoring={restoring} cancelRestore={cancelRestore} />
         {/* 会话工具栏 40（拆分⑤出仓 components/session-toolbar.tsx，零语义变更） */}
         {current && (
           <SessionToolbar
@@ -10555,76 +10128,8 @@ export default function App() {
             onRefreshTmux={() => refreshTmuxList(current)}
           />
         )}
-        {hostKeyQueue.length > 0 && (() => {
-          const hk = hostKeyQueue[0];
-          return (
-            <div className="hk-mask hk-top">
-              <div className={"hk-dialog" + (hk.issue === "Changed" ? " hk-danger" : "")} ref={hkDlgRef}>
-                {hk.issue === "Changed" ? (
-                  <>
-                    <div className="hk-title hk-warn">⚠ {t("主机指纹已变更")}</div>
-                    <div>
-                      {t("主机")} <b>{hk.host_name}</b>{t("（{0}:{1}）的指纹与此前信任的记录不一致。", hk.address, hk.port)}
-                      {t("可能是服务器重装/换钥，也可能是")}<b className="hk-warn">{t("中间人攻击")}</b>{t("。请通过其他可信渠道核实后再继续。")}
-                    </div>
-                    <div className="hk-fp mono">{t("原指纹")}　{hk.previous_fingerprint}</div>
-                    <div className="hk-fp mono">{t("新指纹")}　{hk.fingerprint}</div>
-                    <div className="hk-actions">
-                      <button className="danger" onClick={() => decideHostKey(hk, true)}>{t("我已核实，更新指纹并连接")}</button>
-                      {/* data-autofocus（巡检补）：useDialogFocus 初始焦点落安全钮——
-                          指纹变更框 Enter 的默认动作绝不能是「信任」 */}
-                      <button className="ghost" data-autofocus onClick={() => decideHostKey(hk, false)}>{t("拒绝连接")}</button>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="hk-title">{t("首次连接确认")}{hk.jump_note ? t("（{0}·跳板机）", hk.jump_note) : ""}</div>
-                    <div>
-                      {hk.jump_note
-                        ? <>{t("经跳板连接目标前，须先信任跳板主机")} <b>{hk.host_name}</b>{t("（{0}:{1}）。请核对指纹后决定是否信任：", hk.address, hk.port)}</>
-                        : <>{t("首次连接主机")} <b>{hk.host_name}</b>{t("（{0}:{1}）。请核对服务器指纹（可向管理员确认）后决定是否信任：", hk.address, hk.port)}</>}
-                    </div>
-                    <div className="hk-fp mono">{hk.fingerprint}</div>
-                    <div className="hk-actions">
-                      <button onClick={() => decideHostKey(hk, true)}>{t("信任并连接")}</button>
-                      <button className="ghost" data-autofocus onClick={() => decideHostKey(hk, false)}>{t("取消")}</button>
-                    </div>
-                  </>
-                )}
-                {restoring && <div className="hk-actions"><button className="ghost" data-testid="restore-gate-cancel" onClick={cancelRestore}>{t("取消整个恢复")}</button></div>}
-              </div>
-            </div>
-          );
-        })()}
-        {authPromptQueue.length > 0 && (() => {
-          const ap = authPromptQueue[0];
-          return (
-            <div className="hk-mask hk-top">
-              <div className="hk-dialog" ref={authDlgRef}>
-                <div className="hk-title">{t("服务器请求认证输入（双因素）")}{ap.jump_note ? t("（{0}·跳板机）", ap.jump_note) : ""}</div>
-                <div>
-                  {t("主机")} <b>{ap.host_name}</b> {t("要求完成额外交互认证")}{ap.jump_note ? t("（目标连接须经此跳板转发）") : ""}{t("。请输入服务器要求的验证信息：")}
-                </div>
-                <div className="dim mono" style={{ margin: "6px 0", fontSize: "calc(11px * var(--ui-font-scale))" }}>{ap.prompt || ap.name || "verification"}</div>
-                <input
-                  type={ap.echo ? "text" : "password"}
-                  value={authAnswer}
-                  onChange={(e) => setAuthAnswer(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter" && !(e.nativeEvent.isComposing || e.keyCode === 229) && authAnswer.trim()) void answerAuthPrompt(ap.id, authAnswer); }}
-                  placeholder={ap.echo ? t("输入验证码") : t("输入验证码（输入不回显）")}
-                  autoFocus
-                  style={{ width: "100%" }}
-                />
-                <div className="hk-actions">
-                  <button disabled={!authAnswer.trim()} onClick={() => void answerAuthPrompt(ap.id, authAnswer)}>{t("提交验证")}</button>
-                  <button className="ghost" onClick={() => void answerAuthPrompt(ap.id, "")}>{t("取消认证")}</button>
-                </div>
-                <div className="dim" style={{ marginTop: 6, fontSize: "calc(11px * var(--ui-font-scale))" }}>{t("取消将终止本次连接认证。密码本身已在连接时自动填入，无需重复输入。")}</div>
-                {restoring && <div className="hk-actions"><button className="ghost" data-testid="restore-gate-cancel" onClick={cancelRestore}>{t("取消整个恢复")}</button></div>}
-              </div>
-            </div>
-          );
-        })()}
+        <HostKeyDialog hk={hostKeyQueue[0]} hkDlgRef={hkDlgRef} decideHostKey={decideHostKey} restoring={!!restoring} cancelRestore={cancelRestore} />
+        <AuthPromptDialog ap={authPromptQueue[0]} authDlgRef={authDlgRef} authAnswer={authAnswer} setAuthAnswer={setAuthAnswer} answerAuthPrompt={answerAuthPrompt} restoring={!!restoring} cancelRestore={cancelRestore} />
         {/* 新建/编辑主机对话框（用户反馈二轮）：主机栏 220px 太挤——居中 560px 大窗，
             字段一行三列呼吸展开；浮层链 Esc 可关，表单逻辑零改动仅拨壳 */}
         {showAddHost && (
@@ -10861,180 +10366,43 @@ export default function App() {
               );
             })()}
           </div>
-          {current?.state === "Disconnected" && !splitPanes && (() => {
-            // tmux 联动（恢复现场轮）的断线横幅，按事实分三种：
-            //  ① 本视图有现场——断开前接着的会话是核心按**视图**记的绑定
-            //     （SessionInfo.tmux_bound，清单证实它还在；清单读不到时按记录）→
-            //     单键「恢复现场」；
-            //  ② 没有现场、但远端有会话在跑 → 内联挑选（恰一个时同①的布局，文案是
-            //     教学）——接哪个由用户点，不替用户认领；
-            //  ③ 远端没有 tmux / 全不可知 → 原样「重连恢复」。
-            // 教学只在最疼的时刻出现一次，点「仅重连/不用了」30 天内不再问；有现场
-            // 的横幅不受压制。绑定只认核心的（同主机两个标签各有各的现场）——此前
-            // 前端按主机另记一条「最后接入」，两个标签共用一条，正是串标签的源头。
-            const tm = current.kind === "ssh" ? (current.tmux ?? null) : null;
-            const bound = current.kind === "ssh" ? (current.tmux_bound ?? null) : null;
-            const known = tm?.available === true;
-            const listed = known ? (tm?.sessions ?? []) : [];
-            // 清单证实绑定的会话已不在（被关、或离开期间改了名）：没有现场可恢复，
-            // 不认领——改了名的那个作为「远端在跑的会话」出现在②里，照常可点
-            const scene = bound && (!known || listed.some((x) => x.name === bound)) ? bound : null;
-            const declinedAt = tmuxPrefs.declined[current.host_id];
-            const suppressed = !scene && !!declinedAt && Date.now() - declinedAt < 30 * 86400e3;
-            const live = suppressed ? [] : listed;
-            const teach = live.length > 0 && !scene;
-            const pick = scene ?? (live.length === 1 ? live[0].name : null);
-            const autoOn = tmuxPrefs.auto.has(current.host_id);
-            const reconnectOnly = () => {
-              if (teach) updateTmuxPrefs((p) => ({ ...p, declined: { ...p.declined, [current.host_id]: Date.now() } }));
-              void reconnectSession(current);
-            };
-            const liveNames = live.map((x) => x.name).join(t("、"));
-            return (
-              <div className="dead-overlay">
-                <div className="dead-banner">
-                  <div><b>⛔ {t("会话已断开")}</b></div>
-                  {pick ? (
-                    <>
-                      <div className="dim" style={{ fontSize: "calc(12px * var(--ui-font-scale))", marginTop: 4 }}>
-                        {teach
-                          ? t("检测到远端有 tmux 会话在运行（{0}）——里面的程序没停。", liveNames)
-                          : t("远端会话 {0} 仍在运行。", pick)}
-                      </div>
-                      <div className="row" style={{ marginTop: 10, flexWrap: "wrap", alignItems: "center" }}>
-                        <button data-testid="tmux-restore-btn" disabled={tmuxBusy !== null || reconnecting !== null}
-                          onClick={() => { void restoreTmuxScene(current, pick); }}>
-                          {tmuxBusy === current.id ? t("正在恢复现场…") : t("恢复现场")}
-                        </button>
-                        <button className="ghost" data-testid="tmux-reconn-only-btn" disabled={reconnecting !== null} onClick={reconnectOnly}>
-                          {t("仅重连")}
-                        </button>
-                        <label className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))", display: "inline-flex", alignItems: "center", gap: 4 }}>
-                          <input type="checkbox" checked={autoOn} data-testid="tmux-auto-chk"
-                            onChange={(e) => updateTmuxPrefs((p) => {
-                              const a = new Set(p.auto);
-                              if (e.target.checked) a.add(current.host_id); else a.delete(current.host_id);
-                              return { ...p, auto: a };
-                            })} />
-                          {t("下次断线自动恢复现场")}
-                        </label>
-                      </div>
-                      <div className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))", marginTop: 4 }}>
-                        {t("重连后进入重确认——旧现场待核实，可继续操作")}
-                      </div>
-                    </>
-                  ) : live.length > 0 ? (
-                    <>
-                      <div className="dim" style={{ fontSize: "calc(12px * var(--ui-font-scale))", marginTop: 4 }}>
-                        {t("检测到远端有 tmux 会话在运行（{0}）——里面的程序没停。", liveNames)}
-                      </div>
-                      <div className="row" style={{ marginTop: 10, flexWrap: "wrap" }}>
-                        {live.map((x) => (
-                          <button key={x.name} data-testid={"tmux-pick-" + x.name}
-                            disabled={tmuxBusy !== null || reconnecting !== null}
-                            onClick={() => { void restoreTmuxScene(current, x.name); }}>
-                            {tmuxBusy === current.id ? t("正在恢复现场…") : `${t("恢复现场")}：${x.name}`}
-                          </button>
-                        ))}
-                        <button className="ghost" data-testid="tmux-reconn-only-btn" disabled={reconnecting !== null} onClick={reconnectOnly}>
-                          {t("仅重连")}
-                        </button>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="dim" style={{ fontSize: "calc(12px * var(--ui-font-scale))", marginTop: 4 }}>
-                        {t("画面是断开前的最后状态；键入已拦截，不会发送。")}
-                      </div>
-                      <div className="row" style={{ marginTop: 10 }}>
-                        <button disabled={reconnecting !== null} onClick={() => reconnectSession(current)}>
-                          {reconnecting === current.id ? t("重连中…") : t("重连恢复")}
-                        </button>
-                        <span className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }}>{t("重连后进入重确认——旧现场待核实，可继续操作")}</span>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-            );
-          })()}
-          {dragOver && sid && (
-            <div className="drop-overlay">
-              <div className="drop-box">
-                <div className="drop-icon"><IconDownload size={34} /></div>
-                {/* 落点跟着指针：悬在文件面板上时目标是面板正在浏览的目录，不是 cwd */}
-                <div>{t("松开上传到")} {dragZone === "panel"
-                  ? (sftpPath || t("正在浏览的目录"))
-                  : (currentCwd ?? t("远程主机"))}</div>
-                <div className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))", marginTop: 4 }}>{t("拖到文件面板则直接传到正在浏览的目录")}</div>
-              </div>
-            </div>
-          )}
+          <DisconnectedOverlay
+            current={current}
+            splitActive={!!splitPanes}
+            tmuxPrefs={tmuxPrefs}
+            updateTmuxPrefs={updateTmuxPrefs}
+            tmuxBusy={tmuxBusy}
+            reconnecting={reconnecting}
+            restoreTmuxScene={restoreTmuxScene}
+            reconnectSession={reconnectSession}
+          />
+          <DragUploadOverlay
+            dragOver={dragOver}
+            sid={sid}
+            dragZone={dragZone}
+            sftpPath={sftpPath}
+            currentCwd={currentCwd}
+          />
           {attachHint && sid && (
             <div className="attach-hint">
               {current && current.state !== "Connected" && current.state !== "Reconfirming"
-                // 断开会话不谎报「已接入」（找茬五轮 C-4：断线后点进副格，提示
-                // 胶囊仍说「已接入直接打字」，与红色断线横幅自相矛盾）
                 ? t("会话未连接——用横幅上的「重连恢复」接入")
                 : t("会话已接入——点击终端区直接打字")}
             </div>
           )}
-          {searchOpen && sid && (
-            <div className="term-search">
-              <input
-                ref={searchInputRef}
-                autoFocus
-                spellCheck={false}
-                placeholder={t("搜索终端内容…")}
-                value={searchQuery}
-                aria-invalid={searchInvalid || undefined}
-                title={searchInvalid ? t("正则表达式无效，请检查后再输入") : undefined}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  runSearch(e.target.value);
-                }}
-                onKeyDown={(e) => {
-                  e.stopPropagation();
-                  // IME 候选词确认的 Enter 不是「下一个」（WKWebView 组合期仍上抛
-                  // 真实 key 名）——与上传框/路径框同口径。
-                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    closeSearch();
-                    return;
-                  }
-                  if (e.key !== "Enter" || !searchQuery) return;
-                  e.preventDefault();
-                  runSearch(searchQuery, e.shiftKey ? "prev" : "next");
-                }}
-              />
-              {/* 查找选项（本轮）：区分大小写 / 全词 / 正则，切换即重跑当前查询 */}
-              {([
-                { key: "caseSensitive", testid: "search-case", label: "Aa", title: t("区分大小写") },
-                { key: "wholeWord", testid: "search-word", label: "ab", title: t("全词匹配") },
-                { key: "regex", testid: "search-regex", label: ".*", title: t("正则表达式") },
-              ] as const).map((o) => (
-                <button key={o.key} type="button"
-                  className={"ghost search-opt" + (searchPrefs[o.key] ? " on" : "")}
-                  data-testid={o.testid} aria-pressed={searchPrefs[o.key]}
-                  aria-label={o.title} title={o.title}
-                  onClick={() => toggleSearchPref(o.key)}
-                >{o.label}</button>
-              ))}
-              <span className="dim mono" style={{ whiteSpace: "nowrap" }}>
-                {searchInvalid
-                  ? t("正则无效")
-                  : searchQuery && searchResults && searchResults.resultCount > 0
-                    ? `${(searchResults.resultIndex ?? 0) + 1}/${searchResults.resultCount}`
-                    : searchQuery
-                      ? t("无结果")
-                      : ""}
-              </span>
-              <button className="ghost" title={t("上一个（⇧⏎）")} aria-label={t("上一个搜索结果")} onClick={() => searchQuery && runSearch(searchQuery, "prev")}><IconChevronUp size={13} /></button>
-              <button className="ghost" title={t("下一个（⏎）")} aria-label={t("下一个搜索结果")} onClick={() => searchQuery && runSearch(searchQuery, "next")}><IconChevronDown size={13} /></button>
-              <button className="ghost" title={t("关闭（Esc）")} aria-label={t("关闭搜索")} onClick={closeSearch}><IconX size={12} /></button>
-            </div>
-          )}
+          <TermSearchBar
+            open={searchOpen}
+            sid={sid}
+            searchInputRef={searchInputRef}
+            searchQuery={searchQuery}
+            setSearchQuery={setSearchQuery}
+            searchInvalid={searchInvalid}
+            searchPrefs={searchPrefs}
+            toggleSearchPref={toggleSearchPref}
+            searchResults={searchResults}
+            runSearch={runSearch}
+            closeSearch={closeSearch}
+          />
           {/* 五个右键/弹出菜单 + 分屏退化提示（拆分⑤出仓 components/ctx-menus.tsx，
               零语义变更）：分屏选择、标签右键、主机卡右键、终端区右键、最近连接行右键 */}
           <CtxMenus
@@ -11070,159 +10438,69 @@ export default function App() {
             splitHintDismissedRef={splitHintDismissedRef} setSplitHintOpen={setSplitHintOpen}
             onCollapseHostbar={() => toggleHostbar(false)}
           />
-          {pasteConfirm && (
-            // rev-r25 H1：对话框必须是 confirm-mask 的子元素（flex 居中+同层叠上下文）——
-            // 兄弟写法下 dialog 仍是 term-wrap 流内静态项且被 mask 盖住，鼠标点不中
-            <div className="confirm-mask" onClick={() => setPasteConfirm(null)}>
-              <div className="confirm-dialog paste-dialog" ref={pasteConfirmRef} role="dialog" aria-modal="true" aria-labelledby="dlg-paste-title" onClick={(e) => e.stopPropagation()}>
-                <div className="hk-title" id="dlg-paste-title" data-testid="paste-dialog-title">
-                  {pasteConfirm.risk.length
-                    ? (pasteConfirm.kind === "rerun"
-                      ? t("⚠ 危险命令重跑到 {0}？", pasteConfirm.hostName)
-                      : t("⚠ 危险内容粘贴到 {0}？", pasteConfirm.hostName))
-                    : (pasteConfirm.kind === "rerun"
-                      ? t("重跑多行命令到 {0}？", pasteConfirm.hostName)
-                      : t("粘贴多行内容到 {0}？", pasteConfirm.hostName))}
-                </div>
-                {pasteConfirm.risk.length ? (
-                  <div>{pasteConfirm.kind === "rerun"
-                    ? t("重跑命令命中内置危险命令形态——确认后重新执行，取消则不发送任何字节。")
-                    : t("粘贴内容命中内置危险命令形态——确认后才会发送，取消则不发送任何字节。")}</div>
-                ) : (
-                  <div>{pasteConfirm.kind === "wall"
-                    ? t("tmux 墙按字面逐字送达（无 bracketed paste）——换行会被远端立即执行。请确认内容；取消则不发送任何字节。")
-                    : pasteConfirm.kind === "rerun"
-                      ? t("命令含多行——重跑会按行依次执行。请确认；取消则不发送任何字节。")
-                      : t("目标终端未开启 bracketed paste——换行会被远端立即执行。请确认内容；取消则不发送任何字节。")}</div>
-                )}
-                {pasteConfirm.risk.length > 0 && (
-                  <ul className="paste-risk" data-testid="paste-risk-list">
-                    {pasteConfirm.risk.map((h, i) => (
-                      <li key={i}><b>{h.reason}</b><span className="mono dim">{h.segment}</span></li>
-                    ))}
-                  </ul>
-                )}
-                <pre className="paste-preview mono">{pasteConfirm.text.length > 2000
-                  ? pasteConfirm.text.slice(0, 2000) + t("\n……（预览截断，共 {0} 字符）", pasteConfirm.text.length)
-                  : pasteConfirm.text}</pre>
-                <div className="hk-actions">
-                  <button className="danger" data-testid="paste-send" onClick={() => {
-                    if (pasteConfirm.kind === "wall") {
-                      // 墙粘贴：确认后交给墙自己钉死的目标格送字面（墙在此期间
-                      // 退出过键入态，accept 内会拉回），不碰主终端/广播。
-                      const accept = wallPasteAcceptRef.current;
-                      wallPasteAcceptRef.current = null;
-                      accept?.(pasteConfirm.text);
-                      setPasteConfirm(null);
-                      return;
-                    }
-                    if (pasteConfirm.kind === "rerun") {
-                      // 失败要出声：确认框期间会话恰好断开时，字节没发出去不能静默
-                      // （与 blocks rerunCommand 直发路径同款 toast）
-                      activityRef.current.keyed(pasteConfirm.sid);
-                      void invoke("send_keys", { sid: pasteConfirm.sid, keys: pasteConfirm.text + "\r" })
-                        .catch(() => pushToast("err", t("重跑发送失败")));
-                    } else {
-                      // 确认后的危险粘贴同样只进当前会话（广播抑制，与安全粘贴同口径）；
-                      // tmux 面板格子的粘贴落回发起的那一格（不是主视图）
-                      bcastSuppressRef.current = true;
-                      try {
-                        const target = pasteConfirm.paneKey
-                          ? paneTermsRef.current.get(pasteConfirm.paneKey)?.term
-                          : termsRef.current.get(pasteConfirm.sid)?.term;
-                        // 目标格/主 term 在确认框弹出期间已死（tmux kill 对账、会话
-                        // 关闭）——可选链会静默吞掉确认后的字节，用户以为已发送。
-                        // 出声告知（与 rerun 分支的 .catch toast 同款口径）。
-                        if (target) target.paste(pasteConfirm.text);
-                        else pushToast("err", t("粘贴目标已断开，未发送"));
-                      }
-                      finally { queueMicrotask(() => { bcastSuppressRef.current = false; }); }
-                    }
-                    setPasteConfirm(null);
-                    restoreTermFocus();
-                  }}>{pasteConfirm.kind === "rerun"
-                    ? (pasteConfirm.risk.length ? t("仍然重跑") : t("重跑"))
-                    : (pasteConfirm.risk.length ? t("仍然发送") : t("发送"))}</button>
-                  <button className="ghost" data-autofocus onClick={() => setPasteConfirm(null)}>{t("取消")}</button>
-                </div>
-              </div>
-            </div>
-          )}
-          {osc52Ask && (
-            // P2-c：OSC 52 写剪贴板询问卡（与粘贴确认同工艺：confirm-mask 子元素、
-            // Esc 链与模态门都在列）。允许=覆盖现有剪贴板并 toast 告知；拒绝=不写任何字节。
-            // 多请求排队逐张裁决，队首标题右侧标出还有几张，避免「拒绝一张就消失」的错觉。
-            <div className="confirm-mask" onClick={() => shiftOsc52Ask()}>
-              <div className="confirm-dialog paste-dialog" ref={osc52AskRef} role="dialog" aria-modal="true" aria-labelledby="dlg-osc52-title" onClick={(e) => e.stopPropagation()}>
-                <div className="hk-title" id="dlg-osc52-title" data-testid="osc52-dialog">
-                  {t("远端请求写入剪贴板 ·")} {sessions.find((s) => s.id === osc52Ask.sid)?.host_name ?? t("该会话")}{osc52Ask.source ? ` · tmux:${osc52Ask.source}` : ""}
-                  {osc52Queue.length > 1 && (
-                    <span className="dim" style={{ marginLeft: 8 }}>{t("（另有 {0} 个请求排队）", osc52Queue.length - 1)}</span>
-                  )}
-                </div>
-                <div>{t("远端程序通过 OSC 52 转义序列请求改写你本机的剪贴板——允许后现有内容会被覆盖，拒绝则不写入任何字节。「始终允许」本次照写且此后不再询问（设置→终端 可改回）。读取类请求（查询）一律拒绝，不经此卡。")}</div>
-                <pre className="paste-preview mono" data-testid="osc52-preview">{osc52Ask.text.length > 400
-                  ? osc52Ask.text.slice(0, 400) + t("……（预览截断，共 {0} 字符）", osc52Ask.text.length)
-                  : osc52Ask.text}</pre>
-                <div className="hk-actions">
-                  <button className="danger" data-testid="osc52-allow" onClick={() => {
-                    osc52WriteRef.current(osc52Ask.sid, osc52Ask.text);
-                    shiftOsc52Ask();
-                    if (osc52Queue.length === 1) restoreTermFocus();
-                  }}>{t("允许写入")}</button>
-                  {/* 用户反馈：选区每次都弹卡太严——一键把策略翻 allow（走既有持久化），此后直写 */}
-                  <button className="ghost" data-testid="osc52-allow-forever" onClick={() => {
-                    osc52WriteRef.current(osc52Ask.sid, osc52Ask.text);
-                    changeOsc52Policy("allow");
-                    // 队列里剩下的请求用户没看过预览，不替他们默认放行：清空即可，
-                    // 此后新请求按 allow 直写（旧请求已被策略变更超越，不再补写）
-                    setOsc52Queue([]);
-                    restoreTermFocus();
-                  }}>{t("始终允许")}</button>
-                  <button className="ghost" data-autofocus data-testid="osc52-deny" onClick={() => { shiftOsc52Ask(); if (osc52Queue.length === 1) restoreTermFocus(); }}>{t("拒绝")}</button>
-                </div>
-              </div>
-            </div>
-          )}
-          {pendingDrop && (
-            // R33 §354 终端拖入确认：目标会话在拖放开始时固定（切标签即失效，见 effect）；
-            // 目录输入预填可信 cwd（无可信不借用不可见面板路径）；确认=按固定会话上传
-            <div className="confirm-mask" onClick={() => setPendingDrop(null)}>
-              <div className="confirm-dialog" ref={dropCardRef} role="dialog" aria-modal="true" aria-labelledby="dlg-drop-title"
-                onKeyDown={(e) => { if (e.key === "Escape") setPendingDrop(null); }}
-                onClick={(e) => e.stopPropagation()}>
-                <div className="hk-title" id="dlg-drop-title">
-                  {t("上传到")} {sessionsRef.current.find((x) => x.id === pendingDrop.sid)?.host_name ?? t("该会话")}{t("：")}
-                </div>
-                <div className="row" style={{ gap: 6 }}>
-                  <input
-                    className="mono" data-testid="drop-dir-input" data-autofocus
-                    style={{ flex: 1 }} aria-label={t("远端目标目录")}
-                    placeholder={pendingDropDir ? "" : t("远端目录（绝对路径，必填）")}
-                    value={pendingDropDir}
-                    onChange={(e) => setPendingDropDir(e.target.value)}
-                    onKeyDown={(e) => { if (isImeComposing(e)) return; if (e.key === "Enter" && pendingDropDir.trim()) confirmDropUpload(); }}
-                  />
-                </div>
-                <div className="dim" style={{ marginTop: 6, fontSize: "calc(12px * var(--ui-font-scale))" }} data-testid="drop-files-line">
-                  {t("{0} 个文件：", pendingDrop.paths.length)}{pendingDrop.paths.slice(0, 3).map((p) => pathBasename(p)).join(t("、"))}
-                  {pendingDrop.paths.length > 3 ? t(" 等 {0} 个", pendingDrop.paths.length) : ""}
-                </div>
-                {!sessionCwdRef.current && (
-                  <div className="dim" style={{ marginTop: 4, fontSize: "calc(12px * var(--ui-font-scale))" }} data-testid="drop-no-cwd-hint">
-                    {t("该会话无可信工作目录（shell 集成未上报 cwd）——请填写远端目录。")}
-                  </div>
-                )}
-                {pendingDropErr && (
-                  <div className="err" style={{ marginTop: 4, fontSize: "calc(12px * var(--ui-font-scale))" }} data-testid="drop-err">{pendingDropErr}</div>
-                )}
-                <div className="hk-actions">
-                  <button className="ghost" onClick={() => setPendingDrop(null)}>{t("取消")}</button>
-                  <button data-testid="drop-confirm" disabled={!pendingDropDir.trim()} onClick={confirmDropUpload}>{t("上传到此处")}</button>
-                </div>
-              </div>
-            </div>
-          )}
+          <PasteConfirmDialog
+            pasteConfirm={pasteConfirm}
+            pasteConfirmRef={pasteConfirmRef}
+            onCancel={() => setPasteConfirm(null)}
+            onConfirm={() => {
+              if (!pasteConfirm) return;
+              if (pasteConfirm.kind === "wall") {
+                const accept = wallPasteAcceptRef.current;
+                wallPasteAcceptRef.current = null;
+                accept?.(pasteConfirm.text);
+                setPasteConfirm(null);
+                return;
+              }
+              if (pasteConfirm.kind === "rerun") {
+                activityRef.current.keyed(pasteConfirm.sid);
+                void invoke("send_keys", { sid: pasteConfirm.sid, keys: pasteConfirm.text + "\r" })
+                  .catch(() => pushToast("err", t("重跑发送失败")));
+              } else {
+                bcastSuppressRef.current = true;
+                try {
+                  const target = pasteConfirm.paneKey
+                    ? paneTermsRef.current.get(pasteConfirm.paneKey)?.term
+                    : termsRef.current.get(pasteConfirm.sid)?.term;
+                  if (target) target.paste(pasteConfirm.text);
+                  else pushToast("err", t("粘贴目标已断开，未发送"));
+                }
+                finally { queueMicrotask(() => { bcastSuppressRef.current = false; }); }
+              }
+              setPasteConfirm(null);
+              restoreTermFocus();
+            }}
+          />
+          <Osc52Dialog
+            osc52Ask={osc52Ask}
+            queueLength={osc52Queue.length}
+            osc52AskRef={osc52AskRef}
+            sessions={sessions}
+            onAllow={() => {
+              if (!osc52Ask) return;
+              osc52WriteRef.current(osc52Ask.sid, osc52Ask.text);
+              shiftOsc52Ask();
+              if (osc52Queue.length === 1) restoreTermFocus();
+            }}
+            onAllowForever={() => {
+              if (!osc52Ask) return;
+              osc52WriteRef.current(osc52Ask.sid, osc52Ask.text);
+              changeOsc52Policy("allow");
+              setOsc52Queue([]);
+              restoreTermFocus();
+            }}
+            onDeny={() => { shiftOsc52Ask(); if (osc52Queue.length === 1) restoreTermFocus(); }}
+          />
+          <DropUploadDialog
+            pendingDrop={pendingDrop}
+            dropCardRef={dropCardRef}
+            hostName={pendingDrop ? (sessionsRef.current.find((x) => x.id === pendingDrop.sid)?.host_name ?? t("该会话")) : t("该会话")}
+            pendingDropDir={pendingDropDir}
+            setPendingDropDir={setPendingDropDir}
+            hasTrustedCwd={!!sessionCwdRef.current}
+            pendingDropErr={pendingDropErr}
+            onConfirm={confirmDropUpload}
+            onCancel={() => setPendingDrop(null)}
+          />
           {/* R41（§6.6/S09）连接详情：**独立可关闭对话框**（§193——不与审批共用长滚动页）。
               展示连接**当时**的身份快照（§6.1：主机配置此后被改/删都不影响），
               session ID 收在「技术详情」里可复制。 */}
@@ -11380,106 +10658,18 @@ export default function App() {
             />
           )}
           {rightPanel === "forwards" && (
-            <>
-          <div className="section">
-            <h4>{t("端口转发")}</h4>
-            {!sid ? (
-              <div className="side-quiet">{t("连接 SSH 会话后可建本地 / 远程 / SOCKS5 转发，随会话断开自动失效、重连自动恢复。")}</div>
-            ) : (
-              <>
-                {/* 表单（§6.6）：类型解释为人类语义、-L/-R/-D 作辅助；监听地址是显式
-                    字段（默认 127.0.0.1）；目标标注从哪一端解析；字段级错误就地高亮
-                    （出错的监听/目标组描边转危险色，见 styles.css 的 aria-invalid 规则）。 */}
-                <div className="row fwd-form">
-                  <select value={fwdKind} onChange={(e) => { setFwdKind(e.target.value as "Local" | "Remote" | "Dynamic"); setFwdFieldErr(null); setFwdExposeAck(false); }} title={t("转发类型")}>
-                    <option value="Local">{t("本地端口访问远端服务（-L）")}</option>
-                    <option value="Remote">{t("远端端口访问本机服务（-R）")}</option>
-                    <option value="Dynamic">{t("SOCKS5 代理（-D）")}</option>
-                  </select>
-                </div>
-                {/* A 行：监听地址（显式字段）+ 监听端口 */}
-                <div className="row fwd-form" style={{ marginTop: 4, alignItems: "flex-end" }}>
-                  <div className="ah-field" style={{ flex: 1 }}>
-                    <label>{t("监听地址")}{fwdKind === "Remote" ? t("（在远端服务器）") : t("（在本机）")}</label>
-                    <input className="mono" value={fwdLAddr} placeholder="127.0.0.1" {...fwdErrA11y("listen")}
-                      onChange={(e) => { setFwdLAddr(e.target.value); setFwdExposeAck(false); setFwdFieldErr(null); }} />
-                  </div>
-                  <div className="ah-field" style={{ width: 88 }}>
-                    <label>{fwdKind === "Remote" ? t("远端端口") : t("本地端口")}</label>
-                    <input className="mono" value={fwdPort} placeholder="8080" {...fwdErrA11y("listen")}
-                      onChange={(e) => { setFwdPort(e.target.value); setFwdFieldErr(null); }} />
-                  </div>
-                </div>
-                {fwdFieldErr?.listen && <div className="fwd-err" id="fwd-err-listen" data-testid="fwd-err-listen">⚠ {fwdFieldErr.listen}</div>}
-                {/* 非回环监听：显示暴露范围 + 必须主动勾选（§6.6） */}
-                {!isLoopbackAddr(fwdLAddr) && (
-                  <label className="fwd-expose" data-testid="fwd-expose">
-                    <input type="checkbox" checked={fwdExposeAck} onChange={(e) => { setFwdExposeAck(e.target.checked); setFwdFieldErr(null); }} />
-                    <span>{t("我确认暴露范围：监听")} <b>{fwdLAddr}</b> {t("将对本机所在网络的所有设备可见，任何能访问该地址的设备都可经此转发")}
-                      {fwdKind === "Dynamic" ? t("（SOCKS5 无认证，等同开放代理）") : ""}。</span>
-                  </label>
-                )}
-                {/* B 行：目标（仅 -L/-R），标注解析端 */}
-                {fwdKind !== "Dynamic" && (
-                  <div className="row fwd-form" style={{ marginTop: 4, alignItems: "flex-end" }}>
-                    <div className="ah-field" style={{ flex: 1 }}>
-                      <label>{fwdKind === "Remote" ? t("目标（本机侧解析）") : t("目标（远端侧解析）")}</label>
-                      <input className="mono" value={fwdHost} placeholder={fwdKind === "Remote" ? t("回到本机·主机") : t("目标主机")} {...fwdErrA11y("target")}
-                        onChange={(e) => { setFwdHost(e.target.value); setFwdFieldErr(null); }} />
-                    </div>
-                    <div className="ah-field" style={{ width: 76 }}>
-                      <label>{t("端口")}</label>
-                      <input className="mono" value={fwdTPort} placeholder="22" {...fwdErrA11y("target")}
-                        onChange={(e) => { setFwdTPort(e.target.value); setFwdFieldErr(null); }} />
-                    </div>
-                  </div>
-                )}
-                {fwdFieldErr?.target && <div className="fwd-err" id="fwd-err-target" data-testid="fwd-err-target">⚠ {fwdFieldErr.target}</div>}
-                <div className="row" style={{ marginTop: 6 }}>
-                  <button disabled={fwdBusy} onClick={() => void addForward()}>{t("启动转发")}</button>
-                  <span className="side-quiet" style={{ flex: 1 }}>
-                    {fwdKind === "Local" ? t("本地端口访问远端服务：本机监听，流量经 SSH 到远端目标。")
-                      : fwdKind === "Remote" ? t("远端端口访问本机服务：远端服务器监听，流量回程到本机目标。")
-                      : t("SOCKS5 代理：本机监听无认证代理，目标由每次连接决定。")}
-                  </span>
-                </div>
-                {forwards.length === 0 && <div className="side-quiet">{t("暂无转发。")}</div>}
-                {forwards.map((f) => {
-                  const k = "Local" in f.spec ? "Local" : "Remote" in f.spec ? "Remote" : "Dynamic";
-                  const v = (f.spec as Record<string, { listen_addr?: string; listen_port: number; target_host?: string; target_port?: number }>)[k];
-                  const laddr = v.listen_addr || "127.0.0.1";
-                  // 人类可读路线（§6.6）；目标解析端在串内标注（Local 远端解析 / Remote 本机解析）
-                  const fwdText = k === "Local" ? `${laddr}:${v.listen_port} → ${v.target_host}:${v.target_port}`
-                    : k === "Remote" ? `${t("远端")} ${laddr}:${v.listen_port} → ${t("本机")} ${v.target_host}:${v.target_port}`
-                    : `SOCKS5 ${laddr}:${v.listen_port}`;
-                  // §6.6：监听成功与目标可达**分开显示**——不把「正在监听」表述为服务健康
-                  const listenText = f.state === "Failed" ? t("监听失败") : t("监听中");
-                  const healthText = f.state === "Listening" ? t("目标可达性未验证（首次连接时确认）")
-                    : f.state === "Degraded" ? t("目标不可达：{0}", f.error ?? t("隧道/目标暂不可用（恢复后自动重连）"))
-                    : `${f.error ?? t("未知错误")}`;
-                  const stopping = fwdStopping.has(f.id);
-                  const stopErr = fwdStopErr[f.id];
-                  return (
-                    <div className="card fwd-row" key={f.id} title={`${fwdText} · ${listenText} · ${healthText}`}>
-                      <div className="row" style={{ alignItems: "center" }}>
-                        <span className={"fwd-kind " + k.toLowerCase()}>{k === "Local" ? "-L" : k === "Remote" ? "-R" : "-D"}</span>
-                        <div style={{ flex: 1, minWidth: 0 }} className="mono">
-                          <div className="xfer-name">{fwdText}</div>
-                        </div>
-                        <span className={"fwd-state " + (f.state === "Listening" ? "listen" : f.state === "Degraded" ? "warn" : "err")}>{listenText}</span>
-                        <button className="ghost" disabled={stopping}
-                          title={stopErr ? t("上次停止失败：{0}——点击重试", stopErr) : t("停止转发（等待核心确认）")}
-                          onClick={() => void stopForward(f.id)}>{stopping ? t("停止中…") : stopErr ? t("重试停止") : t("停止")}</button>
-                      </div>
-                      <div className={"mono xfer-sub" + (f.state === "Failed" ? " err" : f.state === "Degraded" ? " warn" : "")}>{healthText}</div>
-                    </div>
-                  );
-                })}
-              </>
-            )}
-          </div>
-
-            </>
+            <ForwardsPanel
+              sid={sid} forwards={forwards}
+              fwdKind={fwdKind} setFwdKind={setFwdKind}
+              fwdLAddr={fwdLAddr} setFwdLAddr={setFwdLAddr}
+              fwdPort={fwdPort} setFwdPort={setFwdPort}
+              fwdHost={fwdHost} setFwdHost={setFwdHost}
+              fwdTPort={fwdTPort} setFwdTPort={setFwdTPort}
+              fwdBusy={fwdBusy} fwdExposeAck={fwdExposeAck} setFwdExposeAck={setFwdExposeAck}
+              fwdFieldErr={fwdFieldErr} setFwdFieldErr={setFwdFieldErr}
+              fwdStopping={fwdStopping} fwdStopErr={fwdStopErr}
+              fwdErrA11y={fwdErrA11y} addForward={addForward} stopForward={stopForward}
+            />
           )}
           {rightPanel === "blocks" && (
             /* P1-b（FR-10 V2）：命令块时间线——BlockIndex 的人类侧呈现；
@@ -11529,29 +10719,25 @@ export default function App() {
             通道直读 /proc，不进终端/审计），右侧广播/块/转发/传输入口。监控采样
             不可用（非 Linux 远端/连续失败）时 MetricsBar 整段自隐藏，状态条照常。
             key=sid：切签重置差分基线，避免跨主机算出假速率 */}
-        <footer className="statusbar">
-          <span className="mono sb-left">{sbLeft}</span>
-          {sid && current && <span className="sb-div" aria-hidden="true" />}
-          {sid && current && (
-            <MetricsBar
-              key={sid}
-              sid={sid}
-              kind={current.kind}
-              user={hosts.find((h) => h.id === current.host_id)?.username}
-              hostName={current.host_name}
-              focusMode={focusMode}
-            />
-          )}
-          <span className="sb-right">
-            <button className={"sb-btn" + (broadcastTargets.length > 0 ? " ts-open" : "")} data-testid="sb-broadcast" title={t("广播输入：同一键入同时发到勾选的会话（点开选择目标）")} aria-pressed={broadcastOpen}
-              onClick={() => setBroadcastOpen(!broadcastOpen)}>{t("广播")} <b>{broadcastTargets.length > 0 ? broadcastTargets.length : ""}</b></button>
-            <button className={"sb-btn" + (rightPanel === "blocks" ? " ts-open" : "")} data-testid="sb-blocks" title={t("命令块：最近命令时间线（shell 集成 OSC 133）")} aria-pressed={rightPanel === "blocks"}
-              onClick={() => setRightPanel(rightPanel === "blocks" ? null : "blocks")}>{t("块")} <b>{blocksList.length > 0 ? blocksList.length : ""}</b></button>
-            {remoteOpen && <button className="sb-btn" title={t("端口转发")} onClick={() => setRightPanel(rightPanel === "forwards" ? null : "forwards")}>{t("转发")} <b>{forwards.length}</b></button>}
-            <button className={"sb-btn" + (queueOpen ? " ts-open" : "") + (awaitingTransfers > 0 ? " attn" : "")} data-testid="sb-transfer" title={t("传输队列（底部抽屉；冲突待裁决时自动展开并高亮计数）")} aria-pressed={queueOpen}
-              onClick={() => setQueueOpen(!queueOpen)}>{t("传输")} <b>{runningTransfers}</b> {queueOpen ? "⌃" : "⌄"}</button>
-          </span>
-        </footer>
+        <StatusBar
+          sbLeft={sbLeft}
+          sid={sid}
+          current={current}
+          hosts={hosts}
+          focusMode={focusMode}
+          broadcastTargetsCount={broadcastTargets.length}
+          broadcastOpen={broadcastOpen}
+          setBroadcastOpen={setBroadcastOpen}
+          rightPanel={rightPanel}
+          setRightPanel={setRightPanel}
+          blocksCount={blocksList.length}
+          remoteOpen={remoteOpen}
+          forwardsCount={forwards.length}
+          queueOpen={queueOpen}
+          setQueueOpen={setQueueOpen}
+          awaitingTransfers={awaitingTransfers}
+          runningTransfers={runningTransfers}
+        />
         </main>
         {/* 助力球（GitHub #40/#45）：右缘悬浮，翻页/回到底部/常用键；专注态还能
             唤出标签与工具栏（标签条在移动端专注态默认收起）。移动平台常显；
@@ -11603,57 +10789,22 @@ export default function App() {
         />
       )}
 
-      {/* Toast（§六/P3）：右下角轻通知，普通 2.6s/带动作 8s 自动消失，不挡交互
-          （栈 pointer-events:none，动作钮自身收回事件）。
-          live 级别逐条给：err 用 assertive 立即播报，其余 polite（审核吹毛求疵-4） */}
-      <div className="toast-stack">
-        {toasts.map((tt) => {
-          const act = tt.action;
-          return (
-            <div className={"toast " + tt.kind} key={tt.id} aria-live={tt.kind === "err" ? "assertive" : "polite"}>
-              {tt.text}
-              {act && (
-                <button className="toast-act" data-testid="toast-action" title={act.title}
-                  onClick={() => { act.run(); setToasts((cur) => cur.filter((x) => x.id !== tt.id)); }}>{act.label}</button>
-              )}
-              <button className="toast-x" title={t("关闭通知")} aria-label={t("关闭通知")}
-                onClick={() => setToasts((cur) => cur.filter((x) => x.id !== tt.id))}>×</button>
-            </div>
-          );
-        })}
-      </div>
+      <ToastStack toasts={toasts} dismiss={(id) => setToasts((cur) => cur.filter((x) => x.id !== id))} />
       {/* 十九轮：命令面板（⌘K）；Esc/遮罩关闭走浮层链与本组件内键盘 */}
       <CommandPalette open={paletteOpen} items={paletteItems} onClose={() => setPaletteOpen(false)} />
 
       {/* P2-a 广播输入目标浮层：状态栏 chip / 工具菜单 / ⌘K 打开；点外关闭 */}
-      {broadcastOpen && (
-        <div className="broadcast-pop" ref={broadcastPopRef} data-testid="broadcast-pop" role="dialog" aria-label={t("广播输入")}>
-          <div className="bp-title">{t("广播输入")}</div>
-          <div className="bp-note">{t("打字与 Ctrl/⌥ 控制键会同时发到勾选的会话；当前会话始终接收（勾选 = 切走后仍接收）。粘贴与块重跑只进当前会话，不广播。离线目标自动跳过并在其终端里告示。")}</div>
-          {sessions.length === 0 ? (
-            <div className="bp-empty" data-testid="broadcast-empty">{t("没有打开的会话。")}</div>
-          ) : (
-            <div className="bp-list">
-              {sessions.map((s) => {
-                const stl = stateLabel(s.state);
-                return (
-                  <label key={s.id} className="bp-row" data-testid="broadcast-row" data-sid={s.id} data-state={s.state}>
-                    <input type="checkbox" data-testid="broadcast-check" checked={broadcastTargets.includes(s.id)}
-                      onChange={() => toggleBroadcast(s.id)} />
-                    <span className="bp-name">{tabNames[s.id] ?? s.host_name}{sid === s.id ? t("（当前）") : ""}</span>
-                    <span className={"bp-state " + stl.cls}>{stl.text}</span>
-                  </label>
-                );
-              })}
-            </div>
-          )}
-          <div className="bp-foot">
-            <button className="ghost" data-testid="broadcast-clear" disabled={broadcastTargets.length === 0}
-              onClick={clearBroadcast}>{t("全部取消")}</button>
-            <button className="primary" data-testid="broadcast-close" onClick={() => setBroadcastOpen(false)}>{t("完成")}</button>
-          </div>
-        </div>
-      )}
+      <BroadcastPopover
+        open={broadcastOpen}
+        popRef={broadcastPopRef}
+        sessions={sessions}
+        sid={sid}
+        tabNames={tabNames}
+        broadcastTargets={broadcastTargets}
+        toggleBroadcast={toggleBroadcast}
+        clearBroadcast={clearBroadcast}
+        onClose={() => setBroadcastOpen(false)}
+      />
       {/* R31 §350 文件动作菜单：双击/Enter 文件弹出可用动作（不直接执行）；点外/Esc 关 */}
       {sftpMenu && (
         <SftpFileMenu

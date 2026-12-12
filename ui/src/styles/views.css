@@ -1,0 +1,476 @@
+/* 十九轮：命令面板（⌘K）——confirm-mask 同族的居中浮层（z 90 段，低于 toast）。
+   面板宽 560，输入行 + 分组列表；选中行 accent 软底（同 .tab-bell 家族的
+   accent-soft 语义），危险动作红字。 */
+.palette-overlay { position: fixed; inset: 0; z-index: 90; background: var(--mask-plain); display: flex; align-items: flex-start; justify-content: center; }
+.palette {
+  margin-top: 12vh; width: 560px; max-width: calc(100vw - 48px); max-height: 68vh;
+  display: flex; flex-direction: column;
+  background: var(--panel2); border: 1px solid var(--border); border-radius: var(--radius-dialog);
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+}
+.palette-input {
+  border: none; outline: none; background: transparent; color: var(--text);
+  padding: 13px 16px; font-size: calc(14px * var(--ui-font-scale)); border-bottom: 1px solid var(--border);
+}
+.palette-input::placeholder { color: var(--dim); }
+.palette-list { overflow: auto; padding: 6px 6px 10px; }
+.palette-group { font-size: calc(10px * var(--ui-font-scale)); color: var(--text-sub); letter-spacing: 0.5px; padding: 8px 10px 3px; }
+.palette-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  width: 100%; text-align: left; border: none; border-radius: 8px;
+  background: transparent; color: var(--text); padding: 8px 10px; font-size: calc(13px * var(--ui-font-scale));
+  cursor: pointer; box-shadow: none; font-weight: 430;
+}
+/* 按钮美化轮：高亮只跟选中项走（鼠标移入即 setSel，键盘 ↑↓ 同源）——此前通用
+   button:not(:disabled):hover（0,2,1）压过 .palette-sel（0,2,0），鼠标悬停项是 accent
+   实底配正文色（键盘选中却是软底，两套高亮），且键盘移走选中后悬停项仍亮成第二个高亮 */
+button.palette-item:not(:disabled):hover { background: transparent; }
+.palette-item.palette-sel,
+button.palette-item.palette-sel:not(:disabled):hover { background: var(--accent-soft); }
+.palette-item.palette-danger { color: var(--danger, #e5534b); }
+.palette-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-hint { flex: none; font-size: calc(11px * var(--ui-font-scale)); color: var(--dim); }
+
+/* ---- P1-b（FR-10 V2）：命令块面板 ---- */
+.block-row { display: flex; flex-direction: column; gap: 3px; }
+.block-row .tl-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.blk-src {
+  flex: none; font-size: calc(10px * var(--ui-font-scale)); line-height: 1; padding: 3px 6px; border-radius: 999px;
+  letter-spacing: 0.3px;
+}
+.blk-src.human { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.blk-src.agent { background: color-mix(in srgb, var(--accent-fill) 16%, transparent); color: var(--accent-fill); }
+.blk-src.replay { background: color-mix(in srgb, var(--text-sub) 14%, transparent); color: var(--text-sub); }
+.blk-exit { font-size: calc(11px * var(--ui-font-scale)); }
+.blk-exit.ok { color: var(--ok, #4ea44e); }
+.blk-exit.err { color: var(--danger, #e5534b); font-weight: 600; }
+.blk-exit.unknown { color: var(--text-sub); }
+.blk-cmd {
+  font-size: calc(12px * var(--ui-font-scale)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: 100%;
+}
+.blk-acts { display: flex; gap: 6px; }
+.blk-acts .ghost { font-size: calc(11px * var(--ui-font-scale)); padding: 2px 8px; }
+/* 第三轮：复制/重跑/定位是行内辅助动作，不再为每颗按钮重复画静态小方框。
+   保留原边框盒、内边距与命中区；悬停只给中性底，键盘焦点仍走全局 focus-visible 环。
+   顶部「跳到最近失败」不在 .blk-acts 内，继续保留次级主操作描边。 */
+.blk-acts button.ghost { border-color: transparent; }
+.blk-acts button.ghost:not(:disabled):hover { border-color: transparent; background: var(--quiet-hover); }
+.block-row.blk-fail {
+  outline: 1px solid color-mix(in srgb, var(--danger, #e5534b) 55%, transparent);
+  outline-offset: -1px;
+  border-radius: 8px;
+}
+
+/* ---- P2-a：广播输入目标浮层（状态栏 chip / 工具菜单 / ⌘K 打开） ---- */
+.broadcast-pop {
+  position: fixed; right: 12px; bottom: 40px; width: min(380px, calc(100vw - 24px)); max-height: 52vh;
+  display: flex; flex-direction: column; gap: 8px;
+  background: var(--panel2); border: 1px solid var(--border); border-radius: 10px;
+  padding: 12px; z-index: 60;
+  box-shadow: var(--shadow-menu);
+}
+.bp-title { font-weight: 600; }
+.bp-note { font-size: calc(12px * var(--ui-font-scale)); color: var(--dim); line-height: 1.55; }
+.bp-list { overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.bp-row {
+  display: flex; align-items: center; gap: 8px; padding: 5px 6px;
+  border-radius: 6px; cursor: pointer;
+}
+.bp-row:hover { background: var(--accent-soft); }
+.bp-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp-state { flex: none; font-size: calc(11px * var(--ui-font-scale)); }
+.bp-empty { color: var(--dim); font-size: calc(12px * var(--ui-font-scale)); padding: 8px 4px; }
+.bp-foot { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* ---- P2-b：输出触发器设置卡 ---- */
+.trigger-row {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px; margin-top: 8px; border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.trigger-line { display: flex; align-items: center; gap: 8px; }
+.trigger-in {
+  flex: 1; min-width: 0; background: var(--panel); color: var(--text);
+  border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-size: calc(12px * var(--ui-font-scale));
+}
+.trigger-check { display: inline-flex; align-items: center; gap: 4px; font-size: calc(12px * var(--ui-font-scale)); flex: none; }
+
+/* ---- 活动栏轮：左活动栏 + 右缘图标栏 + Agent 对话视图 + markdown 渲染 ----
+   左右两条图标栏是同一视觉语言（44/40px 竖条 + 32px 图标钮 + ts-open 点亮）；
+   agentbar 对齐 hostbar 的面板骨架（头 + 滚区 + 底栏）。md-block 渲染 agent
+   消息 markdown，规则见 mdview.ts（html:false 安全姿态，标签只出自渲染器）。 */
+.actrail {
+  flex: none; width: 44px; display: flex; flex-direction: column; align-items: center;
+  gap: 4px; padding: 8px 0; background: var(--panel); border-right: 1px solid var(--border);
+}
+.rail-btn {
+  position: relative; width: 30px; height: 30px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: none; border: 1px solid transparent; border-radius: 8px;
+  color: var(--text-sub); cursor: pointer; padding: 0; box-shadow: none;
+}
+/* 按钮美化轮：悬停选择器补 button 前缀 + :not(:disabled)——此前 .rail-btn:hover（0,2,0）
+   输给通用 button:not(:disabled):hover（0,2,1），悬停的活动栏图标整块变 accent 实底
+   （悬停特异度陷阱第 5 例）；点亮态悬停同理须显式保住 */
+button.rail-btn:not(:disabled):hover { background: var(--panel3); color: var(--text); }
+.rail-btn.ts-open,
+button.rail-btn.ts-open:not(:disabled):hover {
+  color: var(--accent); border-color: var(--accent-ring); background: var(--accent-soft);
+}
+/* 当前视图与设置导航同族：软底/细环之外，朝内容的一侧再给 2px 内标识。
+   左右栏镜像，既保留图标钮的紧凑轮廓，也能在余光里辨认当前所在面板。 */
+.actrail .rail-btn.ts-open { box-shadow: inset 2px 0 0 var(--accent); }
+.rb-rail .rail-btn.ts-open { box-shadow: inset -2px 0 0 var(--accent); }
+/* 设置常驻图标钉栏底（VSCode 惯例：视图入口在上、应用级动作在下），与视图
+   互斥位隔开——margin-auto 吸收剩余高度，天然形成分组间距 */
+.rail-btn.rail-tail { margin-top: auto; }
+.rail-badge {
+  position: absolute; top: -3px; right: -4px; min-width: 14px; height: 14px;
+  padding: 0 3px; border-radius: 7px; background: var(--accent-fill); color: var(--on-accent);
+  font-size: calc(10px * var(--ui-font-scale)); line-height: 14px; text-align: center; font-weight: 600;
+}
+/* 后台采集呼吸点（开关轮）：rail-monitor 右上角小绿点——大屏关着也在采的环境
+   提示；2s 呼吸不抢眼，reduced-motion 下退化为常亮点 */
+.rail-live {
+  position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--ok); box-shadow: 0 0 5px color-mix(in srgb, var(--ok) 60%, transparent);
+  animation: rail-live-breathe 2s ease-in-out infinite;
+}
+@keyframes rail-live-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+@media (prefers-reduced-motion: reduce) { .rail-live { animation: none; } }
+.rb-rail {
+  flex: none; width: 40px; display: flex; flex-direction: column; align-items: center;
+  gap: 6px; padding: 10px 0; background: var(--panel); border-left: 1px solid var(--border);
+}
+
+/* 监控大屏（大屏轮）：整幅主区覆盖层（main 内绝对定位铺满）——终端不卸载，
+   关屏即露出原视图。响应式卡片网格 + 环形仪表，全部吃主题 token。
+   z-index 46：盖过 tabbar/notice/zen-pill（44/45）与 dead-overlay（20），
+   低于全局 fixed 层与设置家族（tp-full 55/pop-mask 56/term-settings 57/
+   split-menu 58——大屏开着时设置必须可开，见 .pop-mask 处注释）。 */
+.mon-dash {
+  position: absolute; inset: 0; z-index: 46;
+  display: flex; flex-direction: column; min-height: 0;
+  background: var(--bg); overflow: hidden;
+}
+.mon-dash-head {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 9px 16px; border-bottom: 1px solid var(--border); background: var(--panel);
+  color: var(--text);
+}
+.mon-dash-sub { color: var(--dim); font-size: calc(12px * var(--ui-font-scale)); font-variant-numeric: tabular-nums; }
+.mon-dash-hint { color: var(--dim); font-size: calc(11px * var(--ui-font-scale)); opacity: 0.75; }
+.mon-dash .mpause, .mon-dash-head .ghost.icon-btn { flex: none; }
+/* 采集开关（开关轮）：头部药丸开关——旋钮圆点常在，开着变 accent 并发光 */
+.mon-sw {
+  flex: none; display: inline-flex; align-items: center; gap: 6px;
+  height: 24px; padding: 0 10px 0 6px; font-size: calc(11px * var(--ui-font-scale)); font-weight: 600;
+  color: var(--text-sub); background: transparent; box-shadow: none;
+  border: 1px solid var(--border); border-radius: 999px; cursor: pointer;
+  transition: color 120ms, border-color 120ms, background 120ms;
+}
+/* 按钮美化轮：OFF 态悬停同样须胜过通用 button:not(:disabled):hover——此前只修了 ON 态
+   （审查二轮 UX2-1），OFF 态 .mon-sw:hover（0,2,0）照旧输掉，悬停整颗药丸变 accent 实底
+   （全局按钮扫描器揪出）；两态都写成 button 前缀 + :not(:disabled)，ON 态再高一档 */
+button.mon-sw:not(:disabled):hover { background: var(--quiet-hover); border-color: var(--border-hover); color: var(--text); }
+.mon-sw .mon-sw-knob {
+  width: 12px; height: 12px; border-radius: 50%; flex: none;
+  background: var(--panel3); border: 1px solid var(--border);
+  transition: background 120ms, border-color 120ms, box-shadow 120ms;
+}
+.mon-sw.on { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
+/* 悬停底色须胜过通用 button:not(:disabled):hover（同 243/341/909 行既有模式）——
+   否则 ON 态药丸悬停落 accent 实底、文字同色不可读（审查二轮 UX2-1） */
+button.mon-sw.on:not(:disabled):hover { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
+.mon-sw.on .mon-sw-knob { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 6px var(--accent-glow); }
+/* 未开启空态（第三轮）：收敛为居中的引导区，不再用横跨全屏的虚线卡片
+   套住两张大开关卡。标题、说明与辅助说明集中对齐，开关卡自身仍保留实线边界、
+   左对齐文案和原开关语义；显式宽度让 125% UI 字号与窄屏也有确定的收缩边界。 */
+.mon-offboard {
+  flex: none; overflow-y: auto; width: min(760px, calc(100% - 32px)); margin: 40px auto; padding: 30px 32px;
+  display: flex; flex-direction: column; gap: 12px; align-items: center;
+  border: 1px solid transparent; border-radius: 14px;
+  background: transparent;
+}
+.mon-off-title { font-size: calc(16px * var(--ui-font-scale)); font-weight: 600; color: var(--text); text-align: center; }
+.mon-off-sub { font-size: calc(12px * var(--ui-font-scale)); line-height: 1.75; color: var(--dim); max-width: 640px; text-align: center; }
+.mon-off-sub b { color: var(--text-sub); }
+.mon-off-sw { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
+.mon-swcard {
+  display: flex; align-items: center; justify-content: flex-start; gap: 14px; min-width: 250px;
+  padding: 12px 14px; text-align: left; cursor: pointer;
+  background: var(--panel2); border: 1px solid var(--border); border-radius: 12px;
+  transition: border-color 120ms, background 120ms;
+}
+.mon-swcard:hover { border-color: var(--accent-line); background: var(--panel); }
+.mon-swcard-txt { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.mon-swcard-txt b { font-size: calc(13px * var(--ui-font-scale)); color: var(--text); }
+.mon-swcard-txt span { font-size: calc(11px * var(--ui-font-scale)); color: var(--dim); }
+.mon-sw-visual {
+  flex: none; position: relative; width: 32px; height: 18px; border-radius: 999px;
+  background: var(--panel3); border: 1px solid var(--border);
+  transition: background 140ms, border-color 140ms;
+}
+.mon-sw-visual::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px;
+  border-radius: 50%; background: var(--dim);
+  transition: left 140ms ease, background 140ms;
+}
+.mon-swcard:hover .mon-sw-visual { border-color: var(--accent-line); background: var(--accent-soft); }
+.mon-swcard:hover .mon-sw-visual::after { left: 16px; background: var(--accent); }
+.mon-off-note { font-size: calc(11px * var(--ui-font-scale)); color: var(--dim); opacity: 0.85; text-align: center; }
+.mon-grid {
+  flex: 1; overflow-y: auto; padding: 14px 16px;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  gap: 12px; align-content: start;
+}
+.mon-empty {
+  grid-column: 1 / -1; color: var(--dim); font-size: calc(12px * var(--ui-font-scale));
+  padding: 48px 16px; text-align: center; line-height: 1.8;
+}
+.mon-card {
+  display: flex; flex-direction: column; min-width: 0;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--panel);
+  overflow: hidden;
+}
+.mon-card.active { border-color: var(--accent-line); }
+.mon-card.degraded { opacity: 0.75; }
+.mon-card-head {
+  display: flex; align-items: center; justify-content: flex-start; gap: 7px; width: 100%; padding: 8px 12px;
+  background: none; border: none; border-bottom: 1px solid var(--border);
+  color: var(--text); font-family: inherit; font-size: calc(12.5px * var(--ui-font-scale)); cursor: pointer; text-align: left;
+}
+.mon-card-head:hover { background: var(--panel3); }
+.mon-card.active .mon-card-name { color: var(--accent); }
+.mon-card-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mon-dup {
+  flex: none; font-size: calc(10px * var(--ui-font-scale)); font-variant-numeric: tabular-nums;
+  color: var(--accent); border: 1px solid var(--accent-line); border-radius: 6px; padding: 0 5px;
+}
+.mon-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.mon-dot.off { background: var(--warn); }
+.mon-state { font-size: calc(10px * var(--ui-font-scale)); color: var(--warn); flex: none; }
+.mon-card-body { padding: 10px 12px 11px; display: flex; flex-direction: column; gap: 8px; }
+.mon-card-note { font-size: calc(11px * var(--ui-font-scale)); color: var(--dim); display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.mon-card-note.bad { color: var(--warn); }
+.mon-retry {
+  font-size: calc(11px * var(--ui-font-scale)); padding: 0 8px; border: 1px solid var(--border); border-radius: 5px;
+  background: none; color: var(--text-sub); cursor: pointer; font-family: inherit;
+}
+.mon-retry:hover { color: var(--text); border-color: var(--border-hover); }
+/* 环形仪表：双环居中；弧线颜色分档（默认 accent / 60+ warn / 85+ danger） */
+.mon-rings { display: flex; align-items: flex-start; justify-content: center; gap: 22px; }
+.mon-ring { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: none; min-width: 0; }
+.mon-ring-dial { position: relative; width: 64px; height: 64px; }
+.mon-ring-dial .rbg { fill: none; stroke: var(--panel3); stroke-width: 5.5; }
+.mon-ring-dial .rfg {
+  fill: none; stroke: var(--accent); stroke-width: 5.5;
+  transition: stroke-dasharray 0.6s ease-out, stroke 0.3s;
+}
+.mon-ring.warm .rfg { stroke: var(--warn); }
+.mon-ring.hot .rfg { stroke: var(--danger); }
+.mon-ring-num {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font-size: calc(13px * var(--ui-font-scale)); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text);
+}
+.mon-ring.warm .mon-ring-num { color: var(--warn); }
+.mon-ring.hot .mon-ring-num { color: var(--danger); }
+.mon-ring-lab { font-size: calc(10px * var(--ui-font-scale)); color: var(--dim); letter-spacing: 0.5px; }
+.mon-ring-sub {
+  max-width: 110px; font-size: calc(10px * var(--ui-font-scale)); color: var(--text-sub); font-variant-numeric: tabular-nums;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mon-row .mon-spark { flex: 1; min-width: 40px; }
+.mon-up { overflow: hidden; text-overflow: ellipsis; }
+.mon-row { display: flex; align-items: center; gap: 6px; font-size: calc(11px * var(--ui-font-scale)); }
+.mon-lab { flex: none; width: 26px; color: var(--dim); }
+/* CPU 走势图（开关轮）：头行=标签+时间轴，折线满宽在下；此前的光秃折线
+   没名没轴被用户认不出是什么 */
+.mon-chart { display: flex; flex-direction: column; gap: 3px; }
+.mon-chart-head { display: flex; align-items: baseline; gap: 8px; }
+.mon-chart-head .mon-lab { width: auto; }
+.mon-axis { margin-left: auto; font-size: calc(10px * var(--ui-font-scale)); color: var(--dim); font-variant-numeric: tabular-nums; }
+.mon-num { font-variant-numeric: tabular-nums; color: var(--text-sub); white-space: nowrap; }
+.mon-num.dim { color: var(--dim); }
+.mon-num.down { color: var(--accent); }
+.mon-num.up { color: var(--ok); }
+.mon-bar {
+  flex: 1; max-width: 160px; height: 4px; border-radius: 2px;
+  background: var(--panel3); overflow: hidden;
+}
+.mon-bar i {
+  display: block; height: 100%; border-radius: 2px;
+  background: var(--accent-fill); transition: width 0.35s ease-out;
+}
+.mon-bar.hot i { background: var(--warn); }
+.mon-spark { flex: none; color: var(--border); }
+.mon-spark polyline { stroke: var(--accent); }
+/* 曲线面积填充（视觉品质轮）：折线下方低比例软底，仪表盘多一档仪器纵深。
+   polygon 与 polyline 共用同一串采样点、底边闭合，零额外采样开销；
+   网络双线的 ↑ 线用 ok 系区分（与 .p2 描边同族） */
+.mon-spark .area { fill: color-mix(in srgb, var(--accent) 12%, transparent); stroke: none; }
+.mon-spark.net .area.a2 { fill: color-mix(in srgb, var(--ok) 10%, transparent); }
+.mon-spark.cpu { display: block; }
+.mon-spark.cpu polyline { stroke: var(--accent); opacity: 0.85; }
+.mon-spark.net .p2 { stroke: var(--ok); }
+.mon-npu { border-top: 1px dashed var(--border); padding-top: 6px; display: flex; flex-direction: column; gap: 6px; }
+.mon-npu-head { font-size: calc(10px * var(--ui-font-scale)); color: var(--dim); letter-spacing: 0.5px; }
+.mon-npu-chip { display: flex; flex-direction: column; gap: 3px; font-size: calc(11px * var(--ui-font-scale)); }
+.mon-npu-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mon-npu-top .mon-num { margin-left: auto; }
+.mon-npu-usage { display: flex; align-items: center; gap: 6px; }
+.mon-npu-usage .mon-lab { width: auto; }
+.mon-npu-idx { color: var(--text); font-weight: 600; }
+.mon-npu-name { color: var(--text-sub); }
+.mon-hbadge { font-size: calc(10px * var(--ui-font-scale)); border-radius: 5px; padding: 0 5px; border: 1px solid var(--border); color: var(--dim); }
+.mon-hbadge.ok { color: var(--ok); border-color: var(--ok-line); }
+.mon-hbadge.bad { color: var(--warn); border-color: var(--warn); background: var(--warn-soft); }
+.mon-dash .mpause {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; padding: 0; border: none; border-radius: 5px;
+  background: transparent; color: var(--dim); cursor: pointer; box-shadow: none;
+}
+.mon-dash .mpause:hover { background: var(--panel3); color: var(--text); }
+
+.tw-pre {
+  /* 底部锚定（用户反馈「下面内容被遮挡」）：快照含 -S 40 行历史，顶锚定会让
+     最新屏/提示符落到折叠线以下被裁——钉住底边后裁切只发生在顶部（最旧历史），
+     终端语义与监控语义一致：最新的恒可见。缩放原点同底左（applyFit 按格宽适配，
+     styles 见 tmux-wall.tsx），transform 缩小后裁切更少。溢出交 .tw-shot 裁。 */
+  position: absolute; left: 0; bottom: 0; margin: 0; padding: 6px 8px;
+  overflow: visible; transform-origin: left bottom;
+  font-family: var(--mono); font-size: calc(11px * var(--ui-font-scale)); line-height: 1.25; white-space: pre;
+  color: var(--text); background: transparent; text-align: left;
+}/* ---- tmux 会话大屏（监控墙）：整幅主区覆盖层（MonitorView 同款位/同层级）。
+   格子=只读快照小窗（静态 xterm，无 WebGL——浏览器 WebGL 上下文配额有限，
+   不与主终端的预算抢份额）；单击放大、双击/Esc 还原、「进格子」去工作台。 */
+.tmux-wall {
+  position: absolute; inset: 0; z-index: 46;
+  display: flex; flex-direction: column; min-height: 0;
+  background: var(--bg); overflow: hidden;
+}
+.tw-head {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 7px 12px; border-bottom: 1px solid var(--border); background: var(--panel);
+  color: var(--text);
+}
+/* 标题/计数禁折（找茬五轮 C-3）：窄窗 flex 压缩时 CJK 任意断字，「tmux 会话大
+   屏」断成两行、「· 4」单独占行——标题计数 nowrap 保完整，提示语吃收缩加省略号 */
+.tw-title { font-weight: 600; font-size: calc(13px * var(--ui-font-scale)); white-space: nowrap; }
+.tw-sub { color: var(--dim); font-size: calc(12px * var(--ui-font-scale)); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tw-hint { color: var(--dim); font-size: calc(11px * var(--ui-font-scale)); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* 不叠 opacity：--dim 再打 75% 在 eink 亮面掉到看不清 */
+.tw-err { color: var(--danger); font-size: calc(11px * var(--ui-font-scale)); }
+.tw-flex { flex: 1; min-width: 0; }
+.tw-sizes { display: flex; gap: 4px; }
+.tw-gsz { padding: 2px 8px; font-size: calc(12px * var(--ui-font-scale)); }
+/* 第三轮：非当前规格只保留文字与命中盒；当前规格仍由下面的 accent 软底/描边表达。 */
+.tw-head button.ghost.tw-gsz:not(.ts-open) { border-color: transparent; }
+.tw-head button.ghost.tw-gsz:not(.ts-open):not(:disabled):hover {
+  border-color: transparent; background: var(--quiet-hover); color: var(--text);
+}
+/* 规格钮按下态（aria-pressed/ts-open）：统一块只管工具栏容器，tw-head 里没有
+   任何开合指示=「点了看不出哪个规格在生效」（审查轮 P2） */
+.tw-head button.ghost.ts-open { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.tw-body {
+  flex: 1; display: grid; gap: 8px; padding: 8px; overflow: auto;
+  grid-auto-rows: minmax(150px, 1fr);
+}
+.tw-cell {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  /* 与工作台子窗口同一套卡片语言：圆角 + 裁剪（大屏网格本身已有 8px gap） */
+  border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+  background: var(--panel);
+}
+.tw-cell-head {
+  flex: none; display: flex; align-items: center; gap: 6px;
+  padding: 3px 8px; border-bottom: 1px solid var(--border); min-width: 0;
+}
+/* 头部是键盘可达的键入入口（Tab 聚焦、Enter 进入），焦点必须可见 */
+.tw-cell-head:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: -2px;
+}
+.tw-name {
+  font-size: calc(12px * var(--ui-font-scale)); font-weight: 600; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tw-promote { flex: none; padding: 1px 8px; font-size: calc(11px * var(--ui-font-scale)); }
+/* 键入态「完成」钮（找茬四轮 D5）：键入中的可见退出件——solo 态 body 被格子铺满
+   无空白可点，hint 只教进入不教退出；accent 软底使它在键入态头部（已着色）上仍可辨 */
+.tw-cell-head button.ghost.tw-done {
+  flex: none; padding: 1px 8px; font-size: calc(11px * var(--ui-font-scale));
+  color: var(--accent); background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 6px;
+}
+.tw-cell-head button.ghost.tw-done:not(:disabled):hover {
+  color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel));
+}
+/* 单击小窗=就地键入（用户拍板的交互模型）：正文光标用 text 提示可编辑；
+   放大只走格子右上放大钮/双击（solo 里光标回默认，双击=还原） */
+.tw-shot { position: relative; flex: 1; min-height: 0; cursor: text; overflow: hidden; background: var(--bg); }
+.tw-cell.tw-solo .tw-shot { cursor: default; }
+.tmux-wall.solo .tw-cell:not(.tw-solo) { display: none; }
+/* 格子放大/还原钮（标题栏内、进格子左边；放大态由 React 换装 IconMinimize） */
+.tw-max {
+  flex: none; width: 20px; height: 18px; padding: 0; justify-content: center;
+  display: flex; align-items: center; color: var(--dim);
+}
+.tw-max:not(:disabled):hover { color: var(--accent); background: var(--panel2); }
+/* 键入焦点格（单击放大即获焦点）：accent 边框常显，与面板格 :focus-within 同一
+   语义——正在打字的格子一眼可辨 */
+.tw-cell.tw-active { border-color: var(--accent); }
+.tw-cell.tw-active .tw-cell-head { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+/* 每格重复的「放大 / 进格子」是辅助动作，不再各自带一颗静态小方框；
+   原边框盒、内边距与命中区不变，「完成」仍保留 accent 主状态。 */
+.tw-cell-head button.ghost:is(.tw-max, .tw-promote) { border-color: transparent; }
+.tw-cell-head button.ghost:is(.tw-max, .tw-promote):not(:disabled):hover {
+  border-color: transparent; background: var(--quiet-hover); color: var(--text);
+}
+/* 隐藏键入焦点（1px 透明）：程序化 focus 接收键盘；pointer-events none 让点击
+   穿透到快照（选区/单击语义不受扰动） */
+.tw-input {
+  position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0;
+  border: 0; padding: 0; margin: 0; background: transparent; color: transparent;
+  caret-color: transparent; pointer-events: none;
+}
+.tw-off {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  color: var(--dim); font-size: calc(12px * var(--ui-font-scale)); letter-spacing: 0.2em;
+  /* 底 92% 起：底下是快照帧，会话跑深底 TUI 时半透底会把 --dim 灰字对比压穿 */
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+}
+.tw-empty {
+  grid-column: 1 / -1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 9px; width: min(440px, 100%); justify-self: center; padding: 40px 24px;
+  color: var(--dim); text-align: center;
+}
+.tw-empty > .ico { color: var(--text-sub); }
+.tw-empty-title { color: var(--text); font-size: calc(14px * var(--ui-font-scale)); font-weight: 600; }
+.tw-empty-sub { max-width: 380px; font-size: calc(12px * var(--ui-font-scale)); line-height: 1.75; }
+.tw-solo-tag {
+  position: absolute; right: 12px; bottom: 10px; pointer-events: none;
+  font-size: calc(11px * var(--ui-font-scale)); color: var(--dim);
+  background: var(--bg); border: 1px solid var(--border); padding: 2px 8px;
+}
+.tools-menu .tmux-wall-entry {
+  width: 100%; text-align: left; margin-bottom: 4px;
+  border-bottom: 1px solid var(--border); border-radius: 0;
+  padding-bottom: 6px; color: var(--text);
+}
+
+/* 系统「减少动态效果」统一收口：早年的逐类补丁覆盖不到后加视图。
+   功能状态仍由 React/核心驱动；这里只关闭装饰性过渡与动画，接入提示等内容保持可见。 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+

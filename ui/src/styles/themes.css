@@ -1,0 +1,748 @@
+/* ---- 主题色板（2026-10-11，tiny-worker 同源工艺；设置 → 外观 → 主题色板）----
+   data-theme 挂 documentElement（App.tsx changePalette，KV ui.palette 持久化，默认石墨）。
+   每板深浅两态都显式双条件 [data-theme]×[data-chrome]——不与浅色默认块比源顺序，
+   深色档在浅色 chrome 下绝不渗漏。板内只写实色档；alpha 淡底/描边/光晕走 ：root 的
+   color-mix 派生自动随色；玻璃/遮罩/阴影/滚动条继承 graphite 对应态（中性，通用）。
+   文本档对比度全部经 ui/test/wcag-themes.mjs 脚本复验（正文 ≥4.5:1，装饰 ≥3:1）。
+   命名借意 tiny-worker：暖烬=ember 陶土橙 / 深海=ocean 极光蓝 / 午夜=violet 罗兰 / 鎏金=noir 香槟金。 */
+
+/* 暖烬 · 暗：暖炭底 + 陶土橙——日志/告警橙语义亲和，长时间盯屏不冷。
+   主题①轮：danger 橙红(25°)→绯红(17°)，与 accent(39°) 拉开 22° 色相距（原 13° 分不开） */:root[data-theme="ember"][data-chrome="dark"] {
+  --bg: #121215; --panel: #17171a; --panel2: #1c1c20; --panel3: #232327;
+  --border: rgba(255, 255, 255, 0.08); --border-hover: rgba(255, 255, 255, 0.17);
+  --text: #ecedee; --text-sub: #a3a4a8; --dim: #898a91;
+  --accent: #e07856; --accent-hover: #eda382; --accent-text: #eda382;
+  --danger: #ea6a76; --danger-hover: #f28490;
+  --ok: #57b08a; --warn: #d3a04c; --warn-text: #d3a04c; --warn-hover: #e0b153;
+  --on-accent: #2a1206; --on-danger: #2a1010; --on-warn: #251b06;
+  --blue: #6f9fe0; --focus: #f0b492;
+  --grad-a: #f0b492; --grad-b: #e07856;
+  --mark-grad: linear-gradient(160deg, #3a2417, #17110d);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #232326; --ansi-1: #d86166; --ansi-2: #689348; --ansi-3: #a58304;
+  --ansi-4: #4f8bc7; --ansi-5: #b36fb2; --ansi-6: #03969c; --ansi-7: #8b8b90;
+  --ansi-8: #45454d; --ansi-9: #f86c72; --ansi-10: #75a74e; --ansi-11: #bb9510;
+  --ansi-12: #579ee4; --ansi-13: #cd7dcd; --ansi-14: #10aab1; --ansi-15: #f3f3f6;}
+/* 暖烬 · 亮：暖米纸底 + 赤陶橙。主题①轮：danger 加深绯调(22°→14°，与 accent 38°
+   拉开 24°)；ok 转暖苔绿呼应暖族（原共享石墨冷绿）；hover 同族跟随 */
+:root[data-theme="ember"][data-chrome="light"] {
+  --bg: #f3f2f0; --panel: #fbfbfa; --panel2: #ffffff; --panel3: #ececea;
+  --border: rgba(72, 48, 32, 0.10); --border-hover: rgba(72, 48, 32, 0.20);
+  --text: #232323; --text-sub: #5f5f5e; --dim: #6a6a67;
+  --accent: #ad4726; --accent-hover: #8f3c1e; --accent-text: #8f3c1e;
+  /* 主题④轮填充档：赤陶橙提亮到饱和焰橙（正文/描边仍走 #ad4726 可读档） */
+  --accent-fill: #c2410c; --accent-fill-hover: #9a3412;
+  --danger: #b23a50; --danger-hover: #9c3145;
+  --ok: #4b7529; --warn: #856209; --warn-text: #856209; --warn-hover: #73550b;
+  --on-accent: #ffffff; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #3b6fb5; --focus: #96401f;
+  --grad-a: #c2410c; --grad-b: #9a3412;
+  --mark-grad: linear-gradient(160deg, #fbe8dd, #ffffff);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #64615d; --ansi-1: #b03d45; --ansi-2: #487024; --ansi-3: #7c6205;
+  --ansi-4: #2c68a1; --ansi-5: #8e4d8e; --ansi-6: #047175; --ansi-7: #dbd9d6;
+  --ansi-8: #6e695f; --ansi-9: #a71c30; --ansi-10: #366002; --ansi-11: #6a5301;
+  --ansi-12: #025899; --ansi-13: #823883; --ansi-14: #006064; --ansi-15: #fcfcfa;}
+/* 深海 · 暗：GitHub 暗度蓝黑 + 极光蓝，经典开发工具气质 */
+:root[data-theme="ocean"][data-chrome="dark"] {
+  --bg: #090c11; --panel: #0d1117; --panel2: #121722; --panel3: #1a2230;
+  --border: rgba(160, 190, 255, 0.09); --border-hover: rgba(160, 190, 255, 0.18);
+  --text: #e6edf3; --text-sub: #8b98a9; --dim: #7c8aa0;
+  --accent: #4c8dff; --accent-hover: #7db2ff; --accent-text: #7db2ff;
+  --danger: #e5636c; --danger-hover: #ef8089;
+  --ok: #3fb68b; --warn: #d9a53f; --warn-text: #d9a53f; --warn-hover: #e5b45c;
+  --on-accent: #0d1b32; --on-danger: #2a1010; --on-warn: #251b06;
+  --blue: #5fc4e8; --focus: #7db2ff;
+  --grad-a: #7db2ff; --grad-b: #4c8dff;
+  --mark-grad: linear-gradient(160deg, #14283f, #0c1520);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #1b1d1f; --ansi-1: #c06b70; --ansi-2: #3c945c; --ansi-3: #998221;
+  --ansi-4: #3787d2; --ansi-5: #9a73c0; --ansi-6: #049393; --ansi-7: #85888d;
+  --ansi-8: #3a3e46; --ansi-9: #dc797f; --ansi-10: #3fa967; --ansi-11: #af941b;
+  --ansi-12: #399af2; --ansi-13: #b182dc; --ansi-14: #11a7a7; --ansi-15: #f2f3f6;}
+/* 深海 · 亮：冷白 + 湖蓝。主题①轮：ok 转青调绿呼应冷族（原共享石墨暖绿） */
+:root[data-theme="ocean"][data-chrome="light"] {
+  --bg: #eef2f7; --panel: #f7f9fc; --panel2: #ffffff; --panel3: #e7edf5;
+  --border: rgba(28, 52, 82, 0.10); --border-hover: rgba(28, 52, 82, 0.20);
+  --text: #1d2733; --text-sub: #4f5e6e; --dim: #5d6c7c;
+  --accent: #2464ad; --accent-hover: #1d5493; --accent-text: #1d5493;
+  /* 主题④轮填充档：浅色 accent 不再为文本判据压暗——按钮/指示件走鲜湖蓝 */
+  --accent-fill: #2563eb; --accent-fill-hover: #1d4ed8;
+  --danger: #b83e42; --danger-hover: #a23437;
+  --ok: #1d7268; --warn: #856209; --warn-text: #856209; --warn-hover: #73550b;
+  --on-accent: #ffffff; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #2d6cb5; --focus: #1d5493;
+  --grad-a: #2563eb; --grad-b: #1d4ed8;
+  --mark-grad: linear-gradient(160deg, #dcebfa, #ffffff);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #5e6266; --ansi-1: #9d4c52; --ansi-2: #12743e; --ansi-3: #786300;
+  --ansi-4: #0c67b0; --ansi-5: #7b549e; --ansi-6: #007171; --ansi-7: #d7d9dc;
+  --ansi-8: #636a72; --ansi-9: #923640; --ansi-10: #036332; --ansi-11: #655404;
+  --ansi-12: #005799; --ansi-13: #6e4095; --ansi-14: #056060; --ansi-15: #fbfcfd;}
+/* 午夜 · 暗：紫夜底 + 罗兰紫，Linear/Arc 式现代产品感 */
+:root[data-theme="violet"][data-chrome="dark"] {
+  --bg: #0f0d15; --panel: #14111c; --panel2: #1a1626; --panel3: #221c30;
+  --border: rgba(190, 170, 255, 0.09); --border-hover: rgba(190, 170, 255, 0.18);
+  --text: #ece9f5; --text-sub: #9a92b5; --dim: #8a82a4;
+  --accent: #a78bfa; --accent-hover: #c4b5fd; --accent-text: #c4b5fd;
+  --danger: #ef6b73; --danger-hover: #f58a90;
+  --ok: #4fd48e; --warn: #e0b153; --warn-text: #e0b153; --warn-hover: #eabf6e;
+  --on-accent: #241546; --on-danger: #2a1010; --on-warn: #251b06;
+  --blue: #58bfe6; --focus: #c4b5fd;
+  --grad-a: #c4b5fd; --grad-b: #a78bfa;
+  --mark-grad: linear-gradient(160deg, #2a2044, #130f1e);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #201f23; --ansi-1: #be6a93; --ansi-2: #539356; --ansi-3: #9b831a;
+  --ansi-4: #5284d7; --ansi-5: #b169c2; --ansi-6: #079494; --ansi-7: #89888e;
+  --ansi-8: #424048; --ansi-9: #da77a8; --ansi-10: #5ba85f; --ansi-11: #b2950c;
+  --ansi-12: #5b96f8; --ansi-13: #cb75df; --ansi-14: #14a8a8; --ansi-15: #f3f3f6;}
+/* 午夜 · 亮：雾紫白底 + 电紫。主题①轮：danger 转紫红(4°，原共享石墨红 22°)
+   呼应紫族，与 accent 电紫拉开 85°+ */
+:root[data-theme="violet"][data-chrome="light"] {
+  --bg: #f1f0fa; --panel: #f8f7fd; --panel2: #ffffff; --panel3: #e9e7f6;
+  --border: rgba(80, 62, 190, 0.10); --border-hover: rgba(80, 62, 190, 0.20);
+  --text: #262238; --text-sub: #554f76; --dim: #655e85;
+  --accent: #614fe7; --accent-hover: #5342cc; --accent-text: #5342cc;
+  --danger: #a83a5e; --danger-hover: #8f2f50;
+  --ok: #25764a; --warn: #856209; --warn-text: #856209; --warn-hover: #73550b;
+  --on-accent: #ffffff; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #2d6cb5; --focus: #5342cc;
+  --grad-a: #6553e8; --grad-b: #5342cc;
+  --mark-grad: linear-gradient(160deg, #e7e3fb, #ffffff);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #616065; --ansi-1: #9a4973; --ansi-2: #327236; --ansi-3: #776305;
+  --ansi-4: #3363b3; --ansi-5: #8f489f; --ansi-6: #097070; --ansi-7: #d8d8dd;
+  --ansi-8: #696772; --ansi-9: #8f3265; --ansi-10: #0e631c; --ansi-11: #655401;
+  --ansi-12: #1851ad; --ansi-13: #832f96; --ansi-14: #035f5f; --ansi-15: #fcfbfd;}
+/* 鎏金 · 暗：可可褐黑 + 香槟金，克制奢华（tiny-worker noir 同源，文字档已校验）。
+   主题①轮：warn 金黄(88°)→橙琥珀(59°)，与 accent 金(83°) 拉开 24°（原 5° 同相不可辨） */
+:root[data-theme="noir"][data-chrome="dark"] {
+  --bg: #0f0e0c; --panel: #141210; --panel2: #1b1916; --panel3: #221f19;
+  --border: rgba(212, 180, 131, 0.09); --border-hover: rgba(212, 180, 131, 0.18);
+  --text: #f0ece3; --text-sub: #a89f8f; --dim: #8f8676;
+  --accent: #c8a96e; --accent-hover: #e0c89a; --accent-text: #e0c89a;
+  --danger: #e07568; --danger-hover: #eb9184;
+  --ok: #6fae87; --warn: #d47818; --warn-text: #d47818; --warn-hover: #e59b3f;
+  --on-accent: #2a2110; --on-danger: #2a1010; --on-warn: #251b06;
+  --blue: #8ba7c9; --focus: #e0c89a;
+  --grad-a: #e6cf9f; --grad-b: #c8a96e;
+  --mark-grad: linear-gradient(160deg, #2c2314, #141009);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #201f1c; --ansi-1: #d26353; --ansi-2: #6d8f49; --ansi-3: #968507;
+  --ansi-4: #5588bd; --ansi-5: #b06eab; --ansi-6: #0e9494; --ansi-7: #8b8984;
+  --ansi-8: #444039; --ansi-9: #f16f5d; --ansi-10: #7ca350; --ansi-11: #aa9712;
+  --ansi-12: #5e9bd9; --ansi-13: #ca7cc4; --ansi-14: #05a8a8; --ansi-15: #f5f3f0;}
+/* 鎏金 · 亮：象牙纸底 + 琥珀铜金（tiny-worker dawn 同源）。
+   主题①轮：warn 橄榄金(83°)→深橙琥珀(53°)，与 accent 铜金(77°) 拉开 24°（原 6°） */
+:root[data-theme="noir"][data-chrome="light"] {
+  --bg: #f1ede4; --panel: #faf8f3; --panel2: #ffffff; --panel3: #e9e3d6;
+  --border: rgba(122, 96, 50, 0.11); --border-hover: rgba(122, 96, 50, 0.21);
+  --text: #2b2620; --text-sub: #665e4e; --dim: #6c6457;
+  --accent: #7d5a20; --accent-hover: #684a18; --accent-text: #684a18;
+  /* 主题④轮填充档：暗铜金提亮到琥珀金（可读档保持深铜） */
+  --accent-fill: #b45309; --accent-fill-hover: #92400e;
+  --danger: #b23c40; --danger-hover: #a23437;
+  --ok: #31714d; --warn: #a04e02; --warn-text: #a04e02; --warn-hover: #8a4102;
+  --on-accent: #ffffff; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #4a6fa5; --focus: #684a18;
+  --grad-a: #b45309; --grad-b: #92400e;
+  --mark-grad: linear-gradient(160deg, #f3e9d2, #ffffff);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #615e5a; --ansi-1: #aa3f31; --ansi-2: #4c6b26; --ansi-3: #706303;
+  --ansi-4: #326597; --ansi-5: #8b4b86; --ansi-6: #076e6e; --ansi-7: #d6d4d0;
+  --ansi-8: #6a665c; --ansi-9: #a02115; --ansi-10: #3b5c01; --ansi-11: #5f5300;
+  --ansi-12: #14558e; --ansi-13: #7f367b; --ansi-14: #025d5d; --ansi-15: #fcfcfa;}
+
+/* ---- 二十一轮扩四族（对表 Terminus 的主力板）：同工艺，文本档过 wcag-themes.mjs ---- */
+
+/* 极光 · 暗：墨松绿黑 + 翡翠薄荷——寒带针叶林的极光夜，绿系在终端工具里罕见。
+   主题①轮：ok 翠绿(150°)→黄绿(131°)，与 accent 薄荷(166°) 拉开 35°（原 16° 贴线） */
+:root[data-theme="aurora"][data-chrome="dark"] {
+  --bg: #0a120e; --panel: #0e1712; --panel2: #121d16; --panel3: #182720;
+  --border: rgba(150, 230, 190, 0.09); --border-hover: rgba(150, 230, 190, 0.18);
+  --text: #e6efe9; --text-sub: #9cb3a6; --dim: #7c9486;
+  --accent: #46d7a5; --accent-hover: #82e9c6; --accent-text: #82e9c6;
+  --danger: #e5736f; --danger-hover: #ef8a86;
+  --ok: #8ec94e; --warn: #d6b458; --warn-text: #d6b458; --warn-hover: #e2c26c;
+  --on-accent: #06281a; --on-danger: #2a1010; --on-warn: #251d05;
+  --blue: #6fc4e8; --focus: #82e9c6;
+  --grad-a: #82e9c6; --grad-b: #22b184;
+  --mark-grad: linear-gradient(160deg, #11342a, #0a1a12);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #1e2220; --ansi-1: #c66d66; --ansi-2: #2e9850; --ansi-3: #908820;
+  --ansi-4: #1f90bb; --ansi-5: #a872b5; --ansi-6: #01968a; --ansi-7: #868b88;
+  --ansi-8: #3d4541; --ansi-9: #e37a73; --ansi-10: #2cae58; --ansi-11: #a59b17;
+  --ansi-12: #12a4d7; --ansi-13: #c181cf; --ansi-14: #0fab9d; --ansi-15: #f1f4f3;}
+/* 极光 · 亮：雾白苔绿底 + 深翡翠。主题①轮：ok 深翠(154°)→深黄绿(130°)，与
+   accent 翡翠(160°) 拉开 30°（原 6.5° 同相不可辨，本轮硬伤） */
+:root[data-theme="aurora"][data-chrome="light"] {
+  --bg: #edf4ee; --panel: #f5faf5; --panel2: #ffffff; --panel3: #e1ece3;
+  --border: rgba(24, 74, 48, 0.10); --border-hover: rgba(24, 74, 48, 0.20);
+  --text: #1a2921; --text-sub: #4c6154; --dim: #5a6d61;
+  --accent: #14774f; --accent-hover: #0e6240; --accent-text: #0e6240;
+  --danger: #b83e42; --danger-hover: #a23437;
+  --ok: #4d731a; --warn: #856209; --warn-text: #856209; --warn-hover: #6e520c;
+  --on-accent: #ffffff; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #2d6cb5; --focus: #0e6240;
+  --grad-a: #147a51; --grad-b: #0e6240;
+  --mark-grad: linear-gradient(160deg, #d9ede1, #ffffff);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #5e635f; --ansi-1: #a04b47; --ansi-2: #017534; --ansi-3: #6e6702;
+  --ansi-4: #086d91; --ansi-5: #865192; --ansi-6: #067269; --ansi-7: #d7dad7;
+  --ansi-8: #636b64; --ansi-9: #963532; --ansi-10: #05632c; --ansi-11: #5d5700;
+  --ansi-12: #025d7c; --ansi-13: #793d87; --ansi-14: #016159; --ansi-15: #fbfcfb;}
+/* 青瓷 · 暗：黛青墨底 + 青瓷玉——宋瓷的灰调青，比极光收敛、比石墨多一分温度 */
+:root[data-theme="celadon"][data-chrome="dark"] {
+  --bg: #0c1312; --panel: #101917; --panel2: #141f1d; --panel3: #1a2825;
+  --border: rgba(160, 220, 205, 0.09); --border-hover: rgba(160, 220, 205, 0.18);
+  --text: #e7efec; --text-sub: #9db1ab; --dim: #7e928c;
+  --accent: #7fd8c4; --accent-hover: #a5e5d6; --accent-text: #a5e5d6;
+  --danger: #e5736f; --danger-hover: #ef8a86;
+  --ok: #8bc97b; --warn: #d4b562; --warn-text: #d4b562; --warn-hover: #e0c378;
+  --on-accent: #07271f; --on-danger: #2a1010; --on-warn: #241d06;
+  --blue: #74bde0; --focus: #a5e5d6;
+  --grad-a: #a5e5d6; --grad-b: #35ae97;
+  --mark-grad: linear-gradient(160deg, #10302b, #0a1a17);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #202323; --ansi-1: #b8756f; --ansi-2: #519472; --ansi-3: #928747;
+  --ansi-4: #4d8eb2; --ansi-5: #a578a7; --ansi-6: #38948f; --ansi-7: #868c8b;
+  --ansi-8: #3d4746; --ansi-9: #d3847d; --ansi-10: #59a880; --ansi-11: #a79a4d;
+  --ansi-12: #54a1cc; --ansi-13: #bc87bf; --ansi-14: #39a9a3; --ansi-15: #f1f4f4;}
+/* 青瓷 · 亮：月白底 + 深青瓷。主题①轮：ok 转黄绿(134°)，与 accent 青瓷(170°)
+   拉开 36°（原 20° 贴线） */
+:root[data-theme="celadon"][data-chrome="light"] {
+  --bg: #edf3f1; --panel: #f5faf8; --panel2: #ffffff; --panel3: #e0ebe7;
+  --border: rgba(20, 70, 60, 0.10); --border-hover: rgba(20, 70, 60, 0.20);
+  --text: #1e2a27; --text-sub: #4e615c; --dim: #5a6c67;
+  --accent: #0d7562; --accent-hover: #0a604f; --accent-text: #0a604f;
+  --danger: #b73e42; --danger-hover: #a23437;
+  --ok: #477326; --warn: #856209; --warn-text: #856209; --warn-hover: #6e520c;
+  --on-accent: #ffffff; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #2d6cb5; --focus: #0a604f;
+  --grad-a: #0e7a66; --grad-b: #0a604f;
+  --mark-grad: linear-gradient(160deg, #d8ece6, #ffffff);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #5d6361; --ansi-1: #93534e; --ansi-2: #2e7151; --ansi-3: #706524;
+  --ansi-4: #286b8e; --ansi-5: #815683; --ansi-6: #08716d; --ansi-7: #d6dad8;
+  --ansi-8: #5f6c68; --ansi-9: #88403c; --ansi-10: #00623f; --ansi-11: #615600;
+  --ansi-12: #035c80; --ansi-13: #744477; --ansi-14: #03605c; --ansi-15: #fafcfc;}
+/* 绯樱 · 暗：梅紫黑底 + 樱粉玫瑰——夜樱；粉系 accent 在 SSH 客户端里几乎无人做。
+   主题①轮：danger 珊瑚红(18°)→珊瑚橙(40°)，与樱粉 accent(1°) 拉开 39°（原 17°） */
+:root[data-theme="sakura"][data-chrome="dark"] {
+  --bg: #140f13; --panel: #1a1318; --panel2: #201820; --panel3: #291e28;
+  --border: rgba(240, 170, 195, 0.09); --border-hover: rgba(240, 170, 195, 0.18);
+  --text: #f1eaef; --text-sub: #b1a0ab; --dim: #95848f;
+  --accent: #f0a8bc; --accent-hover: #f7c4d2; --accent-text: #f7c4d2;
+  --danger: #e5764e; --danger-hover: #f18f68;
+  --ok: #6cc794; --warn: #d9a53f; --warn-text: #d9a53f; --warn-hover: #e5b45c;
+  --on-accent: #40101f; --on-danger: #2a1010; --on-warn: #251b06;
+  --blue: #8fa8e8; --focus: #f7c4d2;
+  --grad-a: #f7c4d2; --grad-b: #e38aa6;
+  --mark-grad: linear-gradient(160deg, #3c1f2b, #180d13);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #242123; --ansi-1: #ca6879; --ansi-2: #4e955f; --ansi-3: #a18224;
+  --ansi-4: #508ac4; --ansi-5: #b96ab3; --ansi-6: #0c959b; --ansi-7: #8e898d;
+  --ansi-8: #494147; --ansi-9: #e87489; --ansi-10: #56a96a; --ansi-11: #b8941f;
+  --ansi-12: #589de2; --ansi-13: #d477cd; --ansi-14: #02a9b0; --ansi-15: #f5f2f4;}
+/* 绯樱 · 亮：樱白暖底 + 深玫瑰 */
+:root[data-theme="sakura"][data-chrome="light"] {
+  --bg: #f7f0f3; --panel: #fcf8fa; --panel2: #ffffff; --panel3: #f0e3e9;
+  --border: rgba(96, 44, 66, 0.10); --border-hover: rgba(96, 44, 66, 0.20);
+  --text: #2b2126; --text-sub: #6d5762; --dim: #76616c;
+  --accent: #a84567; --accent-hover: #953957; --accent-text: #953957;
+  /* 主题④轮填充档：深玫瑰提亮到饱和樱玫（可读档保持） */
+  --accent-fill: #cf3065; --accent-fill-hover: #b02957;
+  --danger: #b53d41; --danger-hover: #a23437;
+  --ok: #257449; --warn: #846109; --warn-text: #846109; --warn-hover: #6e520c;
+  --on-accent: #ffffff; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #4a5fa5; --focus: #953957;
+  --grad-a: #cf3065; --grad-b: #b02957;
+  --mark-grad: linear-gradient(160deg, #f7e3ea, #ffffff);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #656062; --ansi-1: #a44659; --ansi-2: #2b723f; --ansi-3: #7c6200;
+  --ansi-4: #2e68a0; --ansi-5: #95488f; --ansi-6: #007175; --ansi-7: #dcd8da;
+  --ansi-8: #71666b; --ansi-9: #9a2d48; --ansi-10: #00632b; --ansi-11: #695303;
+  --ansi-12: #075897; --ansi-13: #893085; --ansi-14: #055f63; --ansi-15: #fdfbfc;}
+/* 曜石 · 暗：近纯黑 + 钛银——单色无相，极简奢侈品路线（银即 accent，语义色仍保留） */
+:root[data-theme="obsidian"][data-chrome="dark"] {
+  --bg: #0a0b0d; --panel: #0f1013; --panel2: #14161a; --panel3: #1b1e24;
+  --border: rgba(220, 230, 245, 0.09); --border-hover: rgba(220, 230, 245, 0.18);
+  --text: #eef1f5; --text-sub: #adb4bf; --dim: #8b929e;
+  --accent: #cdd6e2; --accent-hover: #e2e8f0; --accent-text: #e2e8f0;
+  --danger: #e5736f; --danger-hover: #ef8a86;
+  --ok: #6fc983; --warn: #d4b562; --warn-text: #d4b562; --warn-hover: #e0c378;
+  --on-accent: #0e1116; --on-danger: #2a1010; --on-warn: #241d06;
+  --blue: #9db8d8; --focus: #e2e8f0;
+  --grad-a: #e2e8f0; --grad-b: #9fb0c4;
+  --mark-grad: linear-gradient(160deg, #232a33, #0e1013);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #1a1c1e; --ansi-1: #9f7b77; --ansi-2: #718971; --ansi-3: #8b8364;
+  --ansi-4: #6c869d; --ansi-5: #8f7d98; --ansi-6: #618b8a; --ansi-7: #85878c;
+  --ansi-8: #393d45; --ansi-9: #b68b87; --ansi-10: #809d80; --ansi-11: #9f9571;
+  --ansi-12: #7a99b4; --ansi-13: #a48eae; --ansi-14: #6d9e9e; --ansi-15: #f2f3f6;}
+/* 曜石 · 亮：冷灰白 + 石墨银（亮态 accent 转深钛灰，保持单色气质） */
+:root[data-theme="obsidian"][data-chrome="light"] {
+  --bg: #f0f1f3; --panel: #f8f9fa; --panel2: #ffffff; --panel3: #e5e8ec;
+  --border: rgba(40, 48, 60, 0.11); --border-hover: rgba(40, 48, 60, 0.21);
+  --text: #22262c; --text-sub: #565e6a; --dim: #616874;
+  --accent: #3c4654; --accent-hover: #2b333e; --accent-text: #2b333e;
+  --danger: #b63d41; --danger-hover: #a23437;
+  --ok: #25764a; --warn: #856209; --warn-text: #856209; --warn-hover: #6e520c;
+  --on-accent: #ffffff; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #2d6cb5; --focus: #2b333e;
+  --grad-a: #3c4654; --grad-b: #2b333e;
+  --mark-grad: linear-gradient(160deg, #e2e6eb, #ffffff);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #5f6166; --ansi-1: #7e5c59; --ansi-2: #536a53; --ansi-3: #6c6446;
+  --ansi-4: #4e677d; --ansi-5: #705e78; --ansi-6: #436b6b; --ansi-7: #d7d8dc;
+  --ansi-8: #646972; --ansi-9: #714b48; --ansi-10: #415b42; --ansi-11: #5e5532;
+  --ansi-12: #3b5870; --ansi-13: #624e6b; --ansi-14: #2c5d5c; --ansi-15: #fbfcfd;}
+
+/* ---- 主题③轮扩两族：霓虹·夜航（暗色身份，青→品红双极渐变）/ 宣纸·水墨（亮色身份，
+   朱砂×墨），同工艺，文本档过 wcag-themes.mjs + semantic-hues.mjs 双审计 ---- */
+
+/* 霓虹 · 暗：夜航蓝紫黑 + 电光青——青→品红双极渐变在族里独一份，赛博夜航舱。
+   danger 转霓虹粉红(355°)与 accent 青(197°)拉开 162°；ok 电绿、warn 琥珀保工具可读 */
+:root[data-theme="neon"][data-chrome="dark"] {
+  --bg: #0a0a12; --panel: #0e0e19; --panel2: #13131f; --panel3: #1a1a2a;
+  --border: rgba(140, 200, 255, 0.10); --border-hover: rgba(140, 200, 255, 0.19);
+  --text: #e8ecf8; --text-sub: #9aa3c2; --dim: #7a83a6;
+  --accent: #2fd6ec; --accent-hover: #6ce4f4; --accent-text: #6ce4f4;
+  --danger: #f25f75; --danger-hover: #f97f92;
+  --ok: #3fe081; --warn: #ffc857; --warn-text: #ffc857; --warn-hover: #ffd478;
+  --on-accent: #062026; --on-danger: #2a1010; --on-warn: #251b06;
+  --blue: #6f9bff; --focus: #6ce4f4;
+  --grad-a: #ef8df5; --grad-b: #2fd6ec;
+  --mark-grad: linear-gradient(160deg, #241b4a, #0d0d18);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #1b1b20; --ansi-1: #cd6454; --ansi-2: #429448; --ansi-3: #948308;
+  --ansi-4: #3d84db; --ansi-5: #b165c2; --ansi-6: #0f938a; --ansi-7: #87878c;
+  --ansi-8: #3c3c44; --ansi-9: #ec705e; --ansi-10: #47a94f; --ansi-11: #a99600;
+  --ansi-12: #4296fc; --ansi-13: #cc72e0; --ansi-14: #08a79d; --ansi-15: #f3f3f6;}
+/* 霓虹 · 亮：冷雾紫白 + 深电青；渐变仍保青→品红双极（深墨品红端配白字） */
+:root[data-theme="neon"][data-chrome="light"] {
+  --bg: #eef0f8; --panel: #f7f8fc; --panel2: #ffffff; --panel3: #e5e8f4;
+  --border: rgba(56, 48, 128, 0.10); --border-hover: rgba(56, 48, 128, 0.20);
+  --text: #1c2030; --text-sub: #4e5674; --dim: #5e6685;
+  --accent: #0b7190; --accent-hover: #095e78; --accent-text: #095e78;
+  /* 主题④轮填充档：按钮回归电光亮青+墨字（电青的浅底白字窗太窄），渐变双极同步提亮 */
+  --accent-fill: #0794b4; --accent-fill-hover: #0897b6;
+  --danger: #c22a4d; --danger-hover: #a32140;
+  --ok: #0a7647; --warn: #866200; --warn-text: #866200; --warn-hover: #745400;
+  --on-accent: #041c24; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #3050c8; --focus: #095e78;
+  --grad-a: #0897b6; --grad-b: #c74fd0;
+  --mark-grad: linear-gradient(160deg, #dceafc, #ffffff);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #5f6065; --ansi-1: #a94336; --ansi-2: #1d7328; --ansi-3: #726402;
+  --ansi-4: #1a64b7; --ansi-5: #9045a0; --ansi-6: #057069; --ansi-7: #d6d7db;
+  --ansi-8: #656872; --ansi-9: #9f281c; --ansi-10: #036318; --ansi-11: #615500;
+  --ansi-12: #0154a5; --ansi-13: #852c98; --ansi-14: #005f59; --ansi-15: #fbfcfd;}
+/* 宣纸 · 水墨 · 亮：宣纸米白 + 朱砂印——全族唯一以亮色为身份，暗态转夜墨。
+   danger 走胭脂(340°)与朱砂 accent(25°)拉开 45°；ok 松绿、warn 藤黄，全族颜料相 */
+:root[data-theme="ink"][data-chrome="light"] {
+  --bg: #f2efe7; --panel: #f9f7f1; --panel2: #ffffff; --panel3: #eae6da;
+  --border: rgba(90, 70, 40, 0.11); --border-hover: rgba(90, 70, 40, 0.21);
+  --text: #26231c; --text-sub: #5c564a; --dim: #6c6659;
+  --accent: #b23a2e; --accent-hover: #96301f; --accent-text: #96301f;
+  --danger: #a02448; --danger-hover: #871d3b;
+  --ok: #47703a; --warn: #7d600a; --warn-text: #80620f; --warn-hover: #755a0c;
+  --on-accent: #ffffff; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #35608f; --focus: #96301f;
+  --grad-a: #b23a2e; --grad-b: #8f2b1c;
+  --mark-grad: linear-gradient(160deg, #f6e3dc, #ffffff);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #61605b; --ansi-1: #a14843; --ansi-2: #4d6c3b; --ansi-3: #7a6021;
+  --ansi-4: #32688c; --ansi-5: #86527b; --ansi-6: #136f67; --ansi-7: #d8d6d2;
+  --ansi-8: #6b675d; --ansi-9: #97302e; --ansi-10: #3a5d24; --ansi-11: #6b5002;
+  --ansi-12: #115981; --ansi-13: #7a3f6e; --ansi-14: #045f57; --ansi-15: #fcfcfa;}
+/* 宣纸 · 水墨 · 暗：夜墨底 + 朱砂提亮，宣纸白文字（暖墨相，区别石墨的冷蓝黑） */
+:root[data-theme="ink"][data-chrome="dark"] {
+  --bg: #161519; --panel: #1b1a1f; --panel2: #212026; --panel3: #282730;
+  --border: rgba(220, 200, 170, 0.09); --border-hover: rgba(220, 200, 170, 0.18);
+  --text: #eceae2; --text-sub: #a8a294; --dim: #958f7e;
+  --accent: #e06d50; --accent-hover: #eb8a6e; --accent-text: #eb8a6e;
+  --danger: #e3799a; --danger-hover: #ea84a0;
+  --ok: #74b063; --warn: #d2a53c; --warn-text: #d2a53c; --warn-hover: #e0b658;
+  --on-accent: #2a1008; --on-danger: #2a1010; --on-warn: #251b06;
+  --blue: #86acd0; --focus: #eb8a6e;
+  --grad-a: #eb8a6e; --grad-b: #e06b4e;
+  --mark-grad: linear-gradient(160deg, #3a221a, #171310);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #272729; --ansi-1: #cc6e68; --ansi-2: #729260; --ansi-3: #a28649;
+  --ansi-4: #588fb5; --ansi-5: #af78a2; --ansi-6: #44968d; --ansi-7: #8e8d92;
+  --ansi-8: #4b4951; --ansi-9: #ea7c74; --ansi-10: #80a76b; --ansi-11: #b9974f;
+  --ansi-12: #62a3cf; --ansi-13: #c887ba; --ansi-14: #48aba0; --ansi-15: #f4f3f6;}
+
+/* 主题⑤轮（程序员经典移植）：Nord / Gruvbox / Tokyo Night / Catppuccin 四族——
+   开发者工具圈辨识度最高的四套配色按「族×深浅」双面体系移植；底/面板层次对齐各自
+   官方阶位（Nord Polar Night、gruvbox bg 系、东京夜 bg/highlight、Catppuccin
+   crust→surface0），语义档按本仓 WCAG 门重校（wcag-themes / semantic-hues / ansi-gen 三器同过） */
+/* 诺德 · 暗：Polar Night 四档 slate + 霜蓝青 accent（Nord7 霜青），语义档取 Aurora 色相提亮达标 */
+:root[data-theme="nord"][data-chrome="dark"] {
+  --bg: #232831; --panel: #2e3440; --panel2: #353c4a; --panel3: #3b4252;
+  --border: rgba(216, 222, 233, 0.10); --border-hover: rgba(216, 222, 233, 0.20);
+  --text: #eceff4; --text-sub: #b8c2d3; --dim: #a4afbf;
+  --accent: #88c0d0; --accent-hover: #a5d3e0; --accent-text: #a5d3e0;
+  --danger: #f2a9af; --danger-hover: #f7bcc1;
+  --ok: #a3be8c; --warn: #ebcb8b; --warn-text: #ebcb8b; --warn-hover: #f0d7a2;
+  --on-accent: #16232a; --on-danger: #2e1416; --on-warn: #2b2210;
+  --blue: #81a1c1; --focus: #9fccdc;
+  --grad-a: #a5d3e0; --grad-b: #88c0d0;
+  --mark-grad: linear-gradient(160deg, #2c3d48, #232a35);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #383b40; --ansi-1: #d9817a; --ansi-2: #6ca76e; --ansi-3: #ae9842;
+  --ansi-4: #629dda; --ansi-5: #b589c9; --ansi-6: #05aba5; --ansi-7: #9b9ea3;
+  --ansi-8: #5b5f67; --ansi-9: #f89189; --ansi-10: #77bd7a; --ansi-11: #c6ac44;
+  --ansi-12: #6bb2f9; --ansi-13: #ce9ae5; --ansi-14: #12c1ba; --ansi-15: #f2f3f6;}
+/* 诺德 · 亮：Snow Storm 雪原 + nord10 深蓝。nord10 原值在浅底不过 4.5，按本仓门加深 */
+:root[data-theme="nord"][data-chrome="light"] {
+  --bg: #e8ecf1; --panel: #f4f6f9; --panel2: #fcfdfe; --panel3: #dde3ea;
+  --border: rgba(46, 52, 64, 0.12); --border-hover: rgba(46, 52, 64, 0.22);
+  --text: #2e3440; --text-sub: #4c566a; --dim: #5c6573;
+  --accent: #3f6288; --accent-hover: #35547a; --accent-text: #3a5b80;
+  /* 主题④轮填充档：霜蓝填充钮（白字 ≥4.5） */
+  --accent-fill: #4c74a0; --accent-fill-hover: #3d6089;
+  --danger: #a63d47; --danger-hover: #8f333c;
+  --ok: #4b6d3c; --warn: #7b6109; --warn-text: #7b6109; --warn-hover: #6f5708;
+  --on-accent: #ffffff; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #3a6fa8; --focus: #35547a;
+  --grad-a: #4c74a0; --grad-b: #3d6089;
+  --mark-grad: linear-gradient(160deg, #d9e3ea, #fdfdfe);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #5b5e62; --ansi-1: #9a4944; --ansi-2: #346d37; --ansi-3: #736004;
+  --ansi-4: #29649c; --ansi-5: #7b518d; --ansi-6: #056d69; --ansi-7: #d1d3d6;
+  --ansi-8: #5f666e; --ansi-9: #8f3330; --ansi-10: #165f20; --ansi-11: #625100;
+  --ansi-12: #045492; --ansi-13: #6e3e83; --ansi-14: #005c59; --ansi-15: #fbfcfd;}
+/* 复古 · 暗：gruvbox bg 系四档 + 芥黄 accent（gruvbox 的检索黄）——奶油前景对炭底 */
+:root[data-theme="gruvbox"][data-chrome="dark"] {
+  --bg: #1d2021; --panel: #282828; --panel2: #32302f; --panel3: #3c3836;
+  --border: rgba(235, 219, 178, 0.10); --border-hover: rgba(235, 219, 178, 0.20);
+  --text: #ebdbb2; --text-sub: #bdae93; --dim: #aca195;
+  --accent: #fabd2f; --accent-hover: #ffc94d; --accent-text: #ffc94d;
+  --danger: #ff8a7b; --danger-hover: #ffa291;
+  --ok: #b8bb26; --warn: #fe8019; --warn-text: #fe8019; --warn-hover: #ff9540;
+  --on-accent: #201c10; --on-danger: #2e0f08; --on-warn: #2e1305;
+  --blue: #83a598; --focus: #ffce54;
+  --grad-a: #ffc94d; --grad-b: #fabd2f;
+  --mark-grad: linear-gradient(160deg, #3d3725, #221f1c);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #2f3233; --ansi-1: #e0705f; --ansi-2: #709e4b; --ansi-3: #b48b0c;
+  --ansi-4: #6793d0; --ansi-5: #b87cbf; --ansi-6: #12a1a1; --ansi-7: #909799;
+  --ansi-8: #4d575b; --ansi-9: #fe7e6c; --ansi-10: #7db351; --ansi-11: #cd9e00;
+  --ansi-12: #73a6ef; --ansi-13: #d28bda; --ansi-14: #08b7b7; --ansi-15: #f1f4f5;}
+/* 复古 · 亮：gruvbox light 米纸底（bg0 #fbf1c7 加深一档做输入井）+ 焙黄 accent。
+   芥黄系与白字凑不齐 4.5，填充档走深焙金——墨感优先，亮面不改奶油纸底 */
+:root[data-theme="gruvbox"][data-chrome="light"] {
+  --bg: #ede4c4; --panel: #f6efd6; --panel2: #fcf8ea; --panel3: #e3d9ba;
+  --border: rgba(60, 44, 20, 0.12); --border-hover: rgba(60, 44, 20, 0.22);
+  --text: #3c3836; --text-sub: #665c54; --dim: #685d54;
+  --accent: #7d570b; --accent-hover: #6a4909; --accent-text: #6f4d0a;
+  /* 主题④轮填充档：深焙金填充钮（白字 ≥4.5） */
+  --accent-fill: #8a670c; --accent-fill-hover: #755a0a;
+  --danger: #9d0006; --danger-hover: #870005;
+  --ok: #65610b; --warn: #934b07; --warn-text: #934b07; --warn-hover: #8f4907;
+  --on-accent: #ffffff; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #076678; --focus: #6b4d09;
+  --grad-a: #8a670c; --grad-b: #755a0a;
+  --mark-grad: linear-gradient(160deg, #ede2bd, #fdf9ec);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #5a5954; --ansi-1: #a3392c; --ansi-2: #3d680f; --ansi-3: #755901;
+  --ansi-4: #345d97; --ansi-5: #804787; --ansi-6: #036868; --ansi-7: #d0cbbc;
+  --ansi-8: #636157; --ansi-9: #99190d; --ansi-10: #305702; --ansi-11: #624a02;
+  --ansi-12: #1c4d8e; --ansi-13: #74337c; --ansi-14: #055757; --ansi-15: #fcfcfa;}
+/* 东京夜 · 暗：#1a1b26 靛夜四档 + 晴空蓝 accent（#7aa2f7），多彩档取官方 bright 系 */
+:root[data-theme="tokyo"][data-chrome="dark"] {
+  --bg: #14151f; --panel: #1a1b26; --panel2: #1f2232; --panel3: #292e42;
+  --border: rgba(140, 165, 230, 0.10); --border-hover: rgba(140, 165, 230, 0.20);
+  --text: #c0caf5; --text-sub: #9aa5ce; --dim: #8f95b1;
+  --accent: #7aa2f7; --accent-hover: #97b8ff; --accent-text: #97b8ff;
+  --danger: #f7768e; --danger-hover: #fb92a5;
+  --ok: #9ece6a; --warn: #e0af68; --warn-text: #e0af68; --warn-hover: #eabf7f;
+  --on-accent: #101527; --on-danger: #2e1015; --on-warn: #2a1f0a;
+  --blue: #7dcfff; --focus: #97b8ff;
+  --grad-a: #97b8ff; --grad-b: #7aa2f7;
+  --mark-grad: linear-gradient(160deg, #232a52, #161a2c);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #26272d; --ansi-1: #cf6c6e; --ansi-2: #509954; --ansi-3: #a2870a;
+  --ansi-4: #428cdd; --ansi-5: #ba6dbe; --ansi-6: #0e9993; --ansi-7: #8c8d93;
+  --ansi-8: #484a52; --ansi-9: #ed797c; --ansi-10: #57ae5d; --ansi-11: #b89a00;
+  --ansi-12: #469fff; --ansi-13: #d57ada; --ansi-14: #04aea8; --ansi-15: #f3f3f6;}
+/* 东京夜 · 亮：Tokyo Night Light 蓝墨水面孔——正文走 #3358ac 蓝墨（原 #3760bf
+   在浅底不过 4.5，加深一档保住「蓝墨水」身份），accent 走晴空蓝加深档 */
+:root[data-theme="tokyo"][data-chrome="light"] {
+  --bg: #dfe2e9; --panel: #e6e9f0; --panel2: #f2f4fa; --panel3: #d2d7e3;
+  --border: rgba(40, 60, 110, 0.12); --border-hover: rgba(40, 60, 110, 0.22);
+  --text: #3358ac; --text-sub: #4e5b89; --dim: #515c80;
+  --accent: #1a5ab7; --accent-hover: #14509f; --accent-text: #1654a6;
+  /* 主题④轮填充档：晴空蓝填充钮（白字 ≥4.5） */
+  --accent-fill: #2470e0; --accent-fill-hover: #1c60c8;
+  --danger: #a43641; --danger-hover: #a83a45;
+  --ok: #1e6a42; --warn: #845200; --warn-text: #845200; --warn-hover: #7a4b00;
+  --on-accent: #ffffff; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #0a7bc4; --focus: #14509f;
+  --grad-a: #2470e0; --grad-b: #1c60c8;
+  --mark-grad: linear-gradient(160deg, #d8e2f5, #f5f8fd);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #56585d; --ansi-1: #9a3d41; --ansi-2: #1d6926; --ansi-3: #6d5a01;
+  --ansi-4: #055caa; --ansi-5: #883e8d; --ansi-6: #026763; --ansi-7: #c8cacd;
+  --ansi-8: #5b5f69; --ansi-9: #90232e; --ansi-10: #005913; --ansi-11: #5b4b02;
+  --ansi-12: #004d90; --ansi-13: #7c2583; --ansi-14: #035652; --ansi-15: #fbfcfd;}
+/* 摩卡 · 暗：Catppuccin Mocha——crust 输入井 / mantle chrome / base 浮卡 / surface0 hover，
+   accent 走 mauve（#cba6f7），语义档取 red/green/peach 官方名 */
+:root[data-theme="mocha"][data-chrome="dark"] {
+  --bg: #11111b; --panel: #181825; --panel2: #1e1e2e; --panel3: #313244;
+  --border: rgba(205, 214, 244, 0.09); --border-hover: rgba(205, 214, 244, 0.18);
+  --text: #cdd6f4; --text-sub: #a6adc8; --dim: #989bac;
+  --accent: #cba6f7; --accent-hover: #d7bfff; --accent-text: #d7bfff;
+  --danger: #f38ba8; --danger-hover: #f6a4bb;
+  --ok: #a6e3a1; --warn: #fab387; --warn-text: #fab387; --warn-hover: #fcc4a4;
+  --on-accent: #1c1626; --on-danger: #330e17; --on-warn: #33180a;
+  --blue: #89b4fa; --focus: #b4befe;
+  --grad-a: #d7bfff; --grad-b: #cba6f7;
+  --mark-grad: linear-gradient(160deg, #2a2342, #191827);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #232328; --ansi-1: #bf7175; --ansi-2: #559463; --ansi-3: #958734;
+  --ansi-4: #518aca; --ansi-5: #ab72b8; --ansi-6: #009791; --ansi-7: #8a8b90;
+  --ansi-8: #45454d; --ansi-9: #db7f84; --ansi-10: #5ea970; --ansi-11: #aa9a35;
+  --ansi-12: #599ce9; --ansi-13: #c480d4; --ansi-14: #0daba5; --ansi-15: #f3f3f6;}
+/* 摩卡 · 亮：Catppuccin Latte——base 雾白四档 + mauve accent。#8839ef 在浅底
+   边缘（4.3），加深一档保门；填充档保留官方 mauve 原值（白字 5.4 达标） */
+:root[data-theme="mocha"][data-chrome="light"] {
+  --bg: #e4e8ef; --panel: #edeff4; --panel2: #f8f9fc; --panel3: #dfe3eb;
+  --border: rgba(76, 79, 105, 0.12); --border-hover: rgba(76, 79, 105, 0.22);
+  --text: #4c4f69; --text-sub: #5c5f77; --dim: #60637c;
+  --accent: #7c30d8; --accent-hover: #6b28bd; --accent-text: #6f2cc4;
+  /* 主题④轮填充档：官方 mauve 填充钮（白字 ≥4.5） */
+  --accent-fill: #8839ef; --accent-fill-hover: #7a2fd6;
+  --danger: #c50e34; --danger-hover: #ab0c2d;
+  --ok: #2a7323; --warn: #835e0a; --warn-text: #835e0a; --warn-hover: #745409;
+  --on-accent: #ffffff; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #1a5fd0; --focus: #6b28bd;
+  --grad-a: #8839ef; --grad-b: #7a2fd6;
+  --mark-grad: linear-gradient(160deg, #e6dff6, #f9fafd);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #595c60; --ansi-1: #92494e; --ansi-2: #2b6b3d; --ansi-3: #6c5f06;
+  --ansi-4: #28619e; --ansi-5: #814a8d; --ansi-6: #086b66; --ansi-7: #cdcfd3;
+  --ansi-8: #5e636c; --ansi-9: #87343c; --ansi-10: #025d28; --ansi-11: #5b5001;
+  --ansi-12: #005096; --ansi-13: #753583; --ansi-14: #025a56; --ansi-15: #fbfcfd;}
+/* ---- 主题⑦轮：护眼（低蓝光苔纸族）----
+   目标不是「更暗/更亮」，而是降低长时间盯屏的刺激：暗面用暖橄榄灰代替纯黑，
+   亮面用偏暖灰绿纸白代替纯白；accent 取低饱和苔绿，语义色仍保留红/琥珀/橄榄的
+   可辨差异。对比度仍走 WCAG AA，不靠压暗正文换柔和。 */
+/* 护眼 · 暗：暖橄榄灰底 + 苔绿；文字略降蓝、保留足够明度层次 */
+:root[data-theme="sage"][data-chrome="dark"] {
+  --bg: #151813; --panel: #1b1f19; --panel2: #22271f; --panel3: #2b3127;
+  --border: rgba(205, 214, 190, 0.10); --border-hover: rgba(205, 214, 190, 0.20);
+  --text: #d9ddcf; --text-sub: #aab1a0; --dim: #939a89;
+  --accent: #9fbf8f; --accent-hover: #b4cda5; --accent-text: #b4cda5;
+  --danger: #d98d7c; --danger-hover: #e39f8f;
+  --ok: #b0bd6a; --warn: #c9ac69; --warn-text: #c9ac69; --warn-hover: #d7bb78;
+  --on-accent: #10160e; --on-danger: #2b100c; --on-warn: #241b07;
+  --blue: #8aa9bf; --focus: #9fbf8f;
+  --grad-a: #aac99b; --grad-b: #8eae7d;
+  --mark-grad: linear-gradient(160deg, #2b3527, #171b15);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #282926; --ansi-1: #b27d7a; --ansi-2: #6b9473; --ansi-3: #99895b;
+  --ansi-4: #6290ad; --ansi-5: #a080a6; --ansi-6: #549591; --ansi-7: #8c8f8a;
+  --ansi-8: #484d45; --ansi-9: #cb8d8a; --ansi-10: #78a881; --ansi-11: #ae9c65;
+  --ansi-12: #6da3c6; --ansi-13: #b690bd; --ansi-14: #5daaa6; --ansi-15: #f2f4f1;}
+/* 护眼 · 亮：暖灰绿纸面 + 深苔绿；用灰绿而不是纯白，降低反光与蓝光占比 */
+:root[data-theme="sage"][data-chrome="light"] {
+  --bg: #e8e9df; --panel: #f1f2e9; --panel2: #f8f8f2; --panel3: #dde0d4;
+  --border: rgba(48, 62, 44, 0.13); --border-hover: rgba(48, 62, 44, 0.23);
+  --text: #2a2e27; --text-sub: #4f574b; --dim: #596153;
+  --accent: #3e6144; --accent-hover: #345238; --accent-text: #38583f;
+  --accent-fill: #4f7350; --accent-fill-hover: #3e6144;
+  --danger: #984234; --danger-hover: #83382c;
+  --ok: #5c6616; --warn: #805a08; --warn-text: #805a08; --warn-hover: #6c4b06;
+  --on-accent: #ffffff; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #3d6174; --focus: #3e6144;
+  --grad-a: #4f7350; --grad-b: #3e6144;
+  --mark-grad: linear-gradient(160deg, #dfe6d8, #f7f8f2);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #5c5c57; --ansi-1: #835250; --ansi-2: #416849; --ansi-3: #6d5e30;
+  --ansi-4: #376480; --ansi-5: #735579; --ansi-6: #266966; --ansi-7: #cfd0cb;
+  --ansi-8: #63645a; --ansi-9: #77403f; --ansi-10: #2b5937; --ansi-11: #5f4e15;
+  --ansi-12: #1d5574; --ansi-13: #66446c; --ansi-14: #025a57; --ansi-15: #fcfcfa;}
+/* ---- 主题⑧轮：静林（Quiet Forest，GitHub #73）----
+   面向长时间 SSH 的护眼主题：不是「更暗」而是降低刺激——夜间暖灰绿底、日间
+   偏暖纸白，禁用纯黑纯白与霓虹；accent 是雾中苔绿。正文对比度落在 7:1–10:1
+   （夜间 9.60、日间 8.19），辅助文字仍 ≥4.5:1；ANSI 语义色保六色相、低饱和
+   但可辨（生成器按族产色，双门复核）。只做配色，不改任何会话/审批语义。 */
+/* 静林 · 夜（Forest Night）：暖橄榄灰底 + 苔叶绿；文字偏暖灰，蓝相压低 */
+:root[data-theme="quiet-forest"][data-chrome="dark"] {
+  --bg: #252923; --panel: #2a2e27; --panel2: #30352c; --panel3: #363b32;
+  --border: rgba(206, 210, 195, 0.10); --border-hover: rgba(206, 210, 195, 0.20);
+  --text: #ced2c3; --text-sub: #a4ad99; --dim: #9ea793;
+  --accent: #a8bd97; --accent-hover: #b9cba9; --accent-text: #b9cba9;
+  --danger: #d8a4a0; --danger-hover: #dda9a5;
+  --ok: #b8b872; --warn: #c6ac70; --warn-text: #c6ac70; --warn-hover: #d4ba7e;
+  --on-accent: #18200f; --on-danger: #2a1210; --on-warn: #241d08;
+  --blue: #8fafc4; --focus: #a8bd97;
+  --grad-a: #b9cba9; --grad-b: #a0b88e;
+  --mark-grad: linear-gradient(160deg, #333b2d, #22261f);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #393b38; --ansi-1: #c28c8a; --ansi-2: #7aa381; --ansi-3: #a89869;
+  --ansi-4: #709fbc; --ansi-5: #af8eb5; --ansi-6: #64a4a1; --ansi-7: #9b9f9a;
+  --ansi-8: #5c6159; --ansi-9: #dd9d9b; --ansi-10: #88b991; --ansi-11: #beac74;
+  --ansi-12: #7cb4d6; --ansi-13: #c7a0ce; --ansi-14: #6dbab6; --ansi-15: #f2f4f1;}
+/* 静林 · 昼（Forest Paper）：暖纸白底 + 深林绿；不做纯白，降低反光与蓝光占比 */
+:root[data-theme="quiet-forest"][data-chrome="light"] {
+  --bg: #e5e5d9; --panel: #ecece2; --panel2: #f1f0e7; --panel3: #d6d8cc;
+  --border: rgba(59, 66, 55, 0.14); --border-hover: rgba(59, 66, 55, 0.24);
+  --text: #3b4237; --text-sub: #525c4e; --dim: #566052;
+  --accent: #426048; --accent-hover: #38533d; --accent-text: #3f5c45;
+  --accent-fill: #426048; --accent-fill-hover: #38533d;
+  --danger: #814f4e; --danger-hover: #734645;
+  --ok: #476328; --warn: #6a5b2e; --warn-text: #6a5b2e; --warn-hover: #5c4e25;
+  /* 反白文字用暖纸白而非纯白（#73 禁止大面积纯白；按钮字号小，但口径统一） */
+  --on-accent: #f7f8f2; --on-danger: #f7f8f2; --on-warn: #f7f8f2;
+  --blue: #34617d; --focus: #426048;
+  --grad-a: #4b6f52; --grad-b: #426048;
+  --mark-grad: linear-gradient(160deg, #dde2d5, #f7f8f2);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #5a5a55; --ansi-1: #81504f; --ansi-2: #3e6647; --ansi-3: #6a5c2e;
+  --ansi-4: #34627d; --ansi-5: #715376; --ansi-6: #246764; --ansi-7: #ccccc6;
+  --ansi-8: #616157; --ansi-9: #753e3e; --ansi-10: #295734; --ansi-11: #5d4c12;
+  --ansi-12: #195371; --ansi-13: #63416a; --ansi-14: #045754; --ansi-15: #fcfcfa;}
+/* ---- 主题⑧轮专项：静林 × 专注模式（GitHub #73）----
+   专注态浮层不用「半透明 panel + backdrop blur」：雾化会让终端底色透到前景字下面，
+   前景落在一张不确定的底上；贴顶条与迷你浮标改实色 --bg（与终端同一底色），边框
+   留 --border——专注只是收起 chrome，工作台底色不变。分屏失焦格不再压全身暗幕
+   （30% 底会把正文拉到 ~3:1 级，长时间盯会累）：焦点由 1px accent 框 + 标题行
+   层次表达，正文保持满对比度；标题「焦点 accent / 非焦点 dim」仍一眼分格
+   （dim 而非 text-sub：暗色面 text-sub 与 accent 亮度只差 1~2%，标题层级会塌）。
+   活跃状态点去辉光留实心点、输出到达不跑光环、活动栏不呼吸——安静优先，状态
+   仍由颜色与空心/实心表达；reduced-motion 与 eink 的全局收口照旧生效。 */
+:root[data-theme="quiet-forest"] .focus-mode.zen-auto .tabbar-row {
+  background: var(--bg);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+:root[data-theme="quiet-forest"] .zen-pill {
+  background: var(--bg);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+:root[data-theme="quiet-forest"] .focus-mode #term { --pane-dim: transparent; }
+/* 专注单窗格给正文多一点呼吸（10×14）；窄窗退回常规 6×10——padding 由 fitDimsOf
+   从计算样式扣除，ResizeObserver 与窗口尺寸变化会触发 refit，PTY 行列自动跟随。
+   分屏（has-split-panes）不套这条：两格一视同仁，只有 tmux 网格也排除在单窗格之外；
+   分屏下若只给 .active 那格加留白，左右内边距会不对称。 */
+:root[data-theme="quiet-forest"] .focus-mode #term:not(.has-tmux-panes):not(.has-split-panes) .term-session.active {
+  padding: 10px 14px;
+}
+@media (max-width: 720px) {
+  :root[data-theme="quiet-forest"] .focus-mode #term:not(.has-tmux-panes):not(.has-split-panes) .term-session.active {
+    padding: 6px 10px;
+  }
+}
+:root[data-theme="quiet-forest"] .tab:not(.tab-idle) .tab-dot.ok,
+:root[data-theme="quiet-forest"] .tm-live .tab-dot.ok,
+:root[data-theme="quiet-forest"] .tab-dot.warn,
+:root[data-theme="quiet-forest"] .tab-dot.err { box-shadow: none; }
+:root[data-theme="quiet-forest"] .tab-ping { display: none; }
+:root[data-theme="quiet-forest"] .rail-live { animation: none; }
+/* 墨水屏 · 亮（本体面）：纸白×墨字——e-ink 灰阶慢刷的基准态：近黑墨字高对比、
+   语义色深墨低饱和（灰阶面板以明度分层、彩屏保色相可辨）、边框比常规族加浓
+   （阴影被专项块铲平，层次全靠实线） */
+:root[data-theme="eink"][data-chrome="light"] {
+  --bg: #e7e4dc; --panel: #eeece5; --panel2: #f6f4ee; --panel3: #d9d6cc;
+  --border: rgba(50, 46, 38, 0.26); --border-hover: rgba(50, 46, 38, 0.44);
+  --text: #1f1d18; --text-sub: #49453c; --dim: #605c52;
+  --accent: #26231d; --accent-hover: #11100b; --accent-text: #26231d;
+  /* 填充档：墨面纸字（按钮底近黑、白纸字反白） */
+  --accent-fill: #2a261f; --accent-fill-hover: #191610;
+  --danger: #7d2a22; --danger-hover: #67221b;
+  --ok: #2e5c38; --warn: #765711; --warn-text: #765711; --warn-hover: #63480d;
+  --on-accent: #f6f4ee; --on-danger: #f6f4ee; --on-warn: #f6f4ee;
+  --blue: #2c4a6e; --focus: #4a4436;
+  --grad-a: #3a352b; --grad-b: #2a261f;
+  --mark-grad: linear-gradient(160deg, #e9e5d9, #f8f6f0);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #5b5954; --ansi-1: #775451; --ansi-2: #4b634c; --ansi-3: #655d3f;
+  --ansi-4: #466075; --ansi-5: #685771; --ansi-6: #3b6463; --ansi-7: #cdccc8;
+  --ansi-8: #646157; --ansi-9: #6a4440; --ansi-10: #3a543a; --ansi-11: #574d2a;
+  --ansi-12: #345069; --ansi-13: #5a4663; --ansi-14: #235555; --ansi-15: #fcfcfa;}
+/* 墨水屏 · 暗（夜墨面）：族身份在亮面（纸墨），暗面取「灯下夜读」——暖夜墨底×纸字，
+   accent 即纸色（反白的墨水屏），填充档纸面墨字 */
+:root[data-theme="eink"][data-chrome="dark"] {
+  --bg: #12110d; --panel: #191813; --panel2: #211f18; --panel3: #2c2920;
+  --border: rgba(213, 209, 198, 0.14); --border-hover: rgba(213, 209, 198, 0.28);
+  --text: #d6d0bd; --text-sub: #a8a28c; --dim: #96907b;
+  --accent: #d5d1c6; --accent-hover: #ece8dd; --accent-text: #d5d1c6;
+  --accent-fill: #cfc8b2; --accent-fill-hover: #ded8c6;
+  --danger: #cf8a78; --danger-hover: #dc9d8d;
+  --ok: #8ba878; --warn: #c2a35c; --warn-text: #c2a35c; --warn-hover: #d2b56f;
+  --on-accent: #1c1a13; --on-danger: #2b110b; --on-warn: #241b07;
+  --blue: #92a9c4; --focus: #d5d1c6;
+  --grad-a: #cfc8b2; --grad-b: #b8b099;
+  --mark-grad: linear-gradient(160deg, #2c2920, #191813);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #23221f; --ansi-1: #a27e7a; --ansi-2: #748d74; --ansi-3: #8f8667;
+  --ansi-4: #6f89a0; --ansi-5: #93809b; --ansi-6: #648e8d; --ansi-7: #8c8a85;
+  --ansi-8: #46443c; --ansi-9: #ba8e8a; --ansi-10: #83a083; --ansi-11: #a39973;
+  --ansi-12: #7d9cb7; --ansi-13: #a791b2; --ansi-14: #70a2a1; --ansi-15: #f4f3f0;}
+/* 墨水屏专项（eink 族）：e-ink 灰阶显影慢、残影敏感——阴影渲染成抖动灰雾、
+   过渡/动画是连续局部刷新（反复闪刷+残影堆积），全部铲平；层次由加浓的
+   --border 实线表达，焦点环走 outline 不受影响。光标闪烁若走 CSS 动画一并归静。 */
+:root[data-theme="eink"] *, :root[data-theme="eink"] *::before, :root[data-theme="eink"] *::after {
+  box-shadow: none !important;
+  text-shadow: none !important;
+  transition: none !important;
+  animation: none !important;
+}
+/* 墨水屏没有明度与阴影余量，设置分组与未选主题仍用实线边界。 */
+:root[data-theme="eink"] .set-card,
+:root[data-theme="eink"] .ts-themes .ts-opt:not(.ts-active) { border-color: var(--border); }
+/* 工具栏静默钮开合态（按钮美化轮）：常规族靠 accent 软底 + 内描边阴影标示，eink 下阴影
+   被上一条铲平、软底在灰阶屏上偏淡——补一道墨色实线描边（层次靠实线，同族惯例） */
+:root[data-theme="eink"] :is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button.ghost:is(.ts-open, [aria-pressed="true"], [aria-expanded="true"]),
+:root[data-theme="eink"] .rail-btn.ts-open {
+  border-color: var(--accent);
+}
+/* 主题切换脉冲：仅切换瞬间（.theme-switching 挂 320ms，App.tsx）开全量色彩过渡，
+   平时零开销；@keyframes 动画期间优先级本就高于 transition，互不干扰 */
+.theme-switching, .theme-switching *, .theme-switching *::before, .theme-switching *::after {
+  transition: background-color 0.22s ease, color 0.22s ease, border-color 0.22s ease,
+    fill 0.22s ease, stroke 0.22s ease, box-shadow 0.22s ease !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .theme-switching, .theme-switching *, .theme-switching *::before, .theme-switching *::after {
+    transition: none !important;
+  }
+}
+

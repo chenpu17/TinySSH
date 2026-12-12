@@ -15,10 +15,11 @@
 // 这类「token 没定义、靠 fallback 蒙混」的浅色事故）。
 // 用法：node test/wcag-themes.mjs   （退出码非 0 = 有不达标档）
 import { readFileSync, readdirSync } from "node:fs";
+import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadThemeCss, resolveColor, over, contrast } from "./theme-vars.mjs";
+import { readBundledStyles, loadThemeCss, resolveColor, over, contrast } from "./theme-vars.mjs";
 
-const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+const { css, files: cssFiles } = readBundledStyles(new URL("../src/styles.css", import.meta.url));
 const { states } = loadThemeCss(css);
 // 二十一轮：色板 5→9 族；主题③轮：9→11 族（+霓虹/水墨）；主题⑤轮：11→15 族
 // （+诺德/复古/东京夜/摩卡）；主题⑥轮：15→16 族（+墨水屏）；主题⑦轮：16→17 族
@@ -146,8 +147,11 @@ const checkFallbacks = (where, text) => {
     }
   }
 };
-checkFallbacks("styles.css", noComments);
 const srcDir = fileURLToPath(new URL("../src", import.meta.url));
+for (const f of cssFiles) {
+  const rel = relative(srcDir, fileURLToPath(f.url)).replace(/\\/g, "/");
+  checkFallbacks(`src/${rel}`, f.css.replace(/\/\*[\s\S]*?\*\//g, ""));
+}
 for (const rel of readdirSync(srcDir, { recursive: true })) {
   if (!/\.(tsx?|jsx?)$/.test(rel)) continue;
   checkFallbacks(`src/${rel}`, readFileSync(`${srcDir}/${rel}`, "utf8"));

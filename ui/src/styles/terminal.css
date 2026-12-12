@@ -1,0 +1,866 @@
+/* IME 组合预览框：xterm 默认黑底白字，浅色主题下像一块贴错的黑方块；改跟随主题面/字，
+   描边用控件档保证预览可辨（内容随组合文本实时变化，底不能与终端底同色而失去边界） */
+.xterm .composition-view {
+  background: var(--bg); color: var(--text);
+  border: 1px solid var(--control-border); border-radius: 3px;
+}
+.term-wrap { flex: 1; min-height: 0; padding: 8px; display: flex; overflow: hidden; position: relative; }
+/* 资源监控条（命令框退役轮；用户反馈合并两栏后并入页脚状态条，行内段样式见
+   .statusbar .metrics-bar）：FinalShell 式远端资源采样。样式全走色板 token
+   （9 族主题自适应）；数值 tabular-nums + 迷你条固定轨宽防抖动；≥85% 转告警色
+   （--warn）。本地会话/采样不可用时整块不渲染。窄窗按容器宽度分档隐藏——
+   运行 → 网络 → 磁盘，主机名可省略，CPU/内存恒在。 */
+.metrics-bar {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 14px;
+  font-size: calc(11px * var(--ui-font-scale)); color: var(--text-sub);
+  white-space: nowrap; overflow: hidden;
+  -webkit-user-select: none; user-select: none;
+  container-type: inline-size;
+}
+.metrics-bar .mhost { flex: 0 1 auto; min-width: 48px; color: var(--accent); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.metrics-bar .mseg { flex: none; display: inline-flex; align-items: center; gap: 5px; }
+.metrics-bar .mspacer { flex: 1 1 auto; min-width: 0; }
+/* 分档阈值按合并后的实际可用宽调低约 100px：状态条右端任务入口与 SSH 短标
+   也占同一行（此前监控条独占终端栏整宽） */
+@container (max-width: 880px) { .metrics-bar .mseg[data-pri="3"] { display: none; } }
+@container (max-width: 780px) { .metrics-bar .mseg[data-pri="2"] { display: none; } }
+@container (max-width: 680px) { .metrics-bar .mseg[data-pri="1"] { display: none; } }
+/* #37 专注态时钟：accent 描边 + 大圆角药丸（与 tmux 快接钮同形态），数值
+   tabular-nums 防分钟跳变时整条抖动 */
+.metrics-bar .mclock {
+  flex: none; display: inline-flex; align-items: center; height: 18px; padding: 0 9px;
+  border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+}
+.metrics-bar .mlabel { color: var(--dim); letter-spacing: 0.02em; }
+.metrics-bar .mval { color: var(--text-sub); }
+.metrics-bar .mnum { font-variant-numeric: tabular-nums; }
+.metrics-bar .down { color: var(--accent); }
+.metrics-bar .up { color: var(--ok); }
+.metrics-bar .mbar {
+  width: 44px; height: 4px; border-radius: 2px;
+  background: var(--panel3); overflow: hidden; flex: none;
+}
+.metrics-bar .mbar i {
+  display: block; height: 100%; border-radius: 2px;
+  /* UX 八轮：0.8s 让 1Hz 采样在视觉上拖影明显，收短到 0.35s ease-out——跟手且不抖 */
+  background: var(--accent-fill); transition: width 0.35s ease-out;
+}
+.metrics-bar .mbar.hot i { background: var(--warn); }
+.metrics-bar .mpause {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; padding: 0; border: none; border-radius: 5px;
+  background: transparent; color: var(--dim); cursor: pointer; box-shadow: none;
+}
+.metrics-bar .mpause:hover { background: var(--panel3); color: var(--text); }
+#term {
+  width: 100%; height: 100%; position: relative;
+  /* 多视图卡缝与终端正文同底（#48）：旧值混入 10% --text，3px 外框在双子视图
+     尤其醒目，叠上内描边/分隔线像一圈粗灰框。现在缝融入背景，只留 1px --border
+     辨认外框、焦点格仍用 accent；卡片外壳 --pane-shell 与内部 --bg 的微差保留。
+     单视图没有卡缝，不露出这个色，观感不变。 */
+  --view-seam: var(--bg);
+  /* 多子视图失焦暗幕：向终端背景收拢一层淡 veil，只盖非焦点子视图——焦点格保持
+     原亮度，眼睛先落到正在操作的那一格。color-mix 随 --bg 走，明暗主题自动适配。
+     产品取舍（用户 2026-12-05 明确选择）：整格压暗会让失焦格正文低于 xterm 的
+     4.5:1 门禁（浅色约 3:1、深色 ANSI 约 3.1–3.9:1）——这是有意的视觉优先，
+     不是渲染缺陷；若日后要恢复门禁，应改为只暗标题栏/外框。 */
+  --pane-dim: color-mix(in srgb, var(--bg) 30%, transparent);
+}
+/* 终端滚到历史首/尾时截断滚动链：滚轮余量不再冒到外层、也不给 WKWebView
+   橡皮筋回弹的机会，与本地终端的边界手感一致 */
+.term-session .xterm .xterm-viewport { overscroll-behavior: none; }
+/* 每会话一个终端层：切换 = 显示/隐藏，滚动历史与全屏程序状态原地保留。
+   padding = 终端文本留白（底色由 JS 跟随终端预设，见 makeTerm/changeTheme）；
+   几何测量经 fitDimsOf 扣除此 padding，PTY 列行与可视区严格一致 */
+.term-session { position: absolute; inset: 0; display: none; padding: 6px 10px; background: var(--bg); }
+.term-session.active { display: block; }
+/* 分屏（T19；分屏⑥轮起方向可选+可拖拽）：--split-frac 主格占比（#term 内联变量，
+   分割条写入，0.2~0.8）。左右=左主/右副，上下=上主/下副；焦点 pane 细高亮圈，名牌常显。
+   窗格本体走卡片化描边（见下方 .pane-left 段）；分割条只留热区与悬停/拖拽反馈（#59） */
+.term-session.pane-left { display: block; right: calc((1 - var(--split-frac, 0.5)) * 100%); }
+.term-session.pane-right { display: block; left: calc(var(--split-frac, 0.5) * 100%); }
+.term-session.pane-top { display: block; bottom: calc((1 - var(--split-frac, 0.5)) * 100%); }
+.term-session.pane-bottom { display: block; top: calc(var(--split-frac, 0.5) * 100%); }
+/* 最大化窗格：盖住另一侧偏移，占满 #term；同组另一格 pane-hidden 彻底撤出布局。
+   放在 .pane-* 之后，同特异性靠顺序覆盖 right/bottom/top/left */
+.term-session.pane-max { inset: 0 !important; z-index: 2; }
+.term-session.pane-hidden { display: none !important; }
+/* 分割条：10px 命中区（视线只有 1px，拖拽不跟丢），中线悬停/拖拽时亮 accent-glow；
+   拖拽期间全窗锁光标（capture 后指针会跑出条外）并禁选中文本 */
+.pane-div { position: absolute; z-index: 6; touch-action: none; }
+.pane-div.div-lr { top: 0; bottom: 0; left: calc(var(--split-frac, 0.5) * 100% - 5px); width: 10px; cursor: col-resize; }
+.pane-div.div-tb { left: 0; right: 0; top: calc(var(--split-frac, 0.5) * 100% - 5px); height: 10px; cursor: row-resize; }
+/* #59：分屏窗格卡片化后已自带 3px 卡缝 + 1px 细描边（找茬五轮 C-1），条中线不再
+   常显，避免两格之间叠出多余隔离线（与 #56 的 .tmux-div 同一语言）；热区与
+   悬停/拖拽/键盘焦点反馈保留。 */
+.pane-div::after { content: ""; position: absolute; background: transparent; }
+.pane-div.div-lr::after { top: 0; bottom: 0; left: calc(50% - 0.5px); width: 1px; }
+.pane-div.div-tb::after { left: 0; right: 0; top: calc(50% - 0.5px); height: 1px; }
+.pane-div:hover::after, body.split-dragging .pane-div::after { background: var(--accent-glow); }
+/* 键盘可达（Tab 聚焦分割条/组名胶囊）：焦点环只落在那条 1px 中线上，不糊满 10px 命中区 */
+.pane-div:focus-visible { outline: none; }
+.pane-div:focus-visible::after { background: var(--accent); box-shadow: 0 0 0 2px var(--accent-glow); }
+.div-group:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 999px; }
+body.split-dragging { -webkit-user-select: none; user-select: none; }
+body.split-drag-lr, body.split-drag-lr * { cursor: col-resize !important; }
+body.split-drag-tb, body.split-drag-tb * { cursor: row-resize !important; }
+/* 分屏组命名（本轮）：组名胶囊叠分割条中央（10px 条身内绝对定位向两侧溢出）。
+   事件自持在 JSX：点/双击胶囊=改名，抓条身其余段=拖比例/双击复位。长名截断，
+   全名在 title；tb 分割条同理居中。
+   默认隐形（反馈：常显胶囊压住终端正文）：仅悬停分割条/胶囊、胶囊键盘聚焦、
+   改名输入中或拖拽比例时显形；隐形时不接指针事件，不挡终端点击。 */
+.pane-div .div-group {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  max-width: 60vw; z-index: 2; opacity: 0; pointer-events: none;
+  transition: opacity .12s ease;
+}
+.pane-div:hover .div-group,
+.pane-div:focus-visible .div-group,
+.pane-div .div-group:focus-visible,
+.pane-div .div-group:focus-within,
+body.split-dragging .pane-div .div-group { opacity: 1; pointer-events: auto; }
+.div-group-name {
+  display: block; padding: 0 9px; border-radius: 999px; line-height: 18px;
+  font-size: calc(11px * var(--ui-font-scale)); color: var(--text-sub); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; cursor: text;
+  background: var(--panel2); border: 1px solid var(--border);
+}
+.div-group:hover .div-group-name { border-color: var(--border-hover); color: var(--text); }
+.split-group-rename {
+  display: block; width: 220px; max-width: 56vw; padding: 1px 9px; border-radius: 999px;
+  font-size: calc(11px * var(--ui-font-scale)); line-height: 16px; color: var(--text); outline: none;
+  background: var(--panel3); border: 1px solid var(--accent);
+}
+/* 焦点窗格框与 tmux 面板焦点格同一语言（1px accent 实线，见下方面板段）：更早是 1px
+   --accent-glow 内描边阴影——半透明几乎看不出，且墨水屏铲阴影后焦点窗格完全无指示 */
+.term-session.pane-focused::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  border: 1px solid var(--accent); border-radius: 7px;
+}
+/* 多子视图失焦暗幕：非焦点格压一层 veil，焦点格保持原亮度。叠层在内容之上
+   （z 5），卡片 1px 描边（::before，z 6）仍清晰；指针穿透，标题栏按钮照常可点。
+   掉线格（pane-dead）除外：它已有自己的 pane-scrim（z 4），暗幕 z 5 会蒙住
+   「已断开/重连」状态与按钮，状态可读性优先于焦点提示。 */
+.term-session.pane-left:not(.pane-focused):not(.pane-dead)::after,
+.term-session.pane-right:not(.pane-focused):not(.pane-dead)::after,
+.term-session.pane-top:not(.pane-focused):not(.pane-dead)::after,
+.term-session.pane-bottom:not(.pane-focused):not(.pane-dead)::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  z-index: 5; border-radius: 7px; background: var(--pane-dim);
+}
+/* 分屏窗格掉线遮罩（本轮 C）：遮罩挂在各自 .term-session 内、按窗格自身状态显示，
+   只压这一格——同组另一格与普通单窗格视图完全不受影响（单窗格仍走 #term 级
+   .dead-overlay）。z 4 低于名牌标题栏 z 5 与描边 z 6：掉线时名牌上的最大化/
+   交换/退出仍可点；底色沿用 --dead-scrim，与全局遮罩同一语言。 */
+.pane-scrim {
+  display: none; position: absolute; inset: 0; z-index: 4;
+  flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  padding: 26px 12px 12px; text-align: center;
+  background: var(--dead-scrim);
+  -webkit-user-select: none; user-select: none;
+}
+.term-session.pane-left.pane-dead .pane-scrim,
+.term-session.pane-right.pane-dead .pane-scrim,
+.term-session.pane-top.pane-dead .pane-scrim,
+.term-session.pane-bottom.pane-dead .pane-scrim { display: flex; }
+.pane-scrim-state { font-size: calc(13px * var(--ui-font-scale)); color: var(--text); }
+.pane-scrim-hint { max-width: 320px; font-size: calc(11px * var(--ui-font-scale)); line-height: 1.6; color: var(--text-sub); }
+.pane-scrim-actions { display: flex; gap: 8px; margin-top: 2px; }
+.pane-scrim-actions button { padding: 4px 12px; font-size: calc(12px * var(--ui-font-scale)); }
+.pane-scrim-actions button:disabled { opacity: 0.55; cursor: default; }
+.pane-tag {
+  display: none; position: absolute; top: 2px; left: 8px; z-index: 5;
+  font-size: calc(10px * var(--ui-font-scale)); font-family: var(--mono); color: var(--dim);
+  background: var(--glass); padding: 1px 6px; border-radius: 4px;
+  pointer-events: none;
+}
+.pane-tag-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 主视图标题栏右上角：放大/还原常显；× 只在挂着 tmux 时出现（统一视图语义：
+   × 只关闭当前视图 = 分离 tmux 回 shell，不关闭标签）。默认隐藏，仅 tmux 面板
+   网格（has-tmux-panes）显示；分屏仍只有名牌，不新增交互面。 */
+.pane-tag .pane-tag-btn {
+  display: none; flex: none; width: 20px; height: 18px; padding: 0;
+  justify-content: center; align-items: center;
+  font-size: calc(14px * var(--ui-font-scale)); line-height: 1; color: var(--dim);
+}
+.pane-tag .pane-tag-btn svg { display: block; }
+/* 分屏窗格直接操作（Termius 式）：最大化/还原、交换、退出。名牌本体仍
+   pointer-events:none（不挡终端正文），按钮单独放开命中；只在分屏格出现。
+   悬停用 --panel2——特异度必须压过通用 button:hover 的 accent 实底（64 spec） */
+.pane-tag .pane-tag-btn { pointer-events: auto; }
+.term-session.pane-left .pane-split-btn, .term-session.pane-right .pane-split-btn,
+.term-session.pane-top .pane-split-btn, .term-session.pane-bottom .pane-split-btn {
+  display: flex;
+}
+button.ghost.pane-split-btn:not(:disabled):hover {
+  background-color: var(--panel2); border-color: var(--border-hover); color: var(--text);
+}
+button.ghost.pane-split-btn.pane-exit-btn:not(:disabled):hover {
+  background-color: var(--panel2); border-color: var(--danger); color: var(--danger);
+}
+/* 分屏窗格名牌升格 22px 标题栏（找茬五轮 C-1）：此前的玻璃章片浮压终端首行
+   （提示符前几字符被盖，非 hover 常驻遮挡）——tmux 网格轮已给主视图修过同款
+   （padding-top 让 fitDimsOf 自动扣行），普通分屏没跟上，同一缺陷两种待遇。
+   pointer-events 维持 none：分屏换位走标签拖拽手势，标题栏不新增交互面 */
+.term-session.pane-left, .term-session.pane-right,
+.term-session.pane-top, .term-session.pane-bottom {
+  padding-top: 28px;
+  /* 子窗口卡片化：3px 卡缝用「页面底」色（--view-seam，见 #term）而非透明——
+     两格之间约 6px 的呼吸缝与卡片外壳 --pane-shell 拉开一档色差，子窗口像浮在页面上；
+     圆角与 #term 外框同语言。border-box 下外框几何不变（分屏比例/拖拽/回归
+     测试口径不受影响），内容盒由边框自动内缩，fitDimsOf 的 clientWidth 已排除
+     边框——PTY 列行仍与可视区严格一致。 */
+  border: 3px solid var(--view-seam);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--pane-shell);
+  background-clip: padding-box;
+}
+/* 卡片描边：卡缝本身已有 --view-seam 色差，再在内容盒边缘补 1px --border 实线
+   （真 border，墨水屏铲阴影不受影响），与 3px 卡缝一起形成「缝 + 卡片边」。
+   焦点环 1px accent 叠在其上。 */
+.term-session.pane-left::before, .term-session.pane-right::before,
+.term-session.pane-top::before, .term-session.pane-bottom::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 6;
+  border: 1px solid var(--border); border-radius: 7px;
+}
+.term-session.pane-left .pane-tag, .term-session.pane-right .pane-tag,
+.term-session.pane-top .pane-tag, .term-session.pane-bottom .pane-tag {
+  display: flex; align-items: center; gap: 6px; top: 0; left: 0; right: 0; height: 22px;
+  padding: 0 8px; border-radius: 0; font-size: calc(11px * var(--ui-font-scale));
+  background: var(--panel); border-bottom: 1px solid var(--border);
+  -webkit-user-select: none; user-select: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.term-session.pane-focused .pane-tag { color: var(--accent); }
+
+/* tmux 面板（一标签多 tmux 会话）：主视图 + 格子按 paneGrid 平铺（几何由 JS 写内联
+   left/top/right/bottom 百分比）。格子 = 标题栏（会话名 + 关闭钮）+ 正文（xterm 挂载
+   点，padding 与主视图同口径以便 fitDimsOf 扣除）。分隔靠 1px 边框（墨水屏主题铲阴影，
+   边框是唯一层次手段）；焦点格加 accent 细边；掉线格正文蒙灰 + 标题栏状态字常显。 */
+/* 主视图在网格里同样带 22px 标题栏（格子同款），名牌不再浮压首行文字；
+   padding-top 让出标题栏高度——fitDimsOf 读计算 padding，PTY 行数自动扣除 */
+#term.has-tmux-panes .term-session.active {
+  padding-top: 28px;
+  /* 主视图在面板网格里同样是一张卡片：与格子同一套 3px --view-seam 卡缝 + 圆角，
+     与相邻格子之间留出带色差的呼吸缝；外框几何仍由布局树写 left/top/right/bottom。 */
+  border: 3px solid var(--view-seam);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--pane-shell);
+  background-clip: padding-box;
+}
+#term.has-tmux-panes .term-session.active::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 6;
+  border: 1px solid var(--border); border-radius: 7px;
+}
+#term.has-tmux-panes .term-session.active .pane-tag {
+  display: flex; align-items: center; gap: 6px; top: 0; left: 0; right: 0; height: 22px;
+  padding: 0 8px; border-radius: 0; font-size: calc(11px * var(--ui-font-scale)); color: var(--text-sub);
+  background: var(--panel); border-bottom: 1px solid var(--border);
+  pointer-events: auto; cursor: grab; -webkit-user-select: none; user-select: none; touch-action: none;
+}
+#term.has-tmux-panes .term-session.active .pane-tag .main-zoom-btn { display: flex; }
+#term.has-tmux-panes .term-session.active .pane-tag.tmux-attached .main-detach-btn { display: flex; }
+#term.has-tmux-panes .term-session.active .pane-tag .main-zoom-btn:not(:disabled):hover {
+  color: var(--accent); background: var(--panel2);
+}
+#term.has-tmux-panes .term-session.active .pane-tag .main-detach-btn:not(:disabled):hover {
+  color: var(--danger, #e5534b); background: var(--panel2);
+}
+.tmux-cell {
+  position: absolute; display: none; flex-direction: column; min-width: 0; min-height: 0;
+  /* 卡片化（与分屏子窗口同语言）：3px 卡缝 = 格子间约 6px 的「页面底」色
+     （--view-seam，见 #term），卡片外壳 --pane-shell 与内部 --bg 再分一档；圆角 10px；
+     外框几何由布局树写死，border-box 下不改变 tile 占比/拖拽命中。 */
+  border: 3px solid var(--view-seam); border-radius: 10px;
+  background: var(--pane-shell); background-clip: padding-box;
+}
+/* 与分屏窗格同款卡片描边（见上）；放在 ::before，焦点环 ::after 仍压在最上 */
+.tmux-cell::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 6;
+  border: 1px solid var(--border); border-radius: 7px;
+}
+.tmux-cell-head {
+  flex: none; display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 4px 0 8px;
+  font-size: calc(11px * var(--ui-font-scale)); color: var(--text-sub); background: var(--panel); cursor: grab;
+  border-bottom: 1px solid var(--border); border-radius: 7px 7px 0 0;
+  -webkit-user-select: none; user-select: none; touch-action: none;
+}
+/* 焦点格指示——主视图与格子同一套（用户反馈：主视图选中时没有框、格子的框看不出来）：
+   ① 1px accent 实线框画在 ::after 叠层（实线 border，墨水屏铲阴影不受影响；穿透指针；
+      z 7 压过主视图标题栏 .pane-tag 的 z 5——框只占格子边缘 1px，终端正文在 padding 内不被盖）；
+   ② 标题栏 accent 字 + 不透明 accent 浅底（主视图标题栏下面是终端底色，半透明会透出来）。
+   判定走 :focus-within（xterm 输入框在格内即焦点格）——主视图与格子同一判据，免各挂监听 */
+.tmux-cell::after,
+#term.has-tmux-panes .term-session.active::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 7;
+  border: 1px solid transparent; border-radius: 7px;
+}
+.tmux-cell:focus-within::after,
+#term.has-tmux-panes .term-session.active:focus-within::after { border-color: var(--accent); }
+.tmux-cell:focus-within .tmux-cell-head,
+#term.has-tmux-panes .term-session.active:focus-within .pane-tag {
+  /* 焦点标题用 --accent-text（菜单 accent 软底同款正文档）而非 --accent：14% accent
+     混 panel 的底会把 graphite/light 压到 4.39:1；12% + accent-text 全 36 态 ≥4.5
+     （按 ui/test/theme-vars.mjs 的继承链独立复算，见 74-terminal-contrast） */
+  color: var(--accent-text); background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+}
+/* 失焦格暗幕：网格里确实有格子拿到 DOM 焦点时才压非焦点格——焦点离开终端
+   （例如点工具栏）时全部还原，避免整屏发灰、也避免「没有焦点却到处是暗幕」。
+   background-clip 留在 padding box：::after 自带 1px 透明边，veil 正好避开
+   外圈 1px，内描边（::before 的 1px）不被糊掉。掉线格（.dead）不压暗幕，
+   保证标题栏的「已断开」状态字始终清楚。 */
+#term.has-tmux-panes:has(.tmux-cell:focus-within, .term-session.active:focus-within)
+  .tmux-cell:not(:focus-within):not(.dead)::after,
+#term.has-tmux-panes:has(.tmux-cell:focus-within, .term-session.active:focus-within)
+  .term-session.active:not(:focus-within)::after {
+  background: var(--pane-dim);
+  background-clip: padding-box;
+}
+.tmux-cell-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tmux-cell-state { display: none; flex: none; color: var(--warn, #d29922); }
+.tmux-cell.dead .tmux-cell-state { display: inline; }
+.tmux-cell-close {
+  flex: none; width: 20px; height: 18px; padding: 0; justify-content: center;
+  font-size: calc(14px * var(--ui-font-scale)); line-height: 1; color: var(--dim);
+}
+.tmux-cell-close:not(:disabled):hover { color: var(--danger, #e5534b); background: var(--panel2); }
+/* 最大化/还原钮（× 左边）：图标走内联 SVG（currentColor），放大态由排版层换装
+   成还原图标+文案——格子外框（标题栏）放大后保留，还原钮就在框上 */
+.tmux-cell-zoom {
+  flex: none; width: 20px; height: 18px; padding: 0; justify-content: center;
+  display: flex; align-items: center; color: var(--dim);
+}
+.tmux-cell-zoom svg { display: block; }
+.tmux-cell-zoom:not(:disabled):hover { color: var(--accent); background: var(--panel2); }
+.tmux-cell-body {
+  position: relative; flex: 1; min-height: 0; padding: 4px 6px; overflow: hidden;
+  border-radius: 0 0 7px 7px;
+}
+/* 用户反馈 #25：tmux 格子恒 attach 到远端 tmux（备用屏），本地 xterm viewport
+   没有可用的 scrollback；macOS 悬停时仍会露出原生 overlay 滚动条，拖了也不滚。
+   隐藏该滚动条，滚轮仍走 tmux 鼠标上报 / 本地程序化滚动，不受影响。 */
+.tmux-cell-body .xterm-viewport { scrollbar-width: none; }
+.tmux-cell-body .xterm-viewport::-webkit-scrollbar { width: 0; height: 0; }
+/* 死格只去色、不再整体降透明度：0.45 透明度把浅色主题的正文压到 1.8–2.9:1，
+   而「已断开」状态字已在标题栏常显——保留最后一段输出可读比重度蒙灰更有用 */
+.tmux-cell.dead .tmux-cell-body { filter: grayscale(0.85); }
+/* 「回到底部」浮钮（本轮 A）：主终端与 tmux 格子共用。默认透明且不接指针，
+   悬停所在会话/格子或按钮键盘聚焦时才显形——不遮正文、不抢终端焦点；
+   JS 只在普通屏且视口下方确有历史时取消 hidden（ALT 屏/远端 copy-mode 不出现） */
+.term-scroll-bottom {
+  position: absolute; right: 16px; bottom: 12px; z-index: 7;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 10px; border-radius: 999px;
+  font-size: calc(11px * var(--ui-font-scale)); line-height: 1.6; font-family: inherit;
+  color: var(--text-sub); background: var(--panel2);
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 8px var(--shadow-soft);
+  cursor: pointer; opacity: 0; pointer-events: none;
+  transition: opacity .12s ease, color .12s ease, border-color .12s ease;
+}
+.term-scroll-bottom[hidden] { display: none; }
+.term-session:hover .term-scroll-bottom:not([hidden]),
+.term-session:focus-within .term-scroll-bottom:not([hidden]),
+.tmux-cell-body:hover .term-scroll-bottom:not([hidden]),
+.term-scroll-bottom:focus-visible { opacity: 1; pointer-events: auto; }
+.term-scroll-bottom:hover {
+  color: var(--text); background: var(--panel3); border-color: var(--border-hover);
+}
+.term-scroll-bottom:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.term-scroll-bottom.pane { right: 8px; bottom: 8px; padding: 2px 8px; font-size: calc(10px * var(--ui-font-scale)); }
+/* 拖拽布局：标题栏可抓（grab）拖动换位，分隔条 8px 命中区拖动调大小（静态分隔线仍是
+   格子 1px 边框，条只在悬停/拖动时亮 accent）。拖动期间全窗锁光标、禁选中文本；被拖格
+   半透明，落点提示框 = 落下后被拖格的真实位置（无过渡动画——墨水屏主题同样适用） */
+.tmux-div { position: absolute; z-index: 6; touch-action: none; }
+.tmux-div.div-v { cursor: col-resize; }
+.tmux-div.div-h { cursor: row-resize; }
+/* #56：子视图已有独立细描边，不再额外常显一条分隔线。保留 8px 隐形命中区，
+   只在悬停/拖动时亮 accent，调整布局的能力与可发现性不变。 */
+.tmux-div::after { content: ""; position: absolute; background: transparent; }
+.tmux-div.div-v::after { top: 0; bottom: 0; left: calc(50% - 1px); width: 2px; }
+.tmux-div.div-h::after { left: 0; right: 0; top: calc(50% - 1px); height: 2px; }
+.tmux-div:hover::after, .tmux-div.dragging::after { background: var(--accent-glow); }
+body.tile-resizing, body.tile-dragging { -webkit-user-select: none; user-select: none; }
+body.tile-resize-x, body.tile-resize-x * { cursor: col-resize !important; }
+body.tile-resize-y, body.tile-resize-y * { cursor: row-resize !important; }
+body.tile-dragging, body.tile-dragging * { cursor: grabbing !important; }
+.tile-drag-src { opacity: 0.5; }
+.tile-drop-hint { position: absolute; z-index: 30; pointer-events: none; }
+.tile-drop-hint .tdh-zone {
+  position: absolute; inset: 4px; border-radius: 2px; /* 对齐格子直角（8px 圆角四角露尾巴） */
+  display: flex; align-items: center; justify-content: center;
+  border: 1.5px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.tile-drop-hint .tdh-label {
+  font-size: calc(12px * var(--ui-font-scale)); line-height: 20px; padding: 0 10px; border-radius: 999px;
+  color: var(--accent); background: var(--panel); border: 1px solid var(--accent);
+}
+.tile-drop-hint .tdh-label:empty { display: none; }
+/* 快接钮菜单行：主项（切主视图）+ 「＋面板」动作并排（项样式见「菜单项统一」块） */
+.tools-menu.tmux-quick-menu { min-width: 236px; }
+.tools-menu .tmux-quick-row { display: flex; align-items: center; gap: 2px; }
+.tools-menu .tmux-quick-row > button:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* 长会话名的 nowrap 继承链会让文本 min-content 撑破菜单盒（超 320px 画到
+   「＋面板」钮上）——flex:1 之外补可收缩+省略 */
+
+/* tmux 一级特性显眼（用户原话「重要的功能，不够显眼」）：快接钮 accent 描边
+   + 字色，在一排 ghost 里站出来；开菜单（ts-open）时底色坐实。
+   特异度必须硬赢「工具栏钮统一」块的 (0,3,1)/hover (0,5,1)/ts-open (0,4,1)
+   ——审查轮实测 (0,2,0) 的裸写法被统一块静默全灭，accent 从不渲染。 */
+:is(.session-toolbar, .tabbar-row) .st-tools > button.ghost.tmux-quick-btn {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  /* 工具栏里这枚最宽（图标+会话名+折叠箭头）：字号与内边距再收一档，
+     会话名超宽省略——否则长名把一排 ghost 顶得参差 */
+  font-size: calc(11px * var(--ui-font-scale));
+  padding: 0 7px; gap: 4px;
+}
+:is(.session-toolbar, .tabbar-row) .st-tools > button.ghost.tmux-quick-btn .tmux-quick-label {
+  max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+:is(.session-toolbar, .tabbar-row) .st-tools > button.ghost.tmux-quick-btn:not(:disabled):hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+:is(.session-toolbar, .tabbar-row) .st-tools > button.ghost.tmux-quick-btn.ts-open {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+/* 专注模式：快接钮留在标签条，长会话名省略不撑破行；标签列表/新建连接等
+   管理类入口让位（用户反馈这些在专注态无用）。 */
+.tabbar-row .st-tools > button.ghost.tmux-quick-btn {
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis;
+}
+/* #50：专注态快接收成 24px 图标钮；覆盖上方常规快接的水平 padding，
+   避免 14px 图标挤在固定宽度里。常规工具栏仍保留文字与折叠箭头。 */
+.focus-mode .tabbar-row .st-tools > button.ghost.tmux-quick-btn.icon-btn {
+  width: 24px; padding: 0; gap: 0;
+}
+.focus-mode .tabbar-admin { display: none; }
+
+/* 新建 tmux 会话作曲行（菜单内嵌）：输名 + 创建/取消；错误就地 role=alert。
+   输入框走 .tmux-create-input——keymap 分发器按类名全拦应用快捷键（含 Esc）。 */
+.tools-menu .tmux-create-row { display: flex; align-items: center; gap: 4px; margin-top: 4px; }
+.tools-menu .tmux-create-input {
+  flex: 1; min-width: 0; width: auto;
+  font-size: calc(12px * var(--ui-font-scale)); padding: 3px 8px;
+  min-height: 28px; /* 与同行钮（统一块 28px）齐平——矮 6px 视觉参差 */
+}
+.tools-menu .tmux-create-ok { flex: none; font-size: calc(12px * var(--ui-font-scale)); padding: 3px 10px; }
+.tools-menu .tmux-create-ok:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 目标单选（建好落在哪：接入主视图 / 开进面板）：两枚等宽胶囊。菜单 min-width
+   236px 里与输入框分两行——挤进同一行会把输入框压到看不见（名字最多 64 字符）。
+   选中态沿用工具栏 .ts-open 的 accent 语汇；禁用（分屏/格满）走全局灰字 */
+.tools-menu .tmux-create-target { display: flex; gap: 4px; margin-top: 4px; }
+.tools-menu .tmux-create-target button {
+  flex: 1; justify-content: center; min-height: 26px; padding: 2px 8px;
+  font-size: calc(12px * var(--ui-font-scale)); border: 1px solid var(--border); border-radius: 7px;
+  color: var(--dim); background: transparent;
+}
+.tools-menu .tmux-create-target button.on {
+  color: var(--accent-text); border-color: var(--accent); background: var(--accent-soft);
+}
+.tools-menu .tmux-create-target button:disabled { border-color: var(--border); background: transparent; }
+.tools-menu .tmux-create-normalized {
+  margin-top: 5px; color: var(--dim); font-size: calc(11px * var(--ui-font-scale));
+  line-height: 1.5; white-space: normal; overflow-wrap: anywhere;
+}
+.tools-menu .tmux-create-err {
+  margin-top: 4px; font-size: calc(12px * var(--ui-font-scale)); line-height: 1.5;
+  color: var(--danger);
+  white-space: normal; /* session-toolbar 的 nowrap 继承链会把长错误文案顶出菜单盒（截图实测） */
+}
+
+/* 拖标签组合分屏的落点提示（scrim + 高亮区）。高亮 inset 与 .pane-* 同公式吃
+   #term 的 --split-frac——已分屏时高亮就是真实窗格几何，未分屏（默认 .5）为半区；
+   z 与 .drop-overlay 同层惯例，pointer-events:none 让 dragover 穿到 #term */
+.drag-split-hint {
+  position: absolute; inset: 0; z-index: 30; pointer-events: none;
+  background: color-mix(in srgb, var(--bg) 22%, transparent);
+}
+.dsh-zone {
+  position: absolute; border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  transition: top .08s ease, right .08s ease, bottom .08s ease, left .08s ease;
+}
+.dsh-zone.zone-l { top: 4px; right: calc((1 - var(--split-frac, 0.5)) * 100%); bottom: 4px; left: 4px; }
+.dsh-zone.zone-r { top: 4px; right: 4px; bottom: 4px; left: calc(var(--split-frac, 0.5) * 100%); }
+.dsh-zone.zone-t { top: 4px; right: 4px; bottom: calc((1 - var(--split-frac, 0.5)) * 100%); left: 4px; }
+.dsh-zone.zone-b { top: calc(var(--split-frac, 0.5) * 100%); right: 4px; bottom: 4px; left: 4px; }
+/* 最大化时可见的是一整格：落点高亮别再按 frac 画半区 */
+.dsh-zone.single { inset: 4px !important; }
+/* 落点文案：告诉用户松手会发生什么（新开/替换/交换），悬停提示不再只是色块 */
+.dsh-label {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  padding: 4px 12px; border-radius: 999px; white-space: nowrap;
+  font-size: calc(12px * var(--ui-font-scale)); color: var(--text); background: var(--panel2);
+  border: 1px solid var(--accent); box-shadow: 0 4px 16px rgba(0, 0, 0, .28);
+}
+
+/* 标签页（T19）：中栏顶部一条，与会话一一对应
+   精致化（§5.3）：浏览器式上圆角改全圆角 pill，去常显描边，active 用轻投影圈 */
+/* 标签栏（药丸重设计，对标 Termius）：行容器钉住滚动钮与尾部控件；.tabbar 只做
+   横向滚动。标签改浮岛药丸——放弃旧「激活标签与工具栏底缘相接」的连接隐喻，
+   换辨识度：药丸在井色条带上一眼可数，激活态 accent 软底 + 描边 + 微浮阴影，
+   悬停有 120ms 过渡。溢出时用固定 ‹ › 钮与方向渐隐共同提示隐藏标签 */
+.tabbar-row {
+  display: flex; align-items: center; gap: 4px; flex: none;
+  padding: 0 10px; height: var(--chrome-tabs-h);
+  background: var(--bg);
+}
+/* 非标签行内控件（滚动钮/所有标签/新建连接/退出分屏）保持垂直居中；
+   仍不折行：窄视口+分屏时「退出分屏」曾 4 字竖排把行撑到 95px（视觉核验员实测） */
+.tabbar-row .ghost, .tabbar-row .tab-scroll { align-self: center; white-space: nowrap; flex: none; }
+.tabbar {
+  display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0;
+  align-self: stretch;
+  overflow-x: auto; overflow-y: hidden;
+  padding: 3px 2px; /* 药丸悬停底/焦点环的呼吸空间，滚动裁剪不出界 */
+}
+/* #54：溢出期间两枚滚动钮始终占位，到头只禁用、不卸载，避免平滑滚动途中
+   标签流突然变宽而回弹。边缘渐隐只指向仍有隐藏内容的方向；scroll-padding 让
+   活动标签滚入视野时停在渐隐区内侧。无溢出时仍是原始实边，不常驻装饰。 */
+.tabbar[data-overflow="true"] { scroll-padding-inline: 24px; }
+.tabbar[data-can-left="true"] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 20px);
+  mask-image: linear-gradient(to right, transparent 0, #000 20px);
+}
+.tabbar[data-can-right="true"] {
+  -webkit-mask-image: linear-gradient(to left, transparent 0, #000 20px);
+  mask-image: linear-gradient(to left, transparent 0, #000 20px);
+}
+.tabbar[data-can-left="true"][data-can-right="true"] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 20px, #000 calc(100% - 20px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 20px, #000 calc(100% - 20px), transparent 100%);
+}
+.tab-scroll {
+  flex: none; width: 20px; height: 20px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: calc(14px * var(--ui-font-scale)); line-height: 1; color: var(--text-sub);
+  background: transparent; border: 1px solid var(--border); border-radius: 6px;
+  cursor: pointer;
+}
+.tab-scroll:disabled { opacity: .32; border-color: transparent; }
+button.tab-scroll:not(:disabled):hover { background: var(--panel2); color: var(--text); }
+.tab {
+  display: flex; align-items: center; gap: 7px; flex: none; min-width: 120px;
+  /* #38 大圆角药丸；桌面舒适档 20px、紧凑档 18px，触屏仍保留 34px 大点击区。
+     行高 34 内上下各留 7px，描边/焦点环仍有完整呼吸空间。 */
+  max-width: 220px; height: 20px; padding: 0 7px 0 10px; font-size: calc(12px * var(--ui-font-scale)); font-weight: 500; color: var(--text-sub);
+  border: 1px solid transparent; border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 45%, transparent); cursor: pointer; -webkit-user-select: none; user-select: none;
+  position: relative;
+  transition: background 120ms, color 120ms, border-color 120ms, box-shadow 120ms;
+}
+/* 非激活悬停：药丸浮起成实色；激活态不因悬停褪回 */
+.tab:not(.tab-active):hover { background: var(--panel2); color: var(--text); }
+/* 激活药丸：accent 软底 + 半透 accent 描边 + 微浮阴影 + 顶缘高光一线；
+   底色用 panel2 混 accent——深浅主题下都与井色条带拉开一档 */
+.tab-active {
+  background: color-mix(in srgb, var(--accent) 13%, var(--panel2));
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--text);
+  box-shadow: 0 1px 6px var(--shadow-soft), inset 0 1px 0 color-mix(in srgb, var(--accent) 18%, transparent);
+}
+/* 分屏成员标记：文字提亮 + 药丸底缘内侧 2px accent 短线（::after 定位，不动
+   box-shadow——激活态阴影与拖拽指示都住 box-shadow，不能互抢） */
+.tab-pane { color: var(--text); }
+.tab-pane::after {
+  content: ""; position: absolute; left: 9px; right: 9px; bottom: 2px; height: 2px;
+  border-radius: 1px; background: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.tab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); flex: none; position: relative; color: var(--dim); }
+/* 过渡只挂在已连接点上：闲置态（下方 .tab-idle，仍带 .ok）的实心↔空心靠它渐变；
+   断线/重连的换色不经过渡——过渡取的是变化后那一侧的声明，warn/err 侧没写就是瞬切 */
+.tab-dot.ok {
+  background: var(--ok); color: var(--ok); box-shadow: 0 0 5px color-mix(in srgb, var(--ok) 50%, transparent);
+  transition: background 120ms, box-shadow 120ms;
+}
+.tab-dot.warn { background: var(--warn); color: var(--warn); box-shadow: 0 0 5px color-mix(in srgb, var(--warn) 50%, transparent); }
+.tab-dot.err { background: var(--danger); color: var(--danger); box-shadow: 0 0 5px color-mix(in srgb, var(--danger) 55%, transparent); }
+/* 标签活跃度（terminal/activity.ts）：状态点内套的光环载体——平时透明、不接收指针（点它
+   等于点状态点）。输出到达时节拍定时器用 WAAPI 在它身上放一圈（scale + opacity，纯
+   合成器动画，不触发重绘），颜色取状态点自己的 currentColor。减弱动效时不出光环，
+   改由 data-live 给状态点一档更亮的静态辉光（同 .rail-live 的「退化为常亮点」） */
+.tab-ping {
+  position: absolute; inset: 0; border-radius: 50%;
+  border: 1px solid currentColor; opacity: 0; pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tab[data-live="1"] .tab-dot.ok { box-shadow: 0 0 8px color-mix(in srgb, var(--ok) 80%, transparent); }
+}
+/* 久未输出：实心点变空心环（还在线，但睡着了），非活动标签的文字退一档，悬停回到常规
+   对比。活动标签不判闲置（闲置 = 后台没人看；判定与阈值在 terminal/activity.ts） */
+.tab-idle .tab-dot.ok { background: transparent; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ok) 85%, transparent); }
+.tab-idle:not(.tab-active) .tab-label { color: var(--dim); }
+.tab-idle:not(.tab-active):hover .tab-label { color: var(--text); }
+/* 标签条文字的换色过渡只服务闲置态的进与出（药丸自己的悬停/激活换色在 .tab 上过渡，
+   文字靠继承跟随；这里只挂在标签条的标签上——.tab-label 还被工具菜单、移动端切换器复用） */
+.tab .tab-label { transition: color 120ms; }
+/* KI-144：会话菜单行（桌面「标签列表」与移动端切换器共用）同步标签活跃度。久未输出：
+   空心点、非当前行文字退一档、悬停回常规对比；状态列改报「N 分钟无输出」（闲置只发生在
+   已连接会话上，空心点本身已表达在线）。正在输出：一档更亮的静态辉光——菜单是瞬时界面，
+   光环节拍只服务标签条，不在这里跑动画。 */
+.tm-idle .tab-dot.ok { background: transparent; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ok) 85%, transparent); }
+.tm-idle:not(.tm-active) .tab-label { color: var(--dim); }
+.tm-idle:not(.tm-active):hover .tab-label { color: var(--text); }
+.tm-live .tab-dot.ok { box-shadow: 0 0 8px color-mix(in srgb, var(--ok) 80%, transparent); }
+.tm-row .tab-label { transition: color 120ms; }
+/* label 撑满药丸余宽：分屏/关闭钮靠右收边（Windows Terminal 布局）——短标签
+   （「本机」）药丸中部不再被常显按钮占住，抓中间即可拖拽、点中间也不再误触分屏 */
+.tab-label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 一组一标签：组标签右侧窗格数角标（2 = 两格分屏工作区） */
+.tab-count {
+  flex: none; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: calc(9px * var(--ui-font-scale)); font-weight: 600; line-height: 1; color: var(--dim);
+  background: var(--panel2); font-variant-numeric: tabular-nums;
+}
+/* 收纳（暂不关注）：胶囊缩成「状态点 + 前两个字」，稳定排在标签条右侧；会话照常
+   在线，点击仍可打开。底色比关注区淡一档（激活态仍用 accent 底，不因缩短褪色），
+   关闭钮与窗格角标收起——完整名称在悬停提示里 */
+.tab.tab-collapsed {
+  min-width: calc(50px * var(--ui-font-scale));
+  max-width: calc(64px * var(--ui-font-scale));
+  padding: 0 7px; gap: 5px;
+}
+.tab.tab-collapsed:not(.tab-active) { background: color-mix(in srgb, var(--panel) 28%, transparent); }
+/* 同特异度时上面的收纳底色在源序上晚于基础 hover 规则，会盖掉悬停浮起；
+   补一条同权重的 hover，手感与展开标签一致 */
+.tab.tab-collapsed:not(.tab-active):hover { background: var(--panel2); }
+.tab.tab-collapsed .tab-label { flex: none; }
+.tab.tab-collapsed .tab-x,
+.tab.tab-collapsed .tab-count { display: none; }
+/* 收纳区分隔钮：一条细竖线 + 收纳数量（│N）——同一行里标记分区，点击全部展开 */
+.tab-collapse-gate {
+  flex: none; align-self: center; display: inline-flex; align-items: center;
+  height: 20px; margin: 0 1px; padding: 0 6px;
+  background: transparent; border: none; border-left: 1px solid var(--border); border-radius: 0 6px 6px 0;
+  box-shadow: none; /* 基础 button 的控制投影会把这枚分隔钮变成圆角方框 */
+  color: var(--dim); cursor: pointer;
+  font-size: calc(10px * var(--ui-font-scale)); font-weight: 600; line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+button.tab-collapse-gate:hover { background: var(--panel2); color: var(--text); }
+/* 十四轮：标签行内重命名框——占住标签文字位，描边用 accent 标示编辑态 */
+.tab-rename {
+  width: 96px; min-width: 0; height: 18px; padding: 0 4px; font-size: calc(12px * var(--ui-font-scale));
+  color: var(--text); background: color-mix(in srgb, var(--panel2) 70%, transparent);
+  border: 1px solid var(--accent); border-radius: 7px; outline: none;
+}
+/* 十五轮：拖拽排序落点指示——目标药丸左/右缘 2px accent 竖条（激活态把浮起
+   阴影一并带上，阴影换型不丢型） */
+.tab-drop-before { box-shadow: inset 2px 0 0 var(--accent); }
+.tab-drop-after { box-shadow: inset -2px 0 0 var(--accent); }
+
+/* 标签拖拽（pointer 自定义拖拽）：药丸 grab 光标示意可拖、拖动源变淡、全窗 grabbing
+   锁定（capture 后指针会跑出药丸外）。touch-action:none 让触屏按住即可拖（标签条
+   滚动让位给药丸间空隙与 ›‹ 钮）；重命名输入框回 text 光标 */
+.tab { cursor: grab; touch-action: none; }
+.tab .tab-rename { cursor: text; }
+.tab.tab-drag-src { opacity: 0.55; }
+body.tab-dragging { -webkit-user-select: none; user-select: none; }
+body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; }
+.tab-active.tab-drop-before { box-shadow: inset 2px 0 0 var(--accent), 0 1px 6px var(--shadow-soft); }
+.tab-active.tab-drop-after { box-shadow: inset -2px 0 0 var(--accent), 0 1px 6px var(--shadow-soft); }
+/* 十六轮：BEL 标签闪烁——accent 光环脉冲 3 次（6s 自清），恒开不设开关。
+   用 box-shadow 环不用 background 脉冲：激活药丸的底色/描边不被动画打断 */
+@keyframes bell-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  50% { box-shadow: 0 0 0 3px var(--accent-soft); }
+}
+.tab-bell { animation: bell-pulse 1.4s ease-in-out 3; }
+@media (prefers-reduced-motion: reduce) { .tab-bell { animation: none; } }
+/* 面板格 BEL/OSC 9：同一套 6s 自清节奏，只闪格标题条（正文块不动，避免干扰阅读）；
+   减弱动效时退化为静态光环，6s 后由脚本摘掉 .bell */
+.tmux-cell.bell .tmux-cell-head { animation: bell-pulse 1.4s ease-in-out 3; }
+@media (prefers-reduced-motion: reduce) {
+  .tmux-cell.bell .tmux-cell-head { animation: none; box-shadow: inset 0 0 0 2px var(--accent-soft); }
+}
+/* R27（§7.4）：关闭改真按钮——键盘可达+focus-visible；圆形药丸内嵌钮，
+   默认收 75% 存在感，悬停满色（七轮：分屏钮已删，选择器只留 .tab-x） */
+.tab-x {
+  flex: none; width: 18px; height: 18px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: none; border: none; padding: 0; box-shadow: none;
+  border-radius: 50%; color: var(--dim); cursor: pointer; opacity: 0.75;
+}
+/* 非当前标签的关闭动作按需出现，减少一排 x 对会话名称的干扰；
+   当前标签、悬停与键盘聚焦始终可见，触屏不依赖 hover。 */
+.tab:not(.tab-active) .tab-x { opacity: 0; pointer-events: none; }
+.tab:not(.tab-active):hover .tab-x,
+.tab:not(.tab-active):focus-within .tab-x { opacity: 0.75; pointer-events: auto; }
+.tab-active .tab-x { opacity: 0.85; }
+@media (hover: none) { .tab:not(.tab-active) .tab-x { opacity: 0.75; pointer-events: auto; } }
+/* UX 三轮：关闭钮悬停用淡红底替代实红块——危险语义保留，视觉不再刺耳 */
+.tab button.tab-x:not(:disabled):hover { background: var(--danger-soft); color: var(--danger); opacity: 1; }
+/* 欢迎页（T32 重设计）：居中卡片式空状态，品牌标记 + 快捷动作 + 底部一行启动提示 */
+/* UX 三轮精修：原盒裸浮于满屏虚空（最大设计短板）。加舞台光晕（::before 径向
+   accent-soft，深浅色板各有取值）+ 盒体卡片化（panel 渐变底 + 描边 + 浮起阴影），
+   内容有了落点。::before 绝对定位脱离 flex 流，不影响居中 */
+.welcome { position: absolute; inset: 0; z-index: 5; display: flex; align-items: flex-start; justify-content: center; color: var(--dim); overflow: auto; padding: 24px 0; }
+.welcome::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(640px 440px at 50% 34%, var(--accent-soft), transparent 72%);
+}
+.welcome-box {
+  /* 宽度随界面字号缩放：125% 字号下 470px 卡里每行少放约一两成的字，步骤与快捷
+     动作撑到 637px 高，960×600 最小窗口首屏看不到主行动钮。按字号同比放大到
+     588px 后正文换行减少、卡高回落到 487px，最小窗口一屏可用（100% 不变）。
+     KI-138：宽度显式钉满（容器宽减两侧 24px 外边距，仍受 max-width 约束）——此前
+     是五行教程的长句把卡片撑到 470，教程删掉后中文内容只撑到 408px，卡片会随
+     语言、会话数忽宽忽窄 */
+  position: relative; width: calc(100% - 48px); max-width: calc(470px * var(--ui-font-scale)); padding: 30px 34px; margin: auto 24px;
+  background: linear-gradient(180deg, var(--panel2), var(--panel));
+  border: 1px solid var(--border); border-radius: 16px;
+  box-shadow: 0 4px 12px var(--shadow-soft), 0 24px 64px var(--shadow-dialog);
+}
+.welcome-mark {
+  width: 56px; height: 56px; border-radius: 16px; margin-bottom: 16px;
+  background: var(--mark-grad);
+  border: 1px solid var(--accent-line); color: var(--accent);
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 8px 32px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.welcome-title { color: var(--text); font-weight: 700; font-size: calc(22px * var(--ui-font-scale)); letter-spacing: 0.01em; margin-bottom: 16px; }
+.welcome-sub { font-weight: 500; font-size: calc(12px * var(--ui-font-scale)); color: var(--dim); margin-left: 10px; }
+/* 启动提示（KI-138，用户反馈「太占空间，没必要整得这么复杂」）：原为五行教程，每行
+   「accent 标签芯片 + 长句」，470px 卡里句句折两行，整块 228px（手机竖屏 246px），
+   比四个主行动钮（68px）高三倍。压成一行键帽提示退到卡片底部，与上方内容用一道
+   细线分开：只留专注模式键 / 复制粘贴键 / 拖文件上传三件界面上看不出来的事。
+   键帽取中性色（accent 只给主操作、选中与焦点）。触屏平台没有这些键，整行收起。
+   三项之间只用间距、不用「·」：Windows/Linux 的复制粘贴键帽是 Ctrl+Shift+C +
+   Ctrl+V（比 mac 的 ⌘C ⌘V 宽约 95px），中文一行刚好放下，英文折到第二行——
+   间距分隔折行后第二行不带悬空的项目符号 */
+.welcome-hints {
+  display: flex; flex-wrap: wrap; align-items: center;
+  column-gap: calc(14px * var(--ui-font-scale)); row-gap: 2px;
+  margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border);
+  font-size: calc(11px * var(--ui-font-scale)); line-height: 1.6; color: var(--dim);
+}
+.welcome-hints > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.welcome-hints kbd {
+  display: inline-flex; align-items: center; height: 18px; padding: 0 4px;
+  font-family: var(--mono); font-size: calc(10.5px * var(--ui-font-scale)); line-height: 1;
+  color: var(--text-sub); background: var(--panel2);
+  border: 1px solid var(--border-hover); border-radius: 4px;
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+:root[data-platform="android"] .welcome-hints,
+:root[data-platform="ios"] .welcome-hints { display: none; }
+/* 首页四动作 2×2 网格（字体档轮）：单行 flex 时每钮仅 ~94px，中文标签被硬折成
+   「添加主/机」「快速连/接」；双列后每钮 ~197px 全部单行。奇数尾钮（无本机主机时
+   只剩 3 个）通栏兜底，避免右下留空格 */
+.welcome-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+.welcome-actions button { white-space: nowrap; }
+.welcome-actions button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.welcome-note { font-size: calc(11px * var(--ui-font-scale)); }
+/* 欢迎页入场编排（视觉品质轮）：mark/标题/行动钮/提示行依次上升入场，总时长 ≤390ms；
+   backwards 保证延迟中的子元素入场前隐藏。只动直系子元素的 transform/opacity，
+   卡片本体与布局不变——79-welcome-layout 的 rect 断言不受影响 */
+.welcome-box > * { animation: rise-in 0.24s var(--ease-out) backwards; }
+.welcome-box > :nth-child(2) { animation-delay: 0.05s; }
+.welcome-box > :nth-child(3) { animation-delay: 0.1s; }
+.welcome-box > :nth-child(n+4) { animation-delay: 0.15s; }
+/* 矮窗口（≤700px 高，覆盖 960×600 最小尺寸，以及 125% 字号下的等效可读行数）：
+   欢迎页纵向节奏收紧——KI-028 只保证卡片可滚到底，这里让最小窗口首屏就能看到
+   主行动钮（添加主机/快速连接）且常规矮窗不用滚。≥700px 高维持原留白 */
+@media (max-height: 700px) {
+  .welcome-box { padding: 20px 28px; }
+  .welcome-mark { width: 48px; height: 48px; border-radius: 14px; margin-bottom: 10px; }
+  .welcome-title { margin-bottom: 12px; }
+  .welcome-actions { margin-bottom: 8px; }
+  /* 矮窗首屏优先保住四个主行动钮：底部状态句与标签条/按钮信息重复，且在 125%
+     字号的最小窗口里只剩半行露在裁切线上（看起来像渲染坏了），矮窗直接收起 */
+  .welcome-note { display: none; }
+}
+/* ⌘F 终端内搜索框（T16）：悬浮于终端右上角，不遮内容主区 */
+.term-search {
+  position: absolute; top: 8px; right: 16px; z-index: 10;
+  display: flex; gap: 6px; align-items: center;
+  background: var(--panel2); border: 1px solid var(--border); border-radius: var(--radius-menu);
+  padding: 6px 8px; box-shadow: var(--shadow-menu);
+}
+.term-search input { width: 180px; padding: 4px 8px; }
+.term-search button { padding: 2px 8px; font-size: calc(12px * var(--ui-font-scale)); line-height: 1.4; }
+/* 查找选项（本轮）：区分大小写/全词/正则——紧凑等宽小钮，开启态 accent 描边 */
+.term-search .search-opt { font-family: var(--mono); font-size: calc(11px * var(--ui-font-scale)); min-width: 26px; padding: 3px 5px; color: var(--dim); }
+.term-search .search-opt.on { color: var(--accent-text); border-color: var(--accent); background: var(--accent-soft); }
+.term-search input[aria-invalid="true"] { border-color: var(--danger); }
+/* 显示设置弹出面板（T18）：悬浮于终端右上角；透明遮罩点击面板外即关。
+   R41 视觉复验 B5：右栏面板进入**完整视图**态时 `.task-panel.tp-full` 与遮罩/对话框
+   的相对次序——模态必须高于常驻面板（原 40/41/42，窄窗实测 11/11 元素不可达后定的序）。
+   R41 代码复验 C-2：**凡与 `.pop-mask` 配对的浮层都必须高于遮罩**——`.split-menu`
+   与遮罩同级时把自己的菜单盖死（分屏从未进入）。
+   开关轮 z 复检：家族整体从 40/41/42/43 抬到 55/56/57/58——监控大屏（.mon-dash 46，
+   main 内覆盖层）骑在这个家族与 tabbar（44/45）之间，**设置面板在大屏开着时必须
+   可见可点**（用户实测「监控面板下设置打不开」），相对次序原样平移不破 B5/C-2。
+   全部仍低于 `.broadcast-pop`(60)/`.tools-menu`(70)/`.confirm-mask`(90)/palette(90)/
+   toast(120)/右键菜单(200)。 */
+.pop-mask { position: fixed; inset: 0; z-index: 56; }
+.term-settings {
+  position: absolute; top: 10px; right: 14px; z-index: 57;
+  width: 280px; background: var(--panel2); border: 1px solid var(--border);
+  border-radius: var(--radius-dialog); padding: 12px; box-shadow: var(--shadow-popover);
+}
+.ts-label { font-size: calc(11px * var(--ui-font-scale)); color: var(--dim); text-transform: uppercase; letter-spacing: 0.4px; }
+.ts-val { font-size: calc(14px * var(--ui-font-scale)); min-width: 26px; text-align: center; }
+.ts-themes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+/* 二十一轮：九族色板用三列（终端预设 4 项仍两列） */
+.ts-themes.cols3 { grid-template-columns: repeat(3, 1fr); }
+/* T33：2 列网格收紧高度；标签不折行（宽度按最长项「Solarized 浅色」留足，超出兜底截断） */
+.ts-opt { display: flex; align-items: center; gap: 6px; justify-content: flex-start; text-align: left; padding: 5px 7px; font-size: calc(11px * var(--ui-font-scale)); white-space: nowrap; overflow: hidden; }
+/* 未选主题用弱底而不是一屏同权重描边；hover/focus 与选中态再提升边界。 */
+.ts-themes .ts-opt:not(.ts-active) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+.ts-opt.ts-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+/* R27：应用外观三态段钮激活态（同 ts-opt 家族） */
+.ts-appearance .ts-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+/* §7.2 图标点击区≥28×28：::after 透明扩展命中盒——无布局位移、无视觉变化，
+   focus/hover 呈现仍在原盒（纯图标钮：tab 关闭、主机卡删除、搜索导航） */
+.tab-x, .host-del,
+.term-search .ghost { position: relative; }
+.tab-x::after, .host-del::after,
+.term-search .ghost::after { content: ""; position: absolute; inset: -5px; }
+/* 走查（2026-11-10）补漏：同一 28×28 命中盒工艺此前只覆盖了 tab 关闭/主机删除/
+   搜索导航/文件面板钮，实测还有一批短边 13–20px 的常用钮漏在网外——主机卡「更多」
+   23×19、主机「连接」36×20、状态栏任务钮 18 高、资源采样暂停 20×20、toast 关闭
+   15×13、文件面包屑 17 高、行内下载 20 高。仅扩透明命中区，视觉尺寸与布局不变；
+   横向按邻居间距收紧（操作组/状态栏相邻钮只做纵向扩展，避免命中区互相叠压） */
+.host-more-btn, .sb-btn, .metrics-bar .mpause,
+.toast .toast-x, .sftp-crumb, .sftp-row .sftp-dl { position: relative; }
+.host-more-btn::after { content: ""; position: absolute; inset: -6px 0; }
+.sb-btn::after { content: ""; position: absolute; inset: -4px 0; }
+.metrics-bar .mpause::after { content: ""; position: absolute; inset: -4px; }
+.toast .toast-x::after { content: ""; position: absolute; inset: -7px -5px; }
+.sftp-crumb::after { content: ""; position: absolute; inset: -5px 0; }
+.sftp-row .sftp-dl::after { content: ""; position: absolute; inset: -6px 0; }
+/* 主机卡「更多 / 连接」：这两枚只能用**实盒**扩（不能走 ::after）——「连接」上挂着
+   相位文本省略号，自己的 overflow:hidden 会把透明命中盒裁掉（实测 ::after 在
+   ±11px 处全部落空）。故按压钮家族既有的 26px 语言给足内边距：更多 19→25、
+   连接 20→26，视觉盒即命中盒。操作组实测 73px（100%）/ 79px（125%），仍在 hover
+   让位宽度 88px 内
+   （具体 padding 写在下面 .host-more-btn / .host-connect-btn 本体规则里） */
+.ts-open { border-color: var(--accent); }
+/* R21 凭据基础管理行：设置面板凭据库列表（全部走既有 token）。
+   vis-r21：280px 面板单行排不下——两行布局，label/指纹各自弹性截断 */
+.cred-row { padding: 4px 0; border-bottom: 1px solid var(--border); font-size: calc(12px * var(--ui-font-scale)); }
+.cred-row:last-of-type { border-bottom: none; }
+.cred-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.cred-label { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.cred-sub { display: flex; align-items: center; gap: 6px; margin-top: 1px; }
+.cred-kind { color: var(--dim); font-size: calc(11px * var(--ui-font-scale)); white-space: nowrap; }
+.cred-fp { color: var(--dim); font-size: calc(10px * var(--ui-font-scale)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.cred-bound { font-size: calc(10px * var(--ui-font-scale)); color: var(--ok, var(--accent)); border: 1px solid var(--border); border-radius: 8px; padding: 0 6px; white-space: nowrap; }
+.cred-unbound { font-size: calc(10px * var(--ui-font-scale)); color: var(--dim); border: 1px dashed var(--border); border-radius: 8px; padding: 0 6px; white-space: nowrap; }
+

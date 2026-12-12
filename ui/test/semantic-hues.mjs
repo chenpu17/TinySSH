@@ -7,8 +7,7 @@
 // ≥25°（8 色终端的颜色语义靠互相分得开成立；25° 宽于语义四色的 15°——6 hue
 // 环布天然 ~60° 间距，25° 只拦「家族微旋把黄拧向绿/红拧向品红」这类挤压）。
 // 用法：node test/semantic-hues.mjs   （退出码非 0 = 有撞色档）
-import { readFileSync } from "node:fs";
-import { loadThemeCss, resolveColor, oklch, hueDist } from "./theme-vars.mjs";
+import { readBundledStyles, loadThemeCss, resolveColor, oklch, hueDist } from "./theme-vars.mjs";
 
 const MIN_GAP = 15;
 const ACHROMATIC_C = 0.03;
@@ -18,7 +17,7 @@ const ANSI_SLOTS = [
   { i: 4, n: "b" }, { i: 5, n: "m" }, { i: 6, n: "c" },
 ];
 
-const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+const { css } = readBundledStyles(new URL("../src/styles.css", import.meta.url));
 const { states } = loadThemeCss(css);
 
 const SEMANTIC = ["accent", "danger", "ok", "warn"];

@@ -109,8 +109,10 @@ module.exports = {
     ck.check("有记忆后横幅不再教学（远端会话 work 仍在运行）",
       (await page.evaluate(() => document.querySelector(".dead-banner")?.textContent ?? "")).includes("远端会话 work 仍在运行"),
       await page.evaluate(() => document.querySelector(".dead-banner")?.innerText ?? "无横幅"));
+    // 清掉 C 节的残留 toast，避免下方 waitToast 提前命中旧通知而跳过 800ms 重连 + 1.2s 自动恢复
+    await page.evaluate(() => { document.querySelectorAll(".toast .toast-x").forEach((b) => b.click()); });
     await page.click('[data-testid="tmux-reconn-only-btn"]');
-    ck.check("自动恢复 toast（1.2s 延迟事件驱动）", await waitToast(page, "已恢复现场（tmux work"), 9000);
+    ck.check("自动恢复 toast（1.2s 延迟事件驱动）", await waitToast(page, "已恢复现场（tmux work", 9000), "");
     // 自动恢复链路：补史 + attach 回显。重连之后是一个**新 shell**（旧连接上的 tmux
     // 客户端随连接一起没了），所以是首次 attach——旧实现「此刻接着什么」的记录跨重连
     // 不清，重连后照样下发 switch-client，对着没有客户端的 shell 切（feed 合帧有百 ms

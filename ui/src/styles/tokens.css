@@ -1,0 +1,363 @@
+/* ---- 内置可变字体（2026-10-11 主题色板批次，OFL 许可）----
+   Windows 系统栈（Segoe UI/雅黑）的「工具味」是观感来源之一；Inter 管全部拉丁
+   正文，CJK 落 MiSans VF（uni-range 分片，main.tsx 注册）。JetBrains Mono 子集
+   只用于 UI 等宽文本（命令/路径）——该子集 229 字形**不含制表符**；终端另内置
+   全量 JetBrains Mono（官方发行版静态字重，1182 字形含框线/箭头/powerline，OFL
+   见 jetbrains-mono-full-LICENSE），家族名 "JetBrains Mono Term" 只进 makeTerm
+   终端栈——框线/半格块必须由同一等宽字体绘制，逐字形回退系统字体会混排错位。 */
+@font-face {
+  font-family: "Inter";
+  src: url("../assets/fonts/inter-var.woff2") format("woff2");
+  font-weight: 100 900; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../assets/fonts/jetbrains-mono-var.woff2") format("woff2");
+  font-weight: 100 800; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono Term";
+  src: url("../assets/fonts/jetbrains-mono-full-Regular.woff2") format("woff2");
+  font-weight: 100 500; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono Term";
+  src: url("../assets/fonts/jetbrains-mono-full-Bold.woff2") format("woff2");
+  font-weight: 600 800; font-style: normal; font-display: swap;
+}
+/* ---- Maple Mono CN（2026-10-23 字体轮，OFL 1.1 见 maple-mono-cn-LICENSE）----
+   终端默认字体：圆润字形 + 全量 CJK 等宽（中文文件名/报错不再落到系统宋体）。
+   官方发行版子集（8611 字：GB2312 全表 + ASCII/标点/制表符/块元素/箭头/
+   powerline），两字重共 ~3.5MB。家族名 "Maple Mono CN Term" 只进终端栈，
+   与 "JetBrains Mono Term" 同工艺；框线/块元素走字体字形（xterm 6.1 已移除
+   customGlyphs 选项，避免 WebView2 155 连排几何绘制缺格）。 */
+@font-face {
+  font-family: "Maple Mono CN Term";
+  src: url("../assets/fonts/maple-mono-cn-Regular.woff2") format("woff2");
+  font-weight: 100 500; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "Maple Mono CN Term";
+  src: url("../assets/fonts/maple-mono-cn-Bold.woff2") format("woff2");
+  font-weight: 600 800; font-style: normal; font-display: swap;
+}
+/* 用户反馈 #23：Maple Bold 的 CJK 字形 advance 与 Regular 不一致——粗体中文在
+   表格/日志对齐场景会横向串格（探针 A vs B：同一张表，Bold 版框线错位，Regular
+   版对齐）。粗体 CJK 改用 Regular 字模（仍等宽），拉丁/框线保留 Bold；别名家族
+   只声明 600–800 + CJK 区段，正常字重继续落 "Maple Mono CN Term" Regular。 */
+@font-face {
+  font-family: "Maple Mono CN CJK Bold";
+  src: url("../assets/fonts/maple-mono-cn-Regular.woff2") format("woff2");
+  font-weight: 600 800; font-style: normal; font-display: swap;
+  unicode-range: U+2E80-9FFF, U+3000-303F, U+FF00-FFEF;
+}
+/* 用户反馈 #20：圈号（①②③…）在 Maple/JetBrains 里缺字形，回落到 MiSans/PingFang
+   的 1em 宽字形；xterm 的 rescaleOverlappingGlyphs 会把宽于 1.5 格的字形横向压扁，
+   终端里就成了窄高椭圆。这里把圈号单独交给系统字体，并用 size-adjust 缩到 80%
+   （< 1.5 格阈值，保持正圆）；unicode-range 限定圈号区段，拉丁/中文/框线不受影响。 */
+@font-face {
+  font-family: "TinySSH Symbol Fallback";
+  src: local("PingFangSC-Regular"), local("PingFang SC Regular"),
+       local("Segoe UI Symbol"), local("Microsoft YaHei"),
+       local("Noto Sans Symbols 2"), local("Noto Sans Symbols"),
+       local("DejaVu Sans"), local("Arial Unicode MS");
+  font-weight: 100 900; font-style: normal; font-display: swap;
+  /* 只盖单格宽（East Asian Ambiguous）的圈号；㉑/㊱ 一类是全角两格，
+     xterm 不会压缩，继续交给原字体栈。 */
+  unicode-range: U+2460-24FF, U+2776-2793;
+  size-adjust: 80%;
+}
+/* 用户反馈 #41（「昇腾」的昇字比周围小一号，macOS 反馈）：两个原因叠加。
+   ① 内置 Maple/JetBrains/MiSans 三个终端字体都按 GB2312 裁字形，GBK 独有的常用字
+     （昇、喆、堃…）不在其中，整条栈里没有一族能画它；
+   ② mac 应用跑在 WKWebView（WebKit）：栈首 @font-face「TinySSH Symbol Fallback」
+     的 unicode-range 只含圈号、却带 size-adjust:80%，WebKit 会把这份 80% 缩放套到
+     「全栈都匹配不到」的汉字上——探针实测旧栈 昇 39.5 / 腾 51.2 = 0.77、堃/者 0.76，
+     正是截图里的「小一号」（Chromium 按 unicode-range 正确跳过该面，所以桌面 demo
+     与 Chrome 不复现，这也是 spec 95 在 Chrome 里修不修都过、必须在 WebKit 里验的
+     原因）。
+   修复：给终端两条只接 CJK 的回退面——Mac 苹方/冬青原尺（实测 96–98%），Windows
+   雅黑 size-adjust:126%（GBK 独有字在雅黑上同样偏小，一并补足）。插在 MiSans 之后、
+   系统字体之前，这些字就命中专用面，不再落到符号面的 80% 缩放上（WebKit 复测
+   昇/腾 0.96、堃/者 0.95）。Mac 面排前：装了 Office 雅黑的 mac 也优先拿原生苹方
+   （用户认可「系统等宽」的观感），Win 面在 mac 上因 local() 找不到雅黑自动让位。
+   两个家族分开声明并依次入栈——WebKit/Chromium 才按「前一族无此字形」逐族回退；
+   同族多 @font-face 会被后声明者覆盖。unicode-range 只接 CJK，拉丁/框线仍由前面的
+   等宽字体绘制。 */
+@font-face {
+  font-family: "TinySSH CJK Fallback Win";
+  src: local("Microsoft YaHei"), local("MicrosoftYaHei"), local("Microsoft YaHei UI");
+  font-weight: 100 900; font-style: normal; font-display: swap;
+  size-adjust: 126%;
+  unicode-range: U+2E80-9FFF, U+3000-303F, U+F900-FAFF, U+FF00-FFEF;
+}
+@font-face {
+  font-family: "TinySSH CJK Fallback Mac";
+  src: local("PingFangSC-Regular"), local("PingFang SC Regular"),
+       local("HiraginoSansGB-W3"), local("Hiragino Sans GB W3");
+  font-weight: 100 900; font-style: normal; font-display: swap;
+  unicode-range: U+2E80-9FFF, U+3000-303F, U+F900-FAFF, U+FF00-FFEF;
+}
+:root {
+  /* UX 现代化改版（2026-10-10，docs/ux 台账 §4 同日登记）：石墨蓝基座 + 半透明描边 +
+     集中一处的高饱和 cyan accent——深浅两套色板全部经 WCAG 脚本复验（文本档 ≥4.5:1，
+     装饰 dim 档 ≥3:1，与历史 R40/R41 判据同口径）。Surface 四级层次：bg（最深，输入井）
+     < panel（chrome 带）< panel2（浮起卡片/对话框）< panel3（hover 提亮）。
+     描边改白/黑 alpha（随主题自适应），不再用实色蓝灰。
+     主题色板批次（2026-10-11）：①认知色 alpha 层改 color-mix 派生——各色板只写实色，
+     淡底/描边/光晕自动随 accent/danger/warn/ok 走（石墨两态数值与原 rgba 一致）；
+     ②--grad-a/b 品牌渐变对（主按钮 135° 渐变，两端对 --on-accent 均 ≥4.5:1，随板覆写）；
+     ③--mono UI 等宽栈。色板实体块在文件尾（[data-theme]×[data-chrome] 显式双条件）。 */
+  /* 界面字号倍率（KI-024）：设置 → 外观 → 界面字号写根内联变量；此处只是
+     scale=1 的兜底值，让所有 calc(Npx * var(--ui-font-scale)) 在未设置时成立 */
+  --ui-font-scale: 1;
+  /* 界面密度（#24）：四条 chrome 的固定高度；紧凑档由 :root[data-density] 覆盖。
+     只压条带高度，不改字号/图标/终端字号，也不隐藏入口。 */
+  /* #30：标题区 44→38，把 6px 还给终端（只压条带高度，字号/图标/命中域不变；
+     Windows 自绘控件 align-self:stretch 随行收缩，macOS Overlay 红绿灯是系统定位不受影响） */
+  --chrome-title-h: 38px;
+  --chrome-tabs-h: 34px;
+  --chrome-toolbar-h: 32px;
+  --chrome-status-h: 26px;
+  /* 动效词汇（2026-11-12 视觉品质轮）：面板/卡片/消息入场的统一节奏。
+     只动 transform/opacity（合成器层，不触发重排——与 #22 的后台合批降频不冲突）；
+     eink 与系统「减少动态效果」各有全局 !important 门统一铲平，无需逐类补丁。 */
+  --motion-in: 0.16s;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --bg: #0a0e14;
+  --panel: #0f141c;
+  --panel2: #151c26;
+  --panel3: #1c2532;
+  /* 子窗口卡片外壳：比终端内部的 --bg 略向 panel 靠一档，只露在标题栏、
+     内边距和焦点框周围；内部 xterm 仍是 --bg，形成轻微两层感。 */
+  --pane-shell: color-mix(in srgb, var(--panel) 55%, var(--bg));
+  --border: rgba(255, 255, 255, 0.08);
+  --text: #dbe2ec;
+  --text-sub: #94a5b8;
+  /* 辅助文字档（2026-11 对比度修正）：旧值 #5e7188 实测 --bg 3.86 / --panel 3.69 /
+     --panel2 3.42，10–11px 小号辅助文字低于 AA 4.5:1；提亮到 #7c8fa6 后实测
+     --bg 5.84 / --panel 5.57 / --panel2 5.17 / --panel3 4.66（全部 ≥4.5），
+     仍明显弱于 --text-sub（--panel 7.33）与 --text（14.16），层级感保留。 */
+  --dim: #7c8fa6;
+  --accent: #3ec3d3;
+  --danger: #e57773;
+  --ok: #72c795;
+  --warn: #e0af68;
+  /* 警告正文专用档（历史 R40 F3 判据保留）：深色同 --warn（panel 上 9.2:1）。 */
+  --warn-text: #e0af68;
+  /* 自主模式横幅底（App 内联 var(--warn-bg)）：panel2 上混 warn 的着色档，不再用
+     深棕 #4a3208 兜底（浅色下是突兀黑块）。8%/14% 由 wcag-themes.mjs 全矩阵反算，
+     warn/warn-text 文字对混合底仍 ≥4.5:1；边框档供需要实线描边的警示面复用。 */
+  --warn-bg: color-mix(in srgb, var(--warn) 8%, var(--panel2));
+  --warn-border: color-mix(in srgb, var(--warn) 55%, transparent);
+  /* 输入控件常态描边（非文本 UI 判据 ≥3:1）：text 56% alpha 叠在 --bg 井底上，
+     对 bg/panel/panel2/panel3 实测最紧 3.01:1；焦点态仍走 accent 环，不参与弱化 */
+  --control-border: color-mix(in srgb, var(--text) 56%, transparent);
+  /* panel3 提亮底上的 accent 正文专用档（历史 R41 L2 判据保留）：深色 8.1:1。 */
+  --accent-text: #5fcbd8;
+  /* 主题④轮拆档：--accent=可读身份色（文本/描边/软底派生源，对 bg/panel ≥4.5）；
+     --accent-fill=鲜艳填充档（按钮底/指示件，只对 --on-accent 与 bg≥3 负责）——
+     此前两职合一，浅色 chrome 的 accent 被文本判据压暗（深海 #4c8dff→#2464ad 之类），
+     拆档后填充回归鲜艳亮色；默认别名随板级联（var 在消费元素处解析），亮色族按需覆写实值 */
+  --accent-fill: var(--accent);
+  /* fill hover：白字系随浅色惯例加深，墨字系（霓虹亮）提亮——各自保 on-accent ≥4.5 */
+  --accent-fill-hover: var(--accent-hover);
+  /* hover：深色提亮 / 浅色加深（浅色白字按钮 hover 加深才保 ≥4.5:1） */
+  --accent-hover: #5cd0de;
+  --danger-hover: #ef8d89;
+  --warn-hover: #e8bd7d;
+  --border-hover: rgba(255, 255, 255, 0.17);
+  /* 彩色底对比文字 / alpha 混合层 / 遮罩与阴影——浅色 chrome 按色板覆写 */
+  --on-accent: #062226;
+  --on-danger: #2a1010;
+  --on-warn: #251b06;
+  --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
+  --accent-ring: color-mix(in srgb, var(--accent) 22%, transparent);
+  /* 终端选区（可达性轮）：xterm 的 selectionForeground 会覆盖单元格前景，故选中文字
+     用「正文色向白/黑再走一步」的实色（深色提亮、浅色压暗），选区底为 accent 混终端底
+     ——深色 30%（失焦 12%）、浅色 22%（失焦 8%）。全 36 态选中文字对选区底 ≥4.5:1
+     （wcag-themes.mjs 门），失焦底明显降级且与激活态可区分。 */
+  --term-sel-ink: #ffffff;
+  --term-sel-fg: color-mix(in srgb, var(--text) 60%, var(--term-sel-ink));
+  --term-sel-bg: color-mix(in srgb, var(--accent) 30%, var(--bg));
+  --term-sel-inactive: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  --accent-glow: color-mix(in srgb, var(--accent) 35%, transparent);
+  --accent-line: color-mix(in srgb, var(--accent) 45%, transparent);
+  --danger-soft: color-mix(in srgb, var(--danger) 12%, transparent);
+  --danger-soft-hover: color-mix(in srgb, var(--danger) 15%, transparent);
+  --danger-ring: color-mix(in srgb, var(--danger) 20%, transparent);
+  --danger-line: color-mix(in srgb, var(--danger) 55%, transparent);
+  /* 认知色淡底/描边收进 token（历史 T38 判据保留）——组件级 rgba 无法随主题 */
+  --warn-soft: color-mix(in srgb, var(--warn) 9%, transparent);
+  --warn-ring: color-mix(in srgb, var(--warn) 26%, transparent);
+  --warn-line: color-mix(in srgb, var(--warn) 42%, transparent);
+  --ok-soft: color-mix(in srgb, var(--ok) 8%, transparent);
+  --ok-line: color-mix(in srgb, var(--ok) 32%, transparent);
+  --danger-faint: color-mix(in srgb, var(--danger) 7%, transparent);
+  /* 静默钮/菜单项的中性交互底（按钮美化轮）：正文色低比例混透明——深色面是提亮
+     一档、浅色面是加深一档，随每个色板×深浅自动成立，无需逐板覆写 */
+  --quiet-hover: color-mix(in srgb, var(--text) 9%, transparent);
+  --quiet-focus: color-mix(in srgb, var(--text) 14%, transparent); /* 键盘焦点浓一档：浅色/墨水屏下 9% 作唯一焦点指示偏淡 */
+  --blue: #82a7f0;
+  /* focus.ring：键盘焦点环独立 token（与 accent 区分） */
+  --focus: #8ab4ff;
+  --glass: rgba(12, 17, 24, 0.78);
+  --mask: rgba(4, 7, 12, 0.60);
+  --mask-plain: rgba(0, 0, 0, 0.50);
+  --scrim: rgba(8, 12, 18, 0.75);
+  --dead-scrim: rgba(6, 9, 13, 0.50);
+  --shadow-soft: rgba(0, 0, 0, 0.38);
+  --shadow-pop: rgba(0, 0, 0, 0.50);
+  --shadow-dialog: rgba(0, 0, 0, 0.55);
+  --mark-grad: linear-gradient(160deg, #10333b, #10161f);
+  --grad-a: #5fcbd8;
+  --grad-b: #3ec3d3;
+  --mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, "Cascadia Mono", "MiSans VF", "Microsoft YaHei", monospace;
+
+  /* 视觉升级底座：几何与浮层的单一入口。第一批只做等值归并，
+     不改四条 chrome、标签、终端子视图或移动端命中区的既有尺寸。 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --radius-control: 8px;
+  --radius-menu: 10px;
+  --radius-dialog: 12px;
+  --motion-fast: 0.12s;
+  /* 完整阴影令牌：--shadow-soft/pop/dialog 仍只负责颜色，eink 全局门可一并铲平。 */
+  --shadow-control: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 1px 2px var(--shadow-soft);
+  --shadow-menu: 0 2px 6px var(--shadow-soft), 0 12px 32px var(--shadow-pop);
+  --shadow-popover: 0 2px 6px var(--shadow-soft), 0 16px 40px var(--shadow-pop);
+  --shadow-modal: 0 4px 10px var(--shadow-soft), 0 24px 64px var(--shadow-dialog);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #1d1f22; --ansi-1: #c76963; --ansi-2: #4e9352; --ansi-3: #9b8316;
+  --ansi-4: #3b8ac7; --ansi-5: #a471ba; --ansi-6: #009494; --ansi-7: #86898e;
+  --ansi-8: #3c4148; --ansi-9: #e57670; --ansi-10: #56a85b; --ansi-11: #b29503;
+  --ansi-12: #3e9de5; --ansi-13: #bc80d6; --ansi-14: #0ca8a8; --ansi-15: #f2f3f6;}
+
+/* 根元素 color-scheme（KI-060）：滚动条、表单原生控件与系统栏图标的默认明暗语义
+   跟随应用深浅（应用浅色而系统深色时不再出现纯白图标/深色滚动条）。首帧
+   data-chrome 由 theme-boot.js 在 CSS 生效前写好，这里只声明语义，不另加 JS。 */
+:root[data-chrome="dark"] { color-scheme: dark; }
+:root[data-chrome="light"] { color-scheme: light; }
+
+/* ---- 浅色 chrome（R27：应用外观三态 system/dark/light，与终端配色解耦）----
+   色板要点：accent/danger/ok/warn 全部深化到浅底 4.5:1 上下；彩色按钮文字换白；
+   遮罩/玻璃/阴影换浅色系；hover 一律**加深**（浅色白字按钮 hover 提亮会跌破 4.5:1）；
+   深色现值不在此处出现，未列出的变量继承 ：root。 */
+:root[data-chrome="light"] {
+  --bg: #eef1f5;
+  --panel: #f7f9fb;
+  --panel2: #ffffff;
+  --panel3: #eceff4;
+  --border: rgba(13, 32, 44, 0.10);
+  --text: #1f2933;
+  --text-sub: #52616f;
+  /* 浅色辅助文字档：现值实测 --bg 4.69 / --panel 5.03 / --panel2 5.31 /
+     --panel3 4.61，已满足 AA 4.5:1 且弱于 --text-sub（--panel 6.03），无需调整。 */
+  --dim: #5f6d7a;
+  --focus: #255cc4;
+  --accent: #0a7280;
+  --accent-hover: #085e68;
+  /* 浅色 danger/warn 加深一档（wcag-themes.mjs）：原值在 danger-soft/warn-soft
+     淡底上（notice-bar/st-state 胶囊）实算 4.37/4.48:1 < AA，加深后全部 ≥4.5 */
+  --danger: #b83e42;
+  --danger-hover: #a23437;
+  --ok: #25764a;
+  --warn: #856209;
+  --warn-text: #856209;
+  --accent-text: #0a7280;
+  --warn-hover: #73550b;
+  /* 浅色横幅底：白 panel2 上混深 warn 才显色；14% 是 warn/warn-text 仍 ≥4.5:1 的上限档 */
+  --warn-bg: color-mix(in srgb, var(--warn) 14%, var(--panel2));
+  /* 浅色 input 井底比 panel 更深，描边须更浓才保 3:1：78% alpha 最紧 3.02:1 */
+  --control-border: color-mix(in srgb, var(--text) 78%, transparent);
+  --blue: #2d6cb5;
+  --border-hover: rgba(13, 32, 44, 0.20);
+  --on-accent: #ffffff;
+  --on-danger: #ffffff;
+  --on-warn: #ffffff;
+  /* 浅色专属 alpha 档（与 :root 深色档百分比不同的才覆写，全部 color-mix 派生随板走） */
+  --accent-ring: color-mix(in srgb, var(--accent) 20%, transparent);
+  /* 浅色终端选区：正文压暗一档（≥4.5:1），选区底 22%、失焦 8%（见 :root 注释） */
+  --term-sel-ink: #000000;
+  --term-sel-fg: color-mix(in srgb, var(--text) 50%, var(--term-sel-ink));
+  --term-sel-bg: color-mix(in srgb, var(--accent) 22%, var(--bg));
+  --term-sel-inactive: color-mix(in srgb, var(--accent) 8%, var(--bg));
+  --accent-glow: color-mix(in srgb, var(--accent) 28%, transparent);
+  --accent-line: color-mix(in srgb, var(--accent) 40%, transparent);
+  --danger-soft: color-mix(in srgb, var(--danger) 10%, transparent);
+  --danger-soft-hover: color-mix(in srgb, var(--danger) 14%, transparent);
+  --danger-ring: color-mix(in srgb, var(--danger) 18%, transparent);
+  --danger-line: color-mix(in srgb, var(--danger) 45%, transparent);
+  --warn-soft: color-mix(in srgb, var(--warn) 10%, transparent);
+  --warn-ring: color-mix(in srgb, var(--warn) 28%, transparent);
+  --warn-line: color-mix(in srgb, var(--warn) 45%, transparent);
+  --ok-line: color-mix(in srgb, var(--ok) 35%, transparent);
+  --glass: rgba(255, 255, 255, 0.85);
+  --mask: rgba(24, 38, 52, 0.40);
+  --mask-plain: rgba(24, 38, 52, 0.40);
+  --scrim: rgba(244, 247, 250, 0.85);
+  --dead-scrim: rgba(24, 38, 52, 0.35);
+  --shadow-soft: rgba(20, 40, 60, 0.10);
+  --shadow-pop: rgba(20, 40, 60, 0.14);
+  --shadow-dialog: rgba(20, 40, 60, 0.18);
+  --mark-grad: linear-gradient(160deg, #d9f0f2, #ffffff);
+  --grad-a: #0a7280;
+  --grad-b: #085e68;
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #5e6165; --ansi-1: #a24944; --ansi-2: #2c7232; --ansi-3: #776301;
+  --ansi-4: #1169a3; --ansi-5: #825197; --ansi-6: #057070; --ansi-7: #d6d8db;
+  --ansi-8: #626972; --ansi-9: #98312f; --ansi-10: #066319; --ansi-11: #655405;
+  --ansi-12: #02598d; --ansi-13: #763c8d; --ansi-14: #005f5f; --ansi-15: #fbfcfd;}
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  /* UX 五轮：中文主力 = 内置 MiSans VF（uni-range 分片，main.tsx 先于本文件注册）——
+     Windows 下中文回退微软雅黑是「土」观感的主因；Inter 管拉丁，MiSans 只接 CJK
+     与 Inter 未覆盖字形，系统栈只做兜底（栈序对齐 tiny-worker） */
+  font-family: "Inter", "MiSans VF", -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  /* 字体档（字体消糊轮）：13.5px 分数基准 + 0.01em 微字距是 Chromium 亚像素糊的
+     主因（A/B 实测）。改 14px 整数基准 + 去字距 + 行高 1.5；字重 430 比默认 400
+     稍实——Inter(100-900) 与 MiSans VF 双变量字体都真实生效，非合成加粗 */
+  /* 界面字号档（KI-024）：只缩放 UI 文字。全部 UI 的 font-size 都写成
+     calc(Npx * var(--ui-font-scale))，设置 → 外观 → 界面字号改这一个变量；
+     图标/内边距/行高不缩放（见 ui-scale.ts）。终端字号仍是 xterm 独立设置。 */
+  font-size: calc(14px * var(--ui-font-scale));
+  line-height: 1.5;
+  letter-spacing: normal;
+  font-weight: 430;
+  -webkit-font-smoothing: antialiased;
+}
+::selection { background: var(--accent-ring); }
+/* 细滚动条：桌面工具审美——thumb 用 panel3 融入底色，hover 提一档 */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb {
+  background: var(--panel3); border-radius: 8px;
+  border: 3px solid transparent; background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--border-hover); background-clip: padding-box; border: 3px solid transparent; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; }
+/* T38 审核：层级字号工具类 .label-xs/.label-sm/.label-base/.label-md 全库无引用，删除 */
+/* 界面密度紧凑档（#24）：非全屏矮窗给终端多留纵向空间——标题 38→32、
+   标签 34→28、会话工具栏 32→28、状态条 26→22。药丸同步压到 18px，
+   关闭钮与重命名框一并缩小，入口一个不少；专注模式仍是全隐藏档。 */
+:root[data-density="compact"] {
+  --chrome-title-h: 32px;
+  --chrome-tabs-h: 28px;
+  --chrome-toolbar-h: 28px;
+  --chrome-status-h: 22px;
+}
+:root[data-density="compact"] .titlebar,
+:root[data-density="compact"] .session-toolbar,
+:root[data-density="compact"] .statusbar { padding-left: 8px; padding-right: 8px; }
+:root[data-density="compact"] .tabbar-row { padding: 0 8px; }
+:root[data-density="compact"] .tabbar { padding: 0 2px; }
+:root[data-density="compact"] .tab { height: 18px; border-radius: 9px; }
+:root[data-density="compact"] .tab-x { width: 16px; height: 16px; }
+:root[data-density="compact"] .tab-rename { height: 16px; }

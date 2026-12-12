@@ -147,7 +147,18 @@ module.exports = {
     // WKWebView 只认 -webkit-user-select（无前缀写法在 WebKit 下整条被忽略）：
     // 缺前缀时标签按住拖动会先划选文字、桌面应用退化成网页。CSS 侧由静态扫描兜底，
     // 运行时再确认标签确实不可选中、拖拽结束后没有残留选区。
-    const cssText = await page.evaluate(async () => (await import("/src/styles.css?raw")).default);
+    const cssText = await page.evaluate(async () => {
+      const load = async (url) => {
+        const raw = (await import(url + "?raw")).default;
+        const imports = [...raw.matchAll(/^\s*@import\s+(?:url\(\s*)?["']([^"']+)["']\s*\)?\s*;\s*$/gm)];
+        if (imports.length === 0) return raw;
+        const parts = await Promise.all(
+          imports.map((m) => load(new URL(m[1], location.origin + url).pathname))
+        );
+        return parts.join("\n") + "\n" + raw;
+      };
+      return load("/src/styles.css");
+    });
     const bareUserSelect = cssText.replace(/\/\*[\s\S]*?\*\//g, "")
       .split("\n").filter((l) => l.includes("user-select:") && !l.includes("-webkit-user-select:"));
     const noSelect = await page.evaluate(() =>
