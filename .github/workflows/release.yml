@@ -663,6 +663,8 @@ jobs:
       - name: 构建 stripped tinyssh-sessiond（A0 + Route B remote-screen）并校验 ≤5 MiB 体积门
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          TINYSSH_SESSIOND_SIGNING_KEY: ${{ secrets.TINYSSH_SESSIOND_SIGNING_KEY }}
+          TINYSSH_SESSIOND_KEY_ID: ${{ secrets.TINYSSH_SESSIOND_KEY_ID }}
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -688,8 +690,14 @@ jobs:
               exit 1
             fi
             # 生成与 core-session::manifest::DaemonManifest 严格对齐的 canonical JSON 清单（TDD §6）
+            # 若配置了 TINYSSH_SESSIOND_SIGNING_KEY（Ed25519 PKCS8 PEM），同步生成 64B 原始 Ed25519 签名 .manifest.json.sig
             node -e '
               const fs = require("fs");
+              const crypto = require("crypto");
+              const signPem = (process.env.TINYSSH_SESSIOND_SIGNING_KEY || "").trim();
+              const keyId = signPem
+                ? ((process.env.TINYSSH_SESSIOND_KEY_ID || "").trim() || "tinyssh-sessiond-release-2026-v1")
+                : "tinyssh-sessiond-release-unsigned";
               const manifest = {
                 schema_version: 1,
                 version: process.env.VER,
@@ -702,9 +710,17 @@ jobs:
                 min_protocol_major: 2,
                 max_protocol_major: 2,
                 build_commit: process.env.GITHUB_SHA,
-                key_id: "tinyssh-sessiond-release-unsigned"
+                key_id: keyId
               };
-              fs.writeFileSync(process.argv[4] + ".manifest.json", JSON.stringify(manifest, null, 2) + "\n");
+              const raw = Buffer.from(JSON.stringify(manifest, null, 2) + "\n", "utf8");
+              const manifestPath = process.argv[4] + ".manifest.json";
+              fs.writeFileSync(manifestPath, raw);
+              if (signPem) {
+                const keyObj = crypto.createPrivateKey(signPem);
+                const sig = crypto.sign(null, raw, keyObj);
+                fs.writeFileSync(manifestPath + ".sig", sig);
+                console.log("Signed", manifestPath, "with key_id=" + keyId, "(" + sig.length + "B Ed25519)");
+              }
             ' "$ARCH" "$SIZE" "$SHA" "$BIN"
           done
           ls -lh dist/

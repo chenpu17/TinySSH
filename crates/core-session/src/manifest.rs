@@ -6,6 +6,9 @@
 //! 3. Check target OS / arch / ABI compatibility and anti-downgrade `release_seq`.
 //! 4. Verify actual binary artifact length and SHA-256 hash before any remote upload or install.
 
+use std::collections::HashMap;
+
+use ed25519_dalek::{Signature, VerifyingKey};
 use remote_protocol::preface::negotiate_major;
 use remote_protocol::{MAX_SUPPORTED_MAJOR, MIN_SUPPORTED_MAJOR};
 use session_api::DaemonManifest;
@@ -90,6 +93,75 @@ pub trait ManifestSignatureVerifier: Send + Sync {
         raw_manifest_bytes: &[u8],
         signature: &[u8],
     ) -> Result<(), String>;
+}
+
+/// Production Ed25519 manifest signature verifier supporting multi-key rotation by `key_id`.
+///
+/// Uses `VerifyingKey::verify_strict` over raw canonical `.manifest.json` bytes and rejects:
+/// - Unknown / revoked `key_id`
+/// - Signature length != 64 bytes
+/// - Any malleable or invalid Ed25519 signature
+#[derive(Debug, Clone, Default)]
+pub struct Ed25519ManifestVerifier {
+    keys: HashMap<String, VerifyingKey>,
+}
+
+impl Ed25519ManifestVerifier {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a trusted 32-byte Ed25519 public key (64-char hex) under `key_id`.
+    pub fn add_hex_key(
+        &mut self,
+        key_id: impl Into<String>,
+        pubkey_hex: &str,
+    ) -> Result<(), String> {
+        let bytes = hex::decode(pubkey_hex.trim())
+            .map_err(|e| format!("invalid hex ed25519 public key: {e}"))?;
+        let arr: [u8; 32] = bytes.try_into().map_err(|_| {
+            "ed25519 public key must be exactly 32 bytes (64 hex chars)".to_string()
+        })?;
+        let vk = VerifyingKey::from_bytes(&arr)
+            .map_err(|e| format!("invalid ed25519 public key point: {e}"))?;
+        self.keys.insert(key_id.into(), vk);
+        Ok(())
+    }
+
+    pub fn from_hex_keys(entries: &[(&str, &str)]) -> Result<Self, String> {
+        let mut out = Self::new();
+        for (id, hex_pk) in entries {
+            out.add_hex_key(*id, hex_pk)?;
+        }
+        Ok(out)
+    }
+
+    pub fn key_count(&self) -> usize {
+        self.keys.len()
+    }
+}
+
+impl ManifestSignatureVerifier for Ed25519ManifestVerifier {
+    fn verify(
+        &self,
+        key_id: &str,
+        raw_manifest_bytes: &[u8],
+        signature: &[u8],
+    ) -> Result<(), String> {
+        let vk = self
+            .keys
+            .get(key_id)
+            .ok_or_else(|| format!("untrusted or unknown key_id: {key_id}"))?;
+        let sig_bytes: [u8; 64] = signature.try_into().map_err(|_| {
+            format!(
+                "invalid Ed25519 signature length {} (expected 64)",
+                signature.len()
+            )
+        })?;
+        let sig = Signature::from_bytes(&sig_bytes);
+        vk.verify_strict(raw_manifest_bytes, &sig)
+            .map_err(|e| format!("Ed25519 signature verification failed: {e}"))
+    }
 }
 
 /// Verify a signed `tinyssh-sessiond` manifest and local binary payload in strict TDD §6 order.
@@ -283,6 +355,70 @@ mod tests {
         assert!(matches!(
             verify_manifest_and_artifact(&raw, &sig, &verifier, &target, 10, &tampered),
             Err(ManifestError::ArtifactHashMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn ed25519_manifest_verifier_cryptographic_verification_and_key_rotation() {
+        use ed25519_dalek::{Signer, SigningKey};
+
+        let sk1 = SigningKey::from_bytes(&[0x11u8; 32]);
+        let sk2 = SigningKey::from_bytes(&[0x22u8; 32]);
+        let pk1_hex = hex::encode(sk1.verifying_key().to_bytes());
+        let pk2_hex = hex::encode(sk2.verifying_key().to_bytes());
+
+        let verifier = Ed25519ManifestVerifier::from_hex_keys(&[
+            ("tinyssh-2026-k1", &pk1_hex),
+            ("tinyssh-2026-k2", &pk2_hex),
+        ])
+        .unwrap();
+        assert_eq!(verifier.key_count(), 2);
+
+        let artifact = b"ELF-ed25519-signed-tinyssh-sessiond";
+        let sha256 = hex::encode(Sha256::digest(artifact));
+        let target = TargetPlatform::new("linux", "aarch64", "musl");
+
+        let manifest = DaemonManifest {
+            schema_version: 1,
+            version: "2.0.0".into(),
+            release_seq: 1,
+            target_os: "linux".into(),
+            target_arch: "aarch64".into(),
+            abi: "musl".into(),
+            size_bytes: artifact.len() as u64,
+            sha256,
+            min_protocol_major: 2,
+            max_protocol_major: 2,
+            build_commit: "4f5e8e3".into(),
+            key_id: "tinyssh-2026-k2".into(),
+        };
+        let raw = serde_json::to_vec(&manifest).unwrap();
+        let sig = sk2.sign(&raw).to_bytes();
+
+        // Valid Ed25519 signature under rotated key k2 passes
+        let ok = verify_manifest_and_artifact(&raw, &sig, &verifier, &target, 1, artifact)
+            .expect("valid Ed25519 signature must pass");
+        assert_eq!(ok.key_id, "tinyssh-2026-k2");
+
+        // Wrong key (signed by k1 while manifest claims k2) rejected
+        let wrong_sig = sk1.sign(&raw).to_bytes();
+        assert!(matches!(
+            verify_manifest_and_artifact(&raw, &wrong_sig, &verifier, &target, 1, artifact),
+            Err(ManifestError::InvalidSignature { .. })
+        ));
+
+        // 1-bit tampered raw manifest rejected
+        let mut tampered_raw = raw.clone();
+        tampered_raw[5] ^= 0x01;
+        assert!(
+            verify_manifest_and_artifact(&tampered_raw, &sig, &verifier, &target, 1, artifact)
+                .is_err()
+        );
+
+        // Truncated signature rejected
+        assert!(matches!(
+            verify_manifest_and_artifact(&raw, &sig[..63], &verifier, &target, 1, artifact),
+            Err(ManifestError::InvalidSignature { .. })
         ));
     }
 }

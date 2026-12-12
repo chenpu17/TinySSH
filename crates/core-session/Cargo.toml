@@ -20,6 +20,7 @@ tinyssh-platform-api = { workspace = true }
 tinyssh-vault = { workspace = true }
 zeroize = { workspace = true }
 sha2 = { workspace = true }
+ed25519-dalek = { workspace = true }
 hex = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
