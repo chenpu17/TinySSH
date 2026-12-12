@@ -65,7 +65,7 @@ export function Welcome({
     <div className="welcome">
       <div className="welcome-box">
         <div className="welcome-mark"><IconTerminal size={26} /></div>
-        <div className="welcome-title">TinySSH<span className="welcome-sub">{t("人机协同 SSH 工作台")}</span></div>
+        <div className="welcome-title">TinySSH<span className="welcome-sub">{t("原生持久 SSH 工作台")}</span></div>
         <div className="welcome-actions">
           <button onClick={() => { setShowAddHost(true); setShowImport(false); setShowQuickConnect(false); setEditingHost(null); setPrefillEntry(null); }}><IconPlus size={13} /> {t("添加主机")}</button>
           <button className="ghost" onClick={() => { setShowQuickConnect(true); setShowAddHost(false); setShowImport(false); }}><IconLink size={13} /> {t("快速连接")}</button>

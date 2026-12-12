@@ -1,0 +1,187 @@
+import { useMemo, useState } from "react";
+import type { BlockInfo } from "../adapter/wire";
+import { t } from "../i18n";
+import { foldOutputLines, formatTurnDuration, isTurnRunning } from "./types";
+
+export interface TurnCardProps {
+  block: BlockInfo;
+  index: number;
+  cwd: string | null;
+  onCopyCommand: (cmd: string) => void;
+  onCopyOutput: (out: string) => void;
+  onRerun: (cmd: string) => void;
+}
+
+export function TurnCard({
+  block,
+  index,
+  cwd,
+  onCopyCommand,
+  onCopyOutput,
+  onRerun,
+}: TurnCardProps) {
+  const [expanded, setExpanded] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filterQuery, setFilterQuery] = useState("");
+
+  const running = isTurnRunning(block);
+  const duration = useMemo(
+    () => formatTurnDuration(block.start, block.end),
+    [block.start, block.end],
+  );
+  const folded = useMemo(() => foldOutputLines(block.output), [block.output]);
+
+  const filteredLines = useMemo(() => {
+    if (!filterQuery.trim() || !block.output) return null;
+    const q = filterQuery.toLowerCase();
+    return block.output
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .filter((line) => line.toLowerCase().includes(q));
+  }, [block.output, filterQuery]);
+
+  const statusTone = running
+    ? "running"
+    : block.exit_code === 0
+      ? "ok"
+      : block.exit_code !== null
+        ? "err"
+        : "dim";
+
+  const statusText = running
+    ? t("运行中")
+    : block.exit_code === 0
+      ? `✓${duration ? ` ${duration}` : ""}`
+      : block.exit_code !== null
+        ? `✗ ${block.exit_code}${duration ? ` · ${duration}` : ""}`
+        : duration ?? t("已结束");
+
+  const hasOutput = block.output.trim().length > 0;
+
+  return (
+    <article
+      className={`sc-turn sc-turn-${statusTone}`}
+      data-testid="stream-turn-card"
+      data-turn-index={index}
+    >
+      <header className="sc-turn-head">
+        <span className="sc-turn-prompt" aria-hidden="true">❯</span>
+        <code className="sc-turn-cmd mono" title={block.command}>
+          {block.command || t("（交互命令）")}
+        </code>
+        <div className="sc-turn-meta">
+          {cwd && <span className="sc-turn-cwd mono" title={cwd}>{cwd}</span>}
+          <span className={`sc-turn-status sc-st-${statusTone} mono`}>{statusText}</span>
+        </div>
+        <div className="sc-turn-actions" role="toolbar" aria-label={t("回合操作")}>
+          {block.command && (
+            <>
+              <button
+                type="button"
+                className="ghost sc-act-btn"
+                title={t("复制命令")}
+                onClick={() => onCopyCommand(block.command)}
+              >{t("复制")}</button>
+              <button
+                type="button"
+                className="ghost sc-act-btn"
+                title={t("重新执行该命令")}
+                onClick={() => onRerun(block.command)}
+              >{t("重跑")}</button>
+            </>
+          )}
+          {hasOutput && (
+            <>
+              <button
+                type="button"
+                className="ghost sc-act-btn"
+                title={t("复制输出")}
+                onClick={() => onCopyOutput(block.output)}
+              >{t("输出")}</button>
+              <button
+                type="button"
+                className={"ghost sc-act-btn" + (filterOpen ? " on" : "")}
+                title={t("在块内搜索")}
+                onClick={() => {
+                  setFilterOpen((v) => !v);
+                  if (!expanded) setExpanded(true);
+                }}
+              >{t("搜索")}</button>
+            </>
+          )}
+        </div>
+      </header>
+
+      {filterOpen && hasOutput && (
+        <div className="sc-turn-filter">
+          <input
+            type="text"
+            className="sc-filter-input mono"
+            placeholder={t("过滤本回合输出行…")}
+            value={filterQuery}
+            onChange={(e) => setFilterQuery(e.target.value)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === "Escape") {
+                setFilterQuery("");
+                setFilterOpen(false);
+              }
+            }}
+          />
+          {filteredLines !== null && (
+            <span className="dim mono sc-filter-count">
+              {t("{0} 行匹配", filteredLines.length)}
+            </span>
+          )}
+        </div>
+      )}
+
+      {hasOutput ? (
+        <div className="sc-turn-body mono">
+          {block.output_truncated && (
+            <div className="sc-trunc-note">
+              {t("完整输出超出 8 KB 摘要上限，已保留末尾关键输出")}
+            </div>
+          )}
+          {filteredLines !== null ? (
+            <pre className="sc-pre">
+              {filteredLines.length > 0 ? filteredLines.join("\n") : t("无匹配行")}
+            </pre>
+          ) : folded.folded && !expanded ? (
+            <>
+              <pre className="sc-pre">{folded.headLines.join("\n")}</pre>
+              <button
+                type="button"
+                className="ghost sc-fold-bar"
+                data-testid="stream-turn-expand"
+                onClick={() => setExpanded(true)}
+              >
+                {t("… 省略中间 {0} 行 · 展开全部 {1} 行", folded.omitted, folded.totalLines)}
+              </button>
+              <pre className="sc-pre">{folded.tailLines.join("\n")}</pre>
+            </>
+          ) : (
+            <>
+              <pre className="sc-pre">{block.output.replace(/\r\n/g, "\n").replace(/\n$/, "")}</pre>
+              {folded.folded && expanded && (
+                <button
+                  type="button"
+                  className="ghost sc-fold-bar"
+                  onClick={() => setExpanded(false)}
+                >
+                  {t("收起中间 {0} 行", folded.omitted)}
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      ) : (
+        !running && (
+          <div className="sc-turn-empty dim">
+            {t("无文本输出")}
+          </div>
+        )
+      )}
+    </article>
+  );
+}

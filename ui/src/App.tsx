@@ -75,6 +75,9 @@ import type {
   TmuxWallRestoreItem,
   TmuxWallTarget,} from "./adapter/wire";
 import { MonitorView, type MonitorCardHost } from "./components/monitor-view";
+import { StreamConsole } from "./console/StreamConsole";
+import { ConnectionTimeline } from "./console/ConnectionTimeline";
+import type { ConsoleViewMode } from "./console/types";
 import { isMonitorPaused, setMonitorPaused as setStoreMonitorPaused, setMonEnabled, syncMonitorTargets } from "./monitor-store";
 import {
   IconSliders, IconPlus, IconX, IconChevronUp, IconChevronDown,
@@ -1702,22 +1705,49 @@ export default function App() {
       if (sidRef.current === s) setBlocksBusy(false);
     }
   }, []);
+  // ---- 2.0 双态流式命令终端（默认 classic，零侵入旧路径；切换至 stream 时复用
+  // read_blocks + OSC 133 即时推送，检测 DEC 1049 备用屏自动直通原生 xterm 画布）----
+  const [consoleModes, setConsoleModes] = useState<Record<string, ConsoleViewMode>>({});
+  const activeConsoleMode: ConsoleViewMode = (sid && consoleModes[sid]) || "classic";
+  const [streamAltScreen, setStreamAltScreen] = useState(false);
+  const toggleConsoleMode = useCallback(() => {
+    const s = sidRef.current;
+    if (!s) return;
+    setConsoleModes((prev) => ({
+      ...prev,
+      [s]: prev[s] === "stream" ? "classic" : "stream",
+    }));
+  }, []);
+
   useEffect(() => {
-    if (rightPanel !== "blocks") return;
+    if (rightPanel !== "blocks" && activeConsoleMode !== "stream") return;
     void loadBlocks();
-    const t = setInterval(() => void loadBlocks(), 5000);
-    return () => clearInterval(t);
-  }, [rightPanel, sid, loadBlocks]);
+    const timer = setInterval(() => void loadBlocks(), activeConsoleMode === "stream" ? 1500 : 5000);
+    return () => clearInterval(timer);
+  }, [rightPanel, activeConsoleMode, sid, loadBlocks]);
+  useEffect(() => {
+    if (activeConsoleMode !== "stream" || !sid) {
+      setStreamAltScreen(false);
+      return;
+    }
+    const checkAlt = () => {
+      const en = termsRef.current.get(sid);
+      setStreamAltScreen(en?.term.buffer.active.type === "alternate");
+    };
+    checkAlt();
+    const timer = setInterval(checkAlt, 250);
+    return () => clearInterval(timer);
+  }, [activeConsoleMode, sid]);
   // OSC 133 标记直达（makeTerm parser handler 经 ref 中转，handler 不随面板状态
-  // 重挂）：仅本会话焦点 + 面板打开 + term 在场时取数——块开/合瞬间上屏。
+  // 重挂）：仅本会话焦点 + 面板打开或流式视图激活 + term 在场时取数——块开/合瞬间上屏。
   const blocksActivityRef = useRef<(sid: string) => void>(() => {});
   useEffect(() => {
     blocksActivityRef.current = (bsid: string) => {
-      if (rightPanel !== "blocks" || sidRef.current !== bsid) return;
+      if ((rightPanel !== "blocks" && activeConsoleMode !== "stream") || sidRef.current !== bsid) return;
       if (!termsRef.current.has(bsid)) return;
       void loadBlocks();
     };
-  }, [rightPanel, loadBlocks]);
+  }, [rightPanel, activeConsoleMode, loadBlocks]);
   // 最近失败块（blocks 数组内下标；exit 已知且非 0）——「跳到最近失败」的高亮与跳转目标
   const blocksFailIdx = blocksList.reduce(
     (acc, b, i) => (b.exit_code !== null && b.exit_code !== 0 ? i : acc), -1);
@@ -3420,7 +3450,7 @@ export default function App() {
       const t = ev.target as HTMLElement | null;
       // tmux 面板格子自管焦点（xterm mousedown 聚焦本格）——不得被抢回主终端；面板分隔条
       // 同理（拖完/双击均分后的 click 冒泡到这里会把焦点从格子抢到主终端，接着打的字进错地方）
-      if (t?.closest?.(".term-search, .term-settings, .dead-overlay, .tmux-cell, .tmux-div")) return;
+      if (t?.closest?.(".term-search, .term-settings, .dead-overlay, .tmux-cell, .tmux-div, .sc-root, .conn-timeline-overlay")) return;
       xtermRef.current?.focus();
     };
     wrap.addEventListener("click", onFocus);
@@ -7050,7 +7080,7 @@ export default function App() {
   // macOS 窗口标题跟随当前会话主机（T16）；浏览器 demo 同步 document.title
   useEffect(() => {
     const cur = sessions.find((s) => s.id === sid);
-    const title = cur ? `${cur.host_name} — TinySSH` : t("TinySSH — 人机协同 SSH 工作台");
+    const title = cur ? `${cur.host_name} — TinySSH` : t("TinySSH — 原生持久 SSH 工作台");
     document.title = title;
     if (inTauri) void getCurrentWindow().setTitle(title).catch(() => {});
   }, [sid, sessions]);
@@ -10126,6 +10156,8 @@ export default function App() {
             isViewedElsewhere={(name) => tmuxViewedElsewhere(current, name)}
             renderTmuxQuick={!focusMode}
             onRefreshTmux={() => refreshTmuxList(current)}
+            consoleMode={activeConsoleMode}
+            onToggleConsoleMode={toggleConsoleMode}
           />
         )}
         <HostKeyDialog hk={hostKeyQueue[0]} hkDlgRef={hkDlgRef} decideHostKey={decideHostKey} restoring={!!restoring} cancelRestore={cancelRestore} />
@@ -10366,6 +10398,42 @@ export default function App() {
               );
             })()}
           </div>
+          {!sid && (() => {
+            const firstAttempt = Object.values(attempts)[0];
+            if (!firstAttempt) return null;
+            const hName = hosts.find((h) => h.id === firstAttempt.hostId)?.name ?? firstAttempt.hostId;
+            return (
+              <ConnectionTimeline
+                hostName={hName}
+                phase={firstAttempt.phase}
+                startedAt={Date.now()}
+                onCancel={() => {
+                  void invoke("cancel_connection", { attemptId: firstAttempt.attemptId }).catch(() => {});
+                }}
+              />
+            );
+          })()}
+          {current && !splitPanes && activeConsoleMode === "stream" && (
+            <StreamConsole
+              session={current}
+              blocks={blocksList}
+              cwd={currentCwd}
+              osc133Ready={blocksList.length > 0 || !!currentCwd}
+              isAltScreen={streamAltScreen}
+              onSubmitCommand={(cmd) => rerunCommand(current.id, cmd)}
+              onRerunCommand={(cmd) => rerunCommand(current.id, cmd)}
+              onCopyText={(text, label) => {
+                void copyBlock(text, label);
+              }}
+              onInterrupt={() => {
+                void invoke("send_keys", { sid: current.id, keys: "\x03" }).catch(() => {});
+              }}
+              onSwitchClassic={() => {
+                setConsoleModes((prev) => ({ ...prev, [current.id]: "classic" }));
+                termsRef.current.get(current.id)?.term.focus();
+              }}
+            />
+          )}
           <DisconnectedOverlay
             current={current}
             splitActive={!!splitPanes}

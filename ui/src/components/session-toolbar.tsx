@@ -77,6 +77,9 @@ export interface SessionToolbarProps {
   isViewedElsewhere?: (name: string) => boolean;
   /** 专注模式里工具栏整条隐藏，快接钮移到标签条渲染——此时这里不再重复挂载 */
   renderTmuxQuick?: boolean;
+  /** 2.0 双态流式终端视图模式（经典 ⇄ 流式命令回合） */
+  consoleMode?: "classic" | "stream";
+  onToggleConsoleMode?: () => void;
 }
 
 export function SessionToolbar({
@@ -92,6 +95,7 @@ export function SessionToolbar({
   tmuxCreateTarget, onTmuxCreateTarget,
   onTmuxCreateOpen, onTmuxCreateCancel, onTmuxCreateName, onTmuxCreateSubmit,
   paneNames, paneCapReached, splitActive, isViewedElsewhere, renderTmuxQuick = true,
+  consoleMode = "classic", onToggleConsoleMode,
 }: SessionToolbarProps) {
   // 工具菜单开合的收口（原内联 setToolsOpen(false) 同款）
   const closeTools = () => setToolsOpen(false);
@@ -111,6 +115,20 @@ export function SessionToolbar({
           title={current.state === "Reconfirming" ? reconfirmNote() : undefined}>{stateLabel(current.state).text}</span>
       </div>
       <span style={{ flex: 1 }} />
+      {sid && onToggleConsoleMode && !splitPanes && (
+        <button
+          type="button"
+          className={"ghost st-mode-toggle" + (consoleMode === "stream" ? " ts-open" : "")}
+          data-testid="console-mode-toggle"
+          aria-pressed={consoleMode === "stream"}
+          title={
+            consoleMode === "stream"
+              ? t("切换回经典终端视图")
+              : t("切换至流式命令回合视图（类对话卡片 + 现代输入栏；全屏 TUI 自动直通原生终端）")
+          }
+          onClick={onToggleConsoleMode}
+        >{consoleMode === "stream" ? t("流式视图") : t("经典终端")}</button>
+      )}
       {sid && (
         <button
           className={"ghost icon-btn" + (searchOpen ? " ts-open" : "")}

@@ -1,0 +1,519 @@
+/* ============================================================================
+   TinySSH 2.0 Hybrid Stream Console & Full-Lifecycle SSH Visual Upgrade
+   100% built on semantic Design Tokens (tokens.css / themes.css) — zero hardcoded
+   colors so all 18 themes, Quiet Forest eye-care, and E-Ink modes pass WCAG 4.5:1.
+   ============================================================================ */
+
+.sc-root {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+  transition: filter var(--motion-in) var(--ease-out);
+}
+
+.sc-root.sc-dimmed {
+  filter: saturate(0.45);
+}
+
+.sc-feed {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 20px 12px;
+}
+
+.sc-feed-inner {
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sc-banner-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  font-size: calc(12px * var(--ui-font-scale));
+  color: var(--text-sub);
+}
+
+.sc-load-older {
+  align-self: center;
+  font-size: calc(12px * var(--ui-font-scale));
+  color: var(--text-sub);
+  padding: 4px 12px;
+  border-radius: 999px;
+}
+
+.sc-empty {
+  margin: 48px auto 24px;
+  max-width: 560px;
+  text-align: center;
+  padding: 20px 24px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+
+.sc-empty-title {
+  font-size: calc(14px * var(--ui-font-scale));
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sc-empty-sub {
+  margin-top: 6px;
+  font-size: calc(12px * var(--ui-font-scale));
+  line-height: 1.6;
+}
+
+/* ---- Command Turn Card ---- */
+
+.sc-turn {
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  transition: border-color var(--motion-in) var(--ease-out);
+}
+
+.sc-turn:hover {
+  border-color: var(--border-hover);
+}
+
+.sc-turn-err {
+  border-color: var(--danger-line);
+}
+
+.sc-turn-running {
+  border-color: var(--accent-line);
+}
+
+.sc-turn-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  background: var(--panel2);
+  border-bottom: 1px solid var(--border);
+  min-height: 36px;
+}
+
+.sc-turn-prompt {
+  color: var(--accent-text);
+  font-weight: 700;
+  font-size: calc(13px * var(--ui-font-scale));
+  flex: none;
+}
+
+.sc-turn-cmd {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(12.5px * var(--ui-font-scale));
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sc-turn-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.sc-turn-cwd {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(11px * var(--ui-font-scale));
+  color: var(--dim);
+}
+
+.sc-turn-status {
+  font-size: calc(11px * var(--ui-font-scale));
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.sc-st-ok {
+  color: var(--ok);
+  background: var(--ok-soft);
+  border: 1px solid var(--ok-line);
+}
+
+.sc-st-err {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-line);
+}
+
+.sc-st-running {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+}
+
+.sc-st-dim {
+  color: var(--dim);
+  background: var(--panel3);
+  border: 1px solid var(--border);
+}
+
+.sc-turn-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  opacity: 0;
+  transition: opacity var(--motion-in) var(--ease-out);
+}
+
+.sc-turn:hover .sc-turn-actions,
+.sc-turn:focus-within .sc-turn-actions {
+  opacity: 1;
+}
+
+.sc-act-btn {
+  padding: 2px 6px;
+  font-size: calc(11px * var(--ui-font-scale));
+  border-radius: 5px;
+  color: var(--text-sub);
+}
+
+.sc-act-btn.on,
+.sc-act-btn:hover {
+  color: var(--accent-text);
+  background: var(--quiet-hover);
+}
+
+.sc-turn-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.sc-filter-input {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(12px * var(--ui-font-scale));
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--control-border);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.sc-filter-count {
+  font-size: calc(11px * var(--ui-font-scale));
+  white-space: nowrap;
+}
+
+.sc-turn-body {
+  padding: 10px 14px;
+  background: var(--panel);
+}
+
+.sc-trunc-note {
+  font-size: calc(11px * var(--ui-font-scale));
+  color: var(--warn-text);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-line);
+  border-radius: 6px;
+  padding: 4px 8px;
+  margin-bottom: 8px;
+}
+
+.sc-pre {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: calc(12.5px * var(--ui-font-scale));
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.sc-fold-bar {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin: 6px 0;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: calc(11.5px * var(--ui-font-scale));
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border: 1px dashed var(--accent-line);
+}
+
+.sc-turn-empty {
+  padding: 8px 14px;
+  font-size: calc(11.5px * var(--ui-font-scale));
+}
+
+.sc-scroll-bottom {
+  position: absolute;
+  right: 22px;
+  bottom: 118px;
+  z-index: 14;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: calc(11.5px * var(--ui-font-scale));
+  color: var(--text);
+  background: var(--panel2);
+  border: 1px solid var(--border-hover);
+  box-shadow: 0 2px 10px var(--shadow-soft);
+}
+
+/* ---- Modern Command Composer ---- */
+
+.sc-composer {
+  flex: none;
+  padding: 10px 20px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.sc-composer-ctx {
+  max-width: 960px;
+  margin: 0 auto 6px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: calc(11.5px * var(--ui-font-scale));
+}
+
+.sc-ctx-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.sc-ctx-dot.ok { background: var(--ok); }
+.sc-ctx-dot.err { background: var(--danger); }
+
+.sc-ctx-host {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.sc-ctx-cwd {
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-mode-chip,
+.sc-pill-btn {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: calc(11px * var(--ui-font-scale));
+}
+
+.sc-composer-box {
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--control-border);
+  transition: border-color var(--motion-in) var(--ease-out);
+}
+
+.sc-composer-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+
+.sc-composer-chevron {
+  display: none;
+}
+
+.sc-composer-input {
+  width: 100%;
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: calc(13px * var(--ui-font-scale));
+  line-height: 1.5;
+  max-height: 140px;
+}
+
+.sc-composer-input::placeholder {
+  color: var(--dim);
+}
+
+.sc-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sc-composer-hint {
+  font-size: calc(11px * var(--ui-font-scale));
+}
+
+.sc-send-btn {
+  padding: 4px 14px;
+  border-radius: 7px;
+  font-size: calc(12px * var(--ui-font-scale));
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--accent-fill);
+  border: 1px solid transparent;
+}
+
+.sc-send-btn:not(:disabled):hover {
+  background: var(--accent-fill-hover);
+}
+
+.sc-send-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Running bar when live command owns PTY */
+.sc-composer-running {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 20px;
+}
+
+.sc-run-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+
+.sc-run-label {
+  font-size: calc(12px * var(--ui-font-scale));
+  color: var(--text-sub);
+}
+
+/* ---- Inline SSH Connection Stage Timeline ---- */
+
+.conn-timeline-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 16;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--scrim);
+  padding: 20px;
+}
+
+.conn-timeline-card {
+  width: 100%;
+  max-width: 420px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--border-hover);
+  box-shadow: 0 8px 28px var(--shadow-dialog);
+  padding: 16px 18px;
+}
+
+.conn-timeline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.conn-timeline-host {
+  font-size: calc(13.5px * var(--ui-font-scale));
+  font-weight: 600;
+  color: var(--text);
+}
+
+.conn-timeline-ms {
+  font-size: calc(11.5px * var(--ui-font-scale));
+}
+
+.conn-timeline-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.conn-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(12.5px * var(--ui-font-scale));
+}
+
+.conn-step-done { color: var(--ok); }
+.conn-step-active { color: var(--accent-text); font-weight: 600; }
+.conn-step-pending { color: var(--dim); }
+
+.conn-step-dot {
+  width: 14px;
+  text-align: center;
+  flex: none;
+}
+
+.conn-timeline-foot {
+  margin-top: 14px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Toolbar Stream/Classic pill toggle */
+.st-mode-toggle {
+  font-size: calc(11px * var(--ui-font-scale));
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-sub);
+}
+
+.st-mode-toggle.ts-open {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sc-root,
+  .sc-turn,
+  .sc-turn-actions,
+  .sc-composer-box {
+    transition: none;
+  }
+}
