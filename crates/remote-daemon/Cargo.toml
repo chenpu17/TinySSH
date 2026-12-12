@@ -11,9 +11,9 @@ name = "tinyssh-sessiond"
 path = "src/main.rs"
 
 [features]
-default = []
-# Optional M2 Route B experimental headless terminal state (alacritty_terminal)
-# kept behind a feature gate so binary size / CPU / RSS delta can be measured directly.
+default = ["remote-screen"]
+# G1-approved Route B authoritative remote screen snapshot (alacritty_terminal).
+# Still toggleable via `--no-default-features` for baseline measurement.
 remote-screen = ["dep:alacritty_terminal"]
 
 [dependencies]

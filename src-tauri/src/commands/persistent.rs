@@ -5,11 +5,9 @@
 //! - 默认 Direct/tmux 零影响，助手安装始终需要用户显式授权。
 
 use super::*;
+use core_session::installer::RemoteDaemonProbe;
 use remote_protocol::{MAX_SUPPORTED_MAJOR, MIN_SUPPORTED_MAJOR, PROTOCOL_MAJOR};
 use serde::{Deserialize, Serialize};
-
-const PERSISTENT_REFS_KEY: &str = "v2.persistent.refs";
-const MAX_STORED_REFS: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PersistentDaemonInfo {
@@ -20,20 +18,10 @@ pub(crate) struct PersistentDaemonInfo {
     pub install_requires_explicit_consent: bool,
 }
 
-fn load_refs(api: &SessionManager) -> Vec<RemoteSessionRef> {
-    api.center
-        .vault
-        .get_setting(PERSISTENT_REFS_KEY)
-        .ok()
-        .flatten()
-        .and_then(|raw| serde_json::from_str::<Vec<RemoteSessionRef>>(&raw).ok())
-        .unwrap_or_default()
-}
-
-fn store_refs(api: &SessionManager, refs: &[RemoteSessionRef]) -> Result<()> {
-    let json = serde_json::to_string(refs).map_err(|e| Error::Io(e.to_string()))?;
-    api.center.vault.set_setting(PERSISTENT_REFS_KEY, &json)?;
-    Ok(())
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct OpenPersistentResult {
+    pub session_id: SessionId,
+    pub report: PersistentResumeReport,
 }
 
 fn is_valid_hex_id128(s: &str) -> bool {
@@ -42,7 +30,7 @@ fn is_valid_hex_id128(s: &str) -> bool {
 
 #[tauri::command]
 pub(crate) async fn list_persistent_refs(state: ApiState<'_>) -> CmdResult<Vec<RemoteSessionRef>> {
-    Ok(load_refs(&state.api))
+    Ok(state.api.list_persistent_ref_records())
 }
 
 #[tauri::command]
@@ -55,14 +43,10 @@ pub(crate) async fn save_persistent_ref(
             "session_id 与 session_epoch 须为 32 位小写 hex".into(),
         )));
     }
-    let mut refs = load_refs(&state.api);
-    refs.retain(|r| !(r.host_id == item.host_id && r.session_id == item.session_id));
-    refs.insert(0, item);
-    if refs.len() > MAX_STORED_REFS {
-        refs.truncate(MAX_STORED_REFS);
-    }
-    store_refs(&state.api, &refs).map_err(WireError::from)?;
-    Ok(refs)
+    state
+        .api
+        .save_persistent_ref_record(item)
+        .map_err(WireError::from)
 }
 
 #[tauri::command]
@@ -71,10 +55,10 @@ pub(crate) async fn remove_persistent_ref(
     host_id: HostId,
     session_id: String,
 ) -> CmdResult<Vec<RemoteSessionRef>> {
-    let mut refs = load_refs(&state.api);
-    refs.retain(|r| !(r.host_id == host_id && r.session_id == session_id));
-    store_refs(&state.api, &refs).map_err(WireError::from)?;
-    Ok(refs)
+    state
+        .api
+        .remove_persistent_ref_record(&host_id, &session_id)
+        .map_err(WireError::from)
 }
 
 #[tauri::command]
@@ -86,4 +70,46 @@ pub(crate) async fn persistent_daemon_info() -> CmdResult<PersistentDaemonInfo> 
         route_b_enabled: true,
         install_requires_explicit_consent: true,
     })
+}
+
+/// 2.0 显式触发远端持久会话环境探测（仅用户主动打开「启用持久会话」卡片时执行）。
+#[tauri::command]
+pub(crate) async fn probe_persistent_host(
+    state: ApiState<'_>,
+    sid: SessionId,
+) -> CmdResult<RemoteDaemonProbe> {
+    state
+        .api
+        .probe_persistent_host(&sid)
+        .await
+        .map_err(WireError::from)
+}
+
+/// 2.0 打开或接回远端原生持久会话（`tinyssh-sessiond`）。
+#[tauri::command]
+pub(crate) async fn open_persistent_session(
+    state: ApiState<'_>,
+    host_id: HostId,
+    remote_session_id: Option<String>,
+    remote_session_epoch: Option<String>,
+    session_name: Option<String>,
+) -> CmdResult<OpenPersistentResult> {
+    let existing = match (
+        remote_session_id.as_deref(),
+        remote_session_epoch.as_deref(),
+    ) {
+        (Some(sid), Some(ep)) => Some((sid, ep)),
+        (None, None) => None,
+        _ => {
+            return Err(WireError::from(Error::InvalidInput(
+                "remote_session_id 与 remote_session_epoch 须同时提供或同时省略".into(),
+            )))
+        }
+    };
+    let (session_id, report) = state
+        .api
+        .open_persistent_session(&Actor::Human, &host_id, existing, session_name.as_deref())
+        .await
+        .map_err(WireError::from)?;
+    Ok(OpenPersistentResult { session_id, report })
 }

@@ -104,5 +104,36 @@ module.exports = {
       () => document.querySelector('[data-testid="stream-console"]') === null,
     );
     ck.check("一键平滑切回经典终端视图", backToClassic, "");
+
+    // 9. 点击「持久会话」弹出显式授权安装卡（含远端平台探测结果与安全承诺）
+    await page.click('[data-testid="persistent-enable-btn"]');
+    await page.waitForTimeout(400);
+    const cardText = await page.evaluate(
+      () => document.querySelector('[data-testid="persistent-install-card"]')?.textContent ?? "",
+    );
+    ck.check(
+      "持久会话显式授权卡弹出并展示探测平台与非侵入承诺",
+      cardText.includes("linux/x86_64") && cardText.includes("无需 root"),
+      cardText.slice(0, 140),
+    );
+
+    // 10. 点击「授权安装并启用」建立持久会话并在流式视图展示诚实恢复横幅
+    await page.click('[data-testid="persistent-install-card"] .sc-send-btn');
+    await page.waitForTimeout(600);
+    const cardClosed = await page.evaluate(
+      () => document.querySelector('[data-testid="persistent-install-card"]') === null,
+    );
+    ck.check("授权后建立持久会话并关闭授权卡", cardClosed, "");
+
+    await page.click('[data-testid="console-mode-toggle"]');
+    await page.waitForTimeout(500);
+    const resumeBanner = await page.evaluate(
+      () => document.querySelector('[data-testid="persistent-resume-banner"]')?.textContent ?? "",
+    );
+    ck.check(
+      "持久会话在流式视图显示诚实恢复状态横幅",
+      resumeBanner.includes("原生持久会话"),
+      resumeBanner,
+    );
   },
 };

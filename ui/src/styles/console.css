@@ -20,6 +20,36 @@
   filter: saturate(0.45);
 }
 
+/* ---- Rich ANSI SGR & Clickable Links (100% Semantic Design Tokens) ---- */
+.sc-ansi-bold { font-weight: 700; }
+.sc-ansi-dim { opacity: 0.72; }
+.sc-ansi-italic { font-style: italic; }
+.sc-ansi-ul { text-decoration: underline; }
+.sc-fg-ok { color: var(--ok); }
+.sc-fg-err { color: var(--danger); }
+.sc-fg-warn { color: var(--warn); }
+.sc-fg-accent { color: var(--accent-text); }
+.sc-fg-dim { color: var(--dim); }
+.sc-link {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.sc-link:hover {
+  opacity: 0.85;
+}
+.sc-resume-banner.sc-resume-ok {
+  border-color: var(--ok-line);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.sc-resume-banner.sc-resume-warn {
+  border-color: var(--warn-line);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
 .sc-feed {
   flex: 1;
   min-height: 0;

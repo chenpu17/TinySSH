@@ -197,6 +197,307 @@ impl SessionManager {
         Ok(sid)
     }
 
+    /// 2.0 原生持久会话接入/新建：按安全上下文 `BridgeKey` 复用 `SshConnectionPool` 与
+    /// `PersistentBridgeRegistry`，挂载 `PersistentChannelHandle` 到 `SessionManager`。
+    /// - `remote_session`: `Some((session_id_hex, session_epoch_hex))` = 接回远端已有会话；
+    ///   `None` = 在远端 `tinyssh-sessiond` 上新建持久会话。
+    pub async fn open_persistent_session(
+        &self,
+        ctx: &Actor,
+        host_id: &str,
+        remote_session: Option<(&str, &str)>,
+        session_name: Option<&str>,
+    ) -> Result<(SessionId, PersistentResumeReport)> {
+        if host_id == "local" {
+            return Err(Error::InvalidInput("本地终端无需远端持久会话".into()));
+        }
+        let host = if let Some(qh) = self.center.quick_hosts.lock().unwrap().get(host_id) {
+            qh.host.clone()
+        } else {
+            self.center
+                .vault
+                .list_hosts()?
+                .into_iter()
+                .find(|h| h.id == host_id)
+                .ok_or(Error::SessionNotFound)?
+        };
+
+        let parsed_existing = match remote_session {
+            Some((sid_hex, ep_hex)) => {
+                let sid = remote_protocol::id::Id128::parse_strict_hex(sid_hex)
+                    .map_err(|e| Error::InvalidInput(format!("无效 session_id: {e}")))?;
+                let ep = remote_protocol::id::Id128::parse_strict_hex(ep_hex)
+                    .map_err(|e| Error::InvalidInput(format!("无效 session_epoch: {e}")))?;
+                Some((sid, ep))
+            }
+            None => None,
+        };
+
+        let cols = 120u16;
+        let rows = 32u16;
+        let (jump_hops, _jump_ids) = resolve_jump_hops(&self.center, ctx, None, &host)?;
+        let (auth_type, secret) = match self.center.quick_hosts.lock().unwrap().get(&host.id) {
+            Some(qh) => (host.auth_type, qh.secret.clone()),
+            None => self.center.vault.host_secret(&host)?,
+        };
+
+        let center = self.center.clone();
+        let gate_host = host.clone();
+        let gate_ctx = ctx.clone();
+        let gate: transport_ssh::HostKeyCheck = Arc::new(move |fp| {
+            let center = center.clone();
+            let host = gate_host.clone();
+            let ctx = gate_ctx.clone();
+            let fp = fp.to_string();
+            Box::pin(async move { host_key_gate(&center, &ctx, &host, &fp, None, None).await })
+        });
+        let kb_center = self.center.clone();
+        let kb_host = host.clone();
+        let kb_ctx = ctx.clone();
+        let kb_gate: transport_ssh::KbPromptCheck = Arc::new(move |prompt, echo| {
+            let center = kb_center.clone();
+            let host = kb_host.clone();
+            let ctx = kb_ctx.clone();
+            let prompt = prompt.to_string();
+            Box::pin(async move {
+                auth_prompt_gate(&center, &ctx, &host, &prompt, echo, None, None).await
+            })
+        });
+
+        let target = transport_ssh::SshTarget {
+            address: host.address.clone(),
+            port: host.port,
+            username: host.username.clone(),
+            auth_type,
+            secret: secret.to_string(),
+            host_key_check: Some(gate),
+            kb_prompt_check: Some(kb_gate),
+            hops: jump_hops,
+        };
+
+        let bridge_key = self.build_bridge_key(&host);
+        let ssh = if let Some(existing) = self.ssh_pool.get_alive(&bridge_key).await {
+            existing
+        } else {
+            let ch = SshChannel::connect_for_bridge(target).await?;
+            self.ssh_pool.insert(bridge_key.clone(), Arc::clone(&ch));
+            ch
+        };
+
+        let label = session_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&host.name)
+            .to_string();
+
+        let persistent_ch = crate::persistent_channel::PersistentChannelHandle::connect_over_ssh(
+            ssh,
+            bridge_key,
+            crate::persistent_channel::DEFAULT_REMOTE_BRIDGE_CMD.to_string(),
+            Arc::clone(&self.persistent),
+            parsed_existing,
+            label.clone(),
+            cols,
+            rows,
+        )
+        .await?;
+
+        let report = persistent_ch
+            .persistent_resume_report()
+            .unwrap_or(PersistentResumeReport {
+                session_id: persistent_ch.session_id().to_hex(),
+                session_epoch: persistent_ch.session_epoch().to_hex(),
+                quality: PersistentResumeQuality::ExactWarm,
+                replayed_events: 0,
+                replayed_bytes: 0,
+                skipped_stdout_prefix_bytes: 0,
+                detail: None,
+            });
+
+        // Persist lightweight RemoteSessionRef (zero secrets!) so Welcome can one-click reattach.
+        let cursor = persistent_ch.applied_cursor();
+        let _ = self.save_persistent_ref_record(RemoteSessionRef {
+            host_id: host.id.clone(),
+            remote_uid: None,
+            session_id: persistent_ch.session_id().to_hex(),
+            session_epoch: persistent_ch.session_epoch().to_hex(),
+            name: label,
+            cols,
+            rows,
+            last_cursor_event: cursor.event(),
+            last_cursor_byte: cursor.byte(),
+        });
+
+        let sid = self
+            .register_persistent_channel(host, persistent_ch)
+            .await?;
+        Ok((sid, report))
+    }
+
+    pub const PERSISTENT_REFS_SETTING_KEY: &'static str = "v2.persistent.refs";
+
+    pub fn list_persistent_ref_records(&self) -> Vec<RemoteSessionRef> {
+        self.center
+            .vault
+            .get_setting(Self::PERSISTENT_REFS_SETTING_KEY)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Vec<RemoteSessionRef>>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_persistent_ref_record(
+        &self,
+        item: RemoteSessionRef,
+    ) -> Result<Vec<RemoteSessionRef>> {
+        let mut refs = self.list_persistent_ref_records();
+        refs.retain(|r| !(r.host_id == item.host_id && r.session_id == item.session_id));
+        refs.insert(0, item);
+        if refs.len() > 64 {
+            refs.truncate(64);
+        }
+        let json = serde_json::to_string(&refs).map_err(|e| Error::Io(e.to_string()))?;
+        self.center
+            .vault
+            .set_setting(Self::PERSISTENT_REFS_SETTING_KEY, &json)?;
+        Ok(refs)
+    }
+
+    pub fn remove_persistent_ref_record(
+        &self,
+        host_id: &str,
+        session_id: &str,
+    ) -> Result<Vec<RemoteSessionRef>> {
+        let mut refs = self.list_persistent_ref_records();
+        refs.retain(|r| !(r.host_id == host_id && r.session_id == session_id));
+        let json = serde_json::to_string(&refs).map_err(|e| Error::Io(e.to_string()))?;
+        self.center
+            .vault
+            .set_setting(Self::PERSISTENT_REFS_SETTING_KEY, &json)?;
+        Ok(refs)
+    }
+
+    /// 2.0 显式触发远端持久会话环境探测（仅在用户主动点开「启用持久会话」时执行）。
+    pub async fn probe_persistent_host(
+        &self,
+        sid: &str,
+    ) -> Result<crate::installer::RemoteDaemonProbe> {
+        let h = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(sid)
+            .cloned()
+            .ok_or(Error::SessionNotFound)?;
+        if h.kind != "ssh" {
+            return Err(Error::InvalidInput(
+                "仅 SSH 会话支持远端持久会话探测".into(),
+            ));
+        }
+        crate::installer::probe_remote_daemon(h.channel.as_ref()).await
+    }
+
+    /// Build a strictly security-context scoped `BridgeKey` (zero raw secrets).
+    pub fn build_bridge_key(&self, host: &Host) -> transport_ssh::BridgeKey {
+        let fp = host
+            .fingerprint
+            .clone()
+            .or_else(|| self.center.vault.host_fingerprint(&host.id).ok().flatten())
+            .unwrap_or_else(|| format!("unpinned:{}", host.id));
+        let auth_ref = match host.auth_type {
+            AuthType::Key => format!(
+                "vault-key:{}",
+                host.identity_id.as_deref().unwrap_or(&host.id)
+            ),
+            AuthType::Password => format!("password-ref:{}", host.id),
+            AuthType::Agent => "ssh-agent".to_string(),
+            AuthType::KeyboardInteractive => format!("kb-interactive:{}", host.id),
+        };
+        let mut jump_chain = Vec::new();
+        if let Ok(all_hosts) = self.center.vault.list_hosts() {
+            let mut cur = host.jump_host_id.clone();
+            for _ in 0..3 {
+                let Some(jid) = cur else { break };
+                let Some(jh) = all_hosts.iter().find(|h| h.id == jid) else {
+                    break;
+                };
+                let jfp = jh
+                    .fingerprint
+                    .clone()
+                    .unwrap_or_else(|| format!("unpinned:{}", jh.id));
+                let jauth = match jh.auth_type {
+                    AuthType::Key => {
+                        format!("vault-key:{}", jh.identity_id.as_deref().unwrap_or(&jh.id))
+                    }
+                    AuthType::Password => format!("password-ref:{}", jh.id),
+                    AuthType::Agent => "ssh-agent".to_string(),
+                    AuthType::KeyboardInteractive => format!("kb-interactive:{}", jh.id),
+                };
+                jump_chain.push(transport_ssh::JumpKey::new(
+                    &jh.address,
+                    jh.port,
+                    &jh.username,
+                    jfp,
+                    jauth,
+                ));
+                cur = jh.jump_host_id.clone();
+            }
+        }
+        transport_ssh::BridgeKey::new(
+            &host.address,
+            host.port,
+            &host.username,
+            fp,
+            auth_ref,
+            jump_chain,
+            "forward:default",
+            "human",
+            "desktop-v2",
+        )
+    }
+
+    /// Mount an already-connected `PersistentChannelHandle` into `SessionManager`
+    /// (shared by `open_persistent_session` and deterministic daemon integration tests).
+    pub async fn register_persistent_channel(
+        &self,
+        host: Host,
+        channel: Arc<crate::persistent_channel::PersistentChannelHandle>,
+    ) -> Result<SessionId> {
+        let sid = format!("s-{}", uuid::Uuid::new_v4());
+        let screen = term_core::Screen::new(term_core::ScreenConfig::default());
+        let handle = SessionHandle::new(
+            sid.clone(),
+            host.clone(),
+            "ssh".to_string(),
+            channel,
+            screen,
+            self.center.clone(),
+        );
+        let pump_rx = handle.channel.subscribe_output();
+        spawn_pump(handle.clone(), pump_rx);
+        self.sessions
+            .lock()
+            .unwrap()
+            .insert(sid.clone(), handle.clone());
+
+        // Start passive integration watcher (non-invasive OSC 133 emitted by sessiond PTY!).
+        handle.spawn_integration_watcher(self.center.clone());
+
+        let quick = self
+            .center
+            .quick_hosts
+            .lock()
+            .unwrap()
+            .contains_key(&host.id);
+        let _ = self.center.vault.record_session(
+            &sid,
+            if quick { None } else { Some(host.id.as_str()) },
+            "ssh",
+        );
+        let _ = self.center.vault.touch_host_connection(&host.id);
+        Ok(sid)
+    }
+
     /// ProxyJump：upsert 侧跳板引用守卫——目标存在、非自引用、非本机、链不成环、
     /// 链深≤3（建连时 resolve_jump_hops 再验一次，防并发编辑的双保险）。
     pub(crate) fn validate_jump_ref(&self, draft: &HostDraft, jid: &str) -> Result<()> {

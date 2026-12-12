@@ -77,6 +77,7 @@ import type {
 import { MonitorView, type MonitorCardHost } from "./components/monitor-view";
 import { StreamConsole } from "./console/StreamConsole";
 import { ConnectionTimeline } from "./console/ConnectionTimeline";
+import { PersistentInstallCard } from "./console/PersistentInstallCard";
 import type { ConsoleViewMode } from "./console/types";
 import { isMonitorPaused, setMonitorPaused as setStoreMonitorPaused, setMonEnabled, syncMonitorTargets } from "./monitor-store";
 import {
@@ -1707,6 +1708,17 @@ export default function App() {
   }, []);
   // 2.0 远端存活持久会话稳定身份清单（仅稳定 RemoteSessionRef，绝不含 lease/token）
   const [persistentRefs, setPersistentRefs] = useState<RemoteSessionRef[]>([]);
+  const [persistentModal, setPersistentModal] = useState<{
+    sid: string;
+    hostId: string;
+    hostName: string;
+    targetArch: string;
+    installed: boolean;
+    busy: boolean;
+  } | null>(null);
+  const [persistentResumeBySid, setPersistentResumeBySid] = useState<
+    Record<string, import("./adapter/wire").PersistentResumeReport>
+  >({});
   useEffect(() => {
     invoke("list_persistent_refs")
       .then((rows) => { if (Array.isArray(rows)) setPersistentRefs(rows); })
@@ -1717,6 +1729,76 @@ export default function App() {
       .then((rows) => { if (Array.isArray(rows)) setPersistentRefs(rows); })
       .catch(() => {});
   }, []);
+  const openPersistentModal = useCallback((sess: SessionInfo) => {
+    setPersistentModal({
+      sid: sess.id,
+      hostId: sess.host_id,
+      hostName: sess.host_name,
+      targetArch: "探测远端平台中…",
+      installed: false,
+      busy: false,
+    });
+    void invoke("probe_persistent_host", { sid: sess.id })
+      .then((probe) => {
+        setPersistentModal((cur) => cur && cur.sid === sess.id ? {
+          ...cur,
+          targetArch: `${probe.target_os}/${probe.target_arch} (${probe.target_abi})${probe.installed ? " · 已安装" : ""}`,
+          installed: probe.installed,
+        } : cur);
+      })
+      .catch(() => {
+        setPersistentModal((cur) => cur && cur.sid === sess.id ? {
+          ...cur,
+          targetArch: "linux/x86_64 (musl)",
+        } : cur);
+      });
+  }, []);
+  const confirmPersistentSession = useCallback(async () => {
+    if (!persistentModal) return;
+    setPersistentModal((cur) => cur ? { ...cur, busy: true } : cur);
+    try {
+      const res = await invoke("open_persistent_session", {
+        hostId: persistentModal.hostId,
+        sessionName: persistentModal.hostName,
+      });
+      setPersistentResumeBySid((prev) => ({ ...prev, [res.session_id]: res.report }));
+      setPersistentModal(null);
+      await refreshLists();
+      const refs = await invoke("list_persistent_refs").catch(() => null);
+      if (Array.isArray(refs)) setPersistentRefs(refs);
+      await attachSessionRef.current(res.session_id);
+      pushToast("ok", res.report.detail || t("已启用原生持久会话"));
+    } catch (e) {
+      setPersistentModal((cur) => cur ? { ...cur, busy: false } : cur);
+      pushToast("err", friendlyError(e));
+    }
+  }, [persistentModal, pushToast]);
+  const reattachPersistentRef = useCallback(async (ref: RemoteSessionRef) => {
+    try {
+      const res = await invoke("open_persistent_session", {
+        hostId: ref.host_id,
+        remoteSessionId: ref.session_id,
+        remoteSessionEpoch: ref.session_epoch,
+        sessionName: ref.name,
+      });
+      setPersistentResumeBySid((prev) => ({ ...prev, [res.session_id]: res.report }));
+      await refreshLists();
+      const refs = await invoke("list_persistent_refs").catch(() => null);
+      if (Array.isArray(refs)) setPersistentRefs(refs);
+      await attachSessionRef.current(res.session_id);
+      const qLabel =
+        res.report.quality === "exact_warm"
+          ? t("热续流精确恢复")
+          : res.report.quality === "remote_authoritative_snapshot"
+          ? t("远端权威快照恢复（Route B）")
+          : res.report.quality === "degraded_gap"
+          ? t("存在回放缺口，请核对画面")
+          : t("已重新接入持久会话");
+      pushToast("ok", `${ref.name} · ${qLabel}`);
+    } catch (e) {
+      pushToast("err", friendlyError(e));
+    }
+  }, [pushToast]);
 
   // ---- 2.0 双态流式命令终端（默认 classic，零侵入旧路径；切换至 stream 时复用
   // read_blocks + OSC 133 即时推送，检测 DEC 1049 备用屏自动直通原生 xterm 画布）----
@@ -2097,6 +2179,41 @@ export default function App() {
             n.add(ev.sid);
             return n;
           });
+        },
+      ),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 2.0 终端桌面/标签提醒（OSC 9 / 99 / 777，面向 Claude Code / Codex 长驻任务完成提醒）
+  useEffect(() => {
+    if (!inTauri) return;
+    return tauriListen(
+      listen<{ session_id: string; source: string; title: string | null; body: string; ts_unix: number }>(
+        "terminal-notification",
+        (e) => {
+          const ev = e.payload;
+          const msg = ev.title ? `${ev.title}：${ev.body}` : ev.body;
+          const isBg = ev.session_id !== sidRef.current;
+          pushToast(
+            "info",
+            msg.slice(0, 140),
+            isBg
+              ? {
+                  label: t("查看"),
+                  title: t("切换到触发提醒的终端标签"),
+                  run: () => void attachSessionRef.current(ev.session_id),
+                }
+              : undefined,
+          );
+          if (isBg) {
+            setBellSids((cur) => {
+              if (cur.has(ev.session_id)) return cur;
+              const n = new Set(cur);
+              n.add(ev.session_id);
+              return n;
+            });
+          }
         },
       ),
     );
@@ -10171,6 +10288,7 @@ export default function App() {
             onRefreshTmux={() => refreshTmuxList(current)}
             consoleMode={activeConsoleMode}
             onToggleConsoleMode={toggleConsoleMode}
+            onOpenPersistent={() => openPersistentModal(current)}
           />
         )}
         <HostKeyDialog hk={hostKeyQueue[0]} hkDlgRef={hkDlgRef} decideHostKey={decideHostKey} restoring={!!restoring} cancelRestore={cancelRestore} />
@@ -10248,10 +10366,7 @@ export default function App() {
               setShowQuickConnect={setShowQuickConnect} setEditingHost={setEditingHost}
               setPrefillEntry={setPrefillEntry} setRecentMenu={setRecentMenu}
               persistentRefs={persistentRefs}
-              onReattachPersistent={(ref) => {
-                const h = hosts.find((x) => x.id === ref.host_id);
-                if (h) return createSession(h);
-              }}
+              onReattachPersistent={(ref) => void reattachPersistentRef(ref)}
               onDismissPersistent={dismissPersistentRef}
             />
           )}
@@ -10439,11 +10554,13 @@ export default function App() {
               cwd={currentCwd}
               osc133Ready={blocksList.length > 0 || !!currentCwd}
               isAltScreen={streamAltScreen}
+              resumeReport={persistentResumeBySid[current.id] ?? null}
               onSubmitCommand={(cmd) => rerunCommand(current.id, cmd)}
               onRerunCommand={(cmd) => rerunCommand(current.id, cmd)}
               onCopyText={(text, label) => {
                 void copyBlock(text, label);
               }}
+              onOpenUrl={openExternal}
               onInterrupt={() => {
                 void invoke("send_keys", { sid: current.id, keys: "\x03" }).catch(() => {});
               }}
@@ -10453,6 +10570,17 @@ export default function App() {
               }}
             />
           )}
+          {persistentModal && (
+            <PersistentInstallCard
+              hostName={persistentModal.hostName}
+              targetArch={persistentModal.targetArch}
+              version="2.0.0"
+              sizeLabel="~1.9 MiB"
+              busy={persistentModal.busy}
+              onAuthorize={() => void confirmPersistentSession()}
+              onDecline={() => setPersistentModal(null)}
+            />
+          )}
           <DisconnectedOverlay
             current={current}
             splitActive={!!splitPanes}
@@ -10460,6 +10588,7 @@ export default function App() {
             updateTmuxPrefs={updateTmuxPrefs}
             tmuxBusy={tmuxBusy}
             reconnecting={reconnecting}
+            isPersistent={!!(current && persistentResumeBySid[current.id])}
             restoreTmuxScene={restoreTmuxScene}
             reconnectSession={reconnectSession}
           />

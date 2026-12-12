@@ -8,7 +8,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
 use crate::error::ProtocolError;
-use crate::frame::{DataPayload, FrameDecoder, InputPayload, RawFrame};
+use crate::frame::{DataPayload, FrameDecoder, InputPayload, RawFrame, SnapshotChunkPayload};
 use crate::id::{CanonicalU64, Cursor, Geometry, Id128, TakeoverToken};
 use crate::messages::*;
 use crate::preface::{negotiate_major, AlignStatus, BoundedPrefixAligner, ClientPreface};
@@ -49,6 +49,7 @@ pub enum StreamEvent {
     },
     ReplayEnd(ReplayEnd),
     ReplayGap(ReplayGap),
+    SnapshotChunk(SnapshotChunkPayload),
     Revoked(Revoked),
     Exit(Exit),
     Error(ErrorPayload),
@@ -194,6 +195,10 @@ impl BridgeClient {
 
     pub fn hello_ok(&self) -> &HelloOk {
         &self.hello_ok
+    }
+
+    pub fn supports_remote_screen(&self) -> bool {
+        self.hello_ok.caps.iter().any(|c| c == CAP_REMOTE_SCREEN_V1)
     }
 
     pub fn skipped_prefix_bytes(&self) -> usize {
@@ -463,6 +468,27 @@ impl BridgeClient {
             other => Err(ClientError::UnexpectedResponse(other.kind().as_str())),
         }
     }
+
+    /// Request a Route B authoritative VT screen snapshot on an attached stream
+    /// (requires negotiated `remote_screen_v1` capability).
+    /// Preceding `SnapshotChunk` frames are delivered on the stream's event receiver
+    /// strictly before `SnapshotEnd` resolves.
+    pub async fn request_snapshot(
+        &self,
+        stream_id: u32,
+        attachment_id: Id128,
+    ) -> Result<SnapshotEnd, ClientError> {
+        match self
+            .request(
+                stream_id,
+                Message::SnapshotRequest(SnapshotRequest { attachment_id }),
+            )
+            .await?
+        {
+            Message::SnapshotEnd(end) => Ok(end),
+            other => Err(ClientError::UnexpectedResponse(other.kind().as_str())),
+        }
+    }
 }
 
 async fn dispatch_ready_frames(decoder: &mut FrameDecoder, pending: &Arc<Mutex<PendingMap>>) {
@@ -495,6 +521,7 @@ async fn dispatch_ready_frames(decoder: &mut FrameDecoder, pending: &Arc<Mutex<P
                 }),
                 Message::ReplayEnd(m) => Some(StreamEvent::ReplayEnd(m)),
                 Message::ReplayGap(m) => Some(StreamEvent::ReplayGap(m)),
+                Message::SnapshotChunk(m) => Some(StreamEvent::SnapshotChunk(m)),
                 Message::Revoked(m) => Some(StreamEvent::Revoked(m)),
                 Message::Exit(m) => Some(StreamEvent::Exit(m)),
                 Message::Error(m) => Some(StreamEvent::Error(m)),

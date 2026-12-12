@@ -204,6 +204,23 @@ pub trait ChannelHandle: Send + Sync {
             "该通路不支持面板通道（仅 SSH 会话）".into(),
         ))
     }
+
+    /// 2.0 原生持久会话（tinyssh-sessiond）标识。
+    /// 返回 true 时，重连不重置远端现场（保留 cwd/块/屏幕，由回放或 Route B 快照接续），
+    /// 且不向正在运行的远端 PTY 重复注入 bash 片段。
+    fn is_persistent(&self) -> bool {
+        false
+    }
+
+    /// 2.0 原生持久会话最近一次接入/重连的诚实恢复质量报告。
+    fn persistent_resume_report(&self) -> Option<crate::PersistentResumeReport> {
+        None
+    }
+
+    /// 2.0 原生持久会话显式终止远端会话（区别于 `close()` 的纯 DETACH）。
+    async fn terminate_persistent(&self, _force: bool) -> Result<()> {
+        self.force_close().await
+    }
 }
 
 /// tmux 面板的单条附加交互 PTY 通道（`open_interactive_channel` 的产物）。

@@ -1,4 +1,6 @@
-use remote_protocol::frame::{DataPayload, FrameDecoder, FrameKind, InputPayload, RawFrame};
+use remote_protocol::frame::{
+    DataPayload, FrameDecoder, FrameKind, InputPayload, RawFrame, SnapshotChunkPayload,
+};
 use remote_protocol::id::{CanonicalU64, Cursor, Geometry, Id128, TakeoverToken};
 use remote_protocol::messages::*;
 use remote_protocol::preface::{negotiate_major, ClientPreface, ServerPreface, PREFACE_LEN};
@@ -413,10 +415,36 @@ fn golden_all_35_message_kinds_roundtrip_and_stream_fragmentation() {
                 outcome: OpOutcome::InProgress,
             }),
         ),
+        (
+            1,
+            15,
+            Message::SnapshotRequest(SnapshotRequest { attachment_id: id4 }),
+        ),
+        (
+            1,
+            0,
+            Message::SnapshotChunk(SnapshotChunkPayload {
+                attachment_id: id4,
+                chunk_index: 0,
+                total_bytes: 12,
+                data: b"\x1bc\x1b[?1049hOK".to_vec(),
+            }),
+        ),
+        (
+            1,
+            15,
+            Message::SnapshotEnd(SnapshotEnd {
+                attachment_id: id4,
+                cutover: Cursor::new(30, 12000),
+                geometry: geom,
+                total_bytes: 12,
+                alt_screen: true,
+            }),
+        ),
     ];
 
-    // Verify all 35 distinct FrameKinds are covered!
-    assert_eq!(cases.len(), 35);
+    // Verify all 38 distinct FrameKinds (35 core + 3 remote_screen_v1) are covered!
+    assert_eq!(cases.len(), 38);
     let mut seen_kinds = std::collections::HashSet::new();
     let mut coalesced = Vec::new();
     for (stream_id, req_id, msg) in &cases {
@@ -425,7 +453,7 @@ fn golden_all_35_message_kinds_roundtrip_and_stream_fragmentation() {
         let bytes = raw.encode().unwrap();
         coalesced.extend_from_slice(&bytes);
     }
-    assert_eq!(seen_kinds.len(), 35);
+    assert_eq!(seen_kinds.len(), 38);
 
     // Feed byte-by-byte through FrameDecoder (worst-case 1-byte fragmentation)
     let mut decoder = FrameDecoder::new();

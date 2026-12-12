@@ -6,10 +6,12 @@
 mod charset;
 mod fault;
 mod handle;
+pub mod installer;
 mod local_metrics;
 pub mod manifest;
 pub mod paste_guard;
 pub mod persistent;
+pub mod persistent_channel;
 pub mod restore;
 mod shell_probe;
 mod ssh_config;
@@ -71,6 +73,8 @@ pub struct ApprovalCenter {
     pub shell_tx: broadcast::Sender<ShellIntegrationEvent>,
     /// P2-b：输出触发器命中事件（notify→UI toast/铃）。
     pub trigger_tx: broadcast::Sender<session_api::TriggerEvent>,
+    /// 2.0 终端桌面/标签提醒事件（OSC 9 / 99 / 777；面向 Claude Code / Codex 长驻任务）。
+    pub notice_tx: broadcast::Sender<session_api::TerminalNotificationEvent>,
     /// P2-b：输出触发器引擎（编译规则快照 + 每会话滚动行缓冲/冷却）。
     pub triggers: triggers::TriggerEngineCell,
     /// R26（§6.4）：会话状态事件（断线/自动重连次数/重确认）。
@@ -162,6 +166,7 @@ impl SessionManager {
         let (state_tx, _) = broadcast::channel(64);
         let (transfer_tx, _) = broadcast::channel(128);
         let (trigger_tx, _) = broadcast::channel(64);
+        let (notice_tx, _) = broadcast::channel(64);
         let center = Arc::new(ApprovalCenter {
             forwards_tx,
             hk_pending: StdMutex::new(HashMap::new()),
@@ -173,6 +178,7 @@ impl SessionManager {
             shell_tx,
             state_tx,
             trigger_tx,
+            notice_tx,
             triggers: StdMutex::new(triggers::TriggerEngine::new()),
             quick_hosts: StdMutex::new(HashMap::new()),
             human_observer: AtomicBool::new(true),

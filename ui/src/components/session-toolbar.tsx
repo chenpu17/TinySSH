@@ -80,6 +80,8 @@ export interface SessionToolbarProps {
   /** 2.0 双态流式终端视图模式（经典 ⇄ 流式命令回合） */
   consoleMode?: "classic" | "stream";
   onToggleConsoleMode?: () => void;
+  /** 2.0 显式启用/接入远端原生持久会话（仅 SSH 会话显示，绝不静默上传） */
+  onOpenPersistent?: () => void;
 }
 
 export function SessionToolbar({
@@ -95,7 +97,7 @@ export function SessionToolbar({
   tmuxCreateTarget, onTmuxCreateTarget,
   onTmuxCreateOpen, onTmuxCreateCancel, onTmuxCreateName, onTmuxCreateSubmit,
   paneNames, paneCapReached, splitActive, isViewedElsewhere, renderTmuxQuick = true,
-  consoleMode = "classic", onToggleConsoleMode,
+  consoleMode = "classic", onToggleConsoleMode, onOpenPersistent,
 }: SessionToolbarProps) {
   // 工具菜单开合的收口（原内联 setToolsOpen(false) 同款）
   const closeTools = () => setToolsOpen(false);
@@ -115,6 +117,15 @@ export function SessionToolbar({
           title={current.state === "Reconfirming" ? reconfirmNote() : undefined}>{stateLabel(current.state).text}</span>
       </div>
       <span style={{ flex: 1 }} />
+      {sid && current.kind === "ssh" && onOpenPersistent && !splitPanes && (
+        <button
+          type="button"
+          className="ghost st-mode-toggle"
+          data-testid="persistent-enable-btn"
+          title={t("启用远端原生持久会话（断网/合盖任务不断，需显式授权部署 tinyssh-sessiond）")}
+          onClick={onOpenPersistent}
+        >{t("持久会话")}</button>
+      )}
       {sid && onToggleConsoleMode && !splitPanes && (
         <button
           type="button"

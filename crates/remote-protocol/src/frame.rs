@@ -43,6 +43,10 @@ pub enum FrameKind {
     Error = 0x21,
     QueryOp = 0x22,
     OpResult = 0x23,
+    /// Audited `remote_screen_v1` extension (Route B authoritative snapshot).
+    SnapshotRequest = 0x24,
+    SnapshotChunk = 0x25,
+    SnapshotEnd = 0x26,
 }
 
 impl FrameKind {
@@ -83,6 +87,9 @@ impl FrameKind {
             0x21 => Ok(Self::Error),
             0x22 => Ok(Self::QueryOp),
             0x23 => Ok(Self::OpResult),
+            0x24 => Ok(Self::SnapshotRequest),
+            0x25 => Ok(Self::SnapshotChunk),
+            0x26 => Ok(Self::SnapshotEnd),
             other => Err(ProtocolError::UnknownFrameKind { kind: other }),
         }
     }
@@ -124,6 +131,9 @@ impl FrameKind {
             Self::Error => "ERROR",
             Self::QueryOp => "QUERY_OP",
             Self::OpResult => "OP_RESULT",
+            Self::SnapshotRequest => "SNAPSHOT_REQUEST",
+            Self::SnapshotChunk => "SNAPSHOT_CHUNK",
+            Self::SnapshotEnd => "SNAPSHOT_END",
         }
     }
 
@@ -464,6 +474,71 @@ impl InputPayload {
             control_epoch,
             input_id,
             data: bytes[32..].to_vec(),
+        })
+    }
+}
+
+/// Binary payload for `SNAPSHOT_CHUNK` (0x25, gated by `remote_screen_v1`):
+/// `attachment_id(16) || chunk_index(u32 BE) || total_bytes(u32 BE) || bytes(1..=65536)`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotChunkPayload {
+    pub attachment_id: Id128,
+    pub chunk_index: u32,
+    pub total_bytes: u32,
+    pub data: Vec<u8>,
+}
+
+impl SnapshotChunkPayload {
+    pub const SUBHEADER_LEN: usize = 24;
+
+    pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        if self.data.is_empty() || self.data.len() > MAX_DATA_BODY_LEN {
+            return Err(ProtocolError::MalformedBinaryPayload {
+                kind: "SNAPSHOT_CHUNK",
+                detail: format!(
+                    "SNAPSHOT_CHUNK body length {} must be in 1..={}",
+                    self.data.len(),
+                    MAX_DATA_BODY_LEN
+                ),
+            });
+        }
+        let mut out = Vec::with_capacity(Self::SUBHEADER_LEN + self.data.len());
+        out.extend_from_slice(self.attachment_id.as_bytes());
+        out.extend_from_slice(&self.chunk_index.to_be_bytes());
+        out.extend_from_slice(&self.total_bytes.to_be_bytes());
+        out.extend_from_slice(&self.data);
+        Ok(out)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        if bytes.len() <= Self::SUBHEADER_LEN {
+            return Err(ProtocolError::MalformedBinaryPayload {
+                kind: "SNAPSHOT_CHUNK",
+                detail: format!(
+                    "SNAPSHOT_CHUNK payload length {} must be > {}",
+                    bytes.len(),
+                    Self::SUBHEADER_LEN
+                ),
+            });
+        }
+        let body_len = bytes.len() - Self::SUBHEADER_LEN;
+        if body_len > MAX_DATA_BODY_LEN {
+            return Err(ProtocolError::MalformedBinaryPayload {
+                kind: "SNAPSHOT_CHUNK",
+                detail: format!(
+                    "SNAPSHOT_CHUNK body length {body_len} exceeds {MAX_DATA_BODY_LEN}"
+                ),
+            });
+        }
+        let mut id = [0u8; 16];
+        id.copy_from_slice(&bytes[0..16]);
+        let chunk_index = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+        let total_bytes = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+        Ok(Self {
+            attachment_id: Id128::from_bytes(id),
+            chunk_index,
+            total_bytes,
+            data: bytes[24..].to_vec(),
         })
     }
 }

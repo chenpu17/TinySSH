@@ -71,9 +71,14 @@ pub const MAX_EXITED_SUMMARIES: usize = 50;
 pub const DEFAULT_OP_LEDGER_CAP: usize = 4_096;
 pub const DEFAULT_OP_LEDGER_TTL_SECS: u64 = 24 * 3_600;
 
+/// Maximum total bytes accepted for a single Route B authoritative screen snapshot.
+pub const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+
 pub use error::ProtocolError;
 pub use flow::{AdaptiveCreditController, CreditTracker, DrrScheduler};
-pub use frame::{DataPayload, FrameDecoder, FrameHeader, FrameKind, InputPayload, RawFrame};
+pub use frame::{
+    DataPayload, FrameDecoder, FrameHeader, FrameKind, InputPayload, RawFrame, SnapshotChunkPayload,
+};
 pub use id::{validate_session_name, CanonicalU64, Cursor, Geometry, Id128, TakeoverToken};
 pub use messages::{
     negotiate_capabilities, ErrorCode, ErrorPayload, ErrorScope, Message, NegotiatedLimits,

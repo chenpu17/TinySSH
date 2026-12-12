@@ -47,6 +47,15 @@ pub enum SubscriberNotice {
     Exited(ExitSummary),
 }
 
+/// Atomic Route B authoritative screen snapshot captured in the serialized manager domain.
+#[derive(Debug, Clone)]
+pub struct ExportedSnapshot {
+    pub vt_bytes: Vec<u8>,
+    pub cutover: Cursor,
+    pub geometry: Geometry,
+    pub alt_screen: bool,
+}
+
 /// Result of an atomic `ATTACH` command executed in the manager's serialized domain.
 #[derive(Debug)]
 pub struct AttachSuccess {
@@ -101,6 +110,11 @@ enum DaemonCmd {
         session_epoch: Id128,
         cursor: Cursor,
         reply: oneshot::Sender<PullEventResult>,
+    },
+    ExportSnapshot {
+        session_id: Id128,
+        session_epoch: Id128,
+        reply: oneshot::Sender<Result<ExportedSnapshot, ManagerError>>,
     },
     AcquireWriter {
         session_id: Id128,
@@ -231,6 +245,27 @@ impl DaemonHandle {
             reply: tx,
         });
         rx.await.unwrap_or(PullEventResult::SessionGone)
+    }
+
+    pub async fn export_snapshot(
+        &self,
+        session_id: Id128,
+        session_epoch: Id128,
+    ) -> Result<ExportedSnapshot, ManagerError> {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.cmd_tx.send(DaemonCmd::ExportSnapshot {
+            session_id,
+            session_epoch,
+            reply: tx,
+        });
+        rx.await.unwrap_or_else(|_| {
+            Err(ManagerError::Wire(ErrorPayload::new(
+                ErrorCode::InternalError,
+                ErrorScope::Connection,
+                false,
+                "daemon shut down",
+            )))
+        })
     }
 
     pub async fn acquire_writer(
@@ -526,6 +561,35 @@ pub fn spawn_session_manager(config: DaemonConfig) -> DaemonHandle {
                                     }
                                 }
                                 _ => PullEventResult::SessionGone,
+                            };
+                            let _ = reply.send(res);
+                        }
+                        DaemonCmd::ExportSnapshot { session_id, session_epoch, reply } => {
+                            let res = match get_session_mut(&mut sessions, session_id, session_epoch) {
+                                Ok(sess) => {
+                                    #[cfg(feature = "remote-screen")]
+                                    {
+                                        let vt_bytes = sess.screen.export_resync_vt();
+                                        let alt_screen = sess.screen.modes().alt_screen;
+                                        Ok(ExportedSnapshot {
+                                            vt_bytes,
+                                            cutover: sess.ring.current(),
+                                            geometry: sess.ring.current_geometry(),
+                                            alt_screen,
+                                        })
+                                    }
+                                    #[cfg(not(feature = "remote-screen"))]
+                                    {
+                                        let _ = sess;
+                                        Err(ManagerError::Wire(ErrorPayload::new(
+                                            ErrorCode::MissingCapability,
+                                            ErrorScope::Request,
+                                            false,
+                                            "remote_screen_v1 not enabled in this daemon build",
+                                        )))
+                                    }
+                                }
+                                Err(e) => Err(e),
                             };
                             let _ = reply.send(res);
                         }

@@ -520,6 +520,7 @@ impl SessionHandle {
     pub async fn feed_output_fn(&self, produce: impl FnOnce(&mut Screen) -> Vec<u8>) -> u64 {
         let mut s = self.screen.lock().await;
         let data = produce(&mut s);
+        let notices = s.drain_notifications();
         let seq = self
             .output_seq
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
@@ -532,6 +533,27 @@ impl SessionHandle {
             seq,
             data,
         });
+        if !notices.is_empty() {
+            let ts = crate::now_unix();
+            for n in notices {
+                let source = match n.source {
+                    term_core::NotificationSource::Osc9 => "osc9",
+                    term_core::NotificationSource::Osc99 => "osc99",
+                    term_core::NotificationSource::Osc777 => "osc777",
+                }
+                .to_string();
+                let _ = self
+                    .center
+                    .notice_tx
+                    .send(session_api::TerminalNotificationEvent {
+                        session_id: self.id.clone(),
+                        source,
+                        title: n.title,
+                        body: n.body,
+                        ts_unix: ts,
+                    });
+            }
+        }
         seq
     }
 
@@ -1153,10 +1175,12 @@ impl SessionHandle {
             .await;
             match self.channel.reconnect().await {
                 Ok(()) => {
-                    // 重连成功 ≠ 现场延续：cwd/env 事实降级；新 shell 需重新注入集成
-                    // （tmux 面板重建挂在 reinject_integration 尾：此刻状态仍是
-                    // Reconnecting，状态门会拒）
-                    self.reset_scene_after_reconnect().await;
+                    if !self.channel.is_persistent() {
+                        // Direct SSH 重连成功 ≠ 现场延续：cwd/env 事实降级；新 shell 需重新注入集成
+                        // （tmux 面板重建挂在 reinject_integration 尾：此刻状态仍是
+                        // Reconnecting，状态门会拒）
+                        self.reset_scene_after_reconnect().await;
+                    }
                     return;
                 }
                 Err(e) => {
@@ -1767,6 +1791,35 @@ impl SessionHandle {
         // 无守卫，末尾无条件置 Reconfirming 会把已关会话改写回「活着」的状态，
         // 下一轮 tick 对已移除的会话发起真实重连（僵尸会话 + 任务泄漏）。
         if *self.state.lock().await == SessionState::Closed {
+            return;
+        }
+        // 2.0 原生持久会话：远端 PTY 在断线期间从未退出，禁止重复向其注入 bash 片段或启动命令！
+        // 按诚实的恢复质量直接恢复 Connected（ExactWarm / RemoteAuthoritativeSnapshot）或 Reconfirming（DegradedGap）。
+        if self.channel.is_persistent() {
+            let report = self.channel.persistent_resume_report();
+            let (next_state, detail) = match report.as_ref().map(|r| r.quality) {
+                Some(session_api::PersistentResumeQuality::ExactWarm) => (
+                    SessionState::Connected,
+                    Some("持久会话热续流恢复（ExactWarm）".to_string()),
+                ),
+                Some(session_api::PersistentResumeQuality::RemoteAuthoritativeSnapshot) => (
+                    SessionState::Connected,
+                    Some("持久会话已通过远端权威快照恢复（Route B）".to_string()),
+                ),
+                Some(q) => (
+                    SessionState::Reconfirming,
+                    Some(format!("持久会话降级恢复（{q:?}）")),
+                ),
+                None => (
+                    SessionState::Connected,
+                    Some("持久会话已重新连接".to_string()),
+                ),
+            };
+            *self.state.lock().await = next_state;
+            if let Some(d) = &detail {
+                self.note_transition(d).await;
+            }
+            self.emit_state(next_state, None, None, detail).await;
             return;
         }
         let center = self.center.clone();

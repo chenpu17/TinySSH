@@ -215,3 +215,335 @@ async fn phase2_reliable_screen_consumer_t12_no_dup_notices_and_self_takeover() 
 
     daemon.shutdown().await;
 }
+
+#[tokio::test]
+async fn route_b_wire_snapshot_recovers_overnight_gap_tui_and_resumes_live_stream() {
+    // Small ring buffer (64 KiB) so flooding >128 KiB guarantees REPLAY_GAP (EvictedFromRing).
+    let daemon = spawn_session_manager(DaemonConfig {
+        session_ring_bytes: 64 * 1024,
+        writer_ttl_ms: 15_000,
+        shell_override: Some(("/bin/sh".into(), vec![])),
+    });
+
+    let registry = PersistentBridgeRegistry::new();
+    let client1 = connect_in_process_bridge(daemon.clone()).await;
+    assert!(
+        client1.supports_remote_screen(),
+        "remote_screen_v1 should be negotiated by default after G1"
+    );
+
+    let created = client1
+        .create(
+            Id128::random(),
+            "claude-overnight",
+            Geometry::new(80, 24),
+            TerminalProfile::default(),
+        )
+        .await
+        .unwrap();
+
+    let screen1 = Arc::new(StdMutex::new(Screen::new(ScreenConfig {
+        cols: 80,
+        rows: 24,
+        ..ScreenConfig::default()
+    })));
+    let mut consumer1 = ReliableScreenConsumer::attach(
+        Arc::clone(&client1),
+        created.session_id,
+        created.session_epoch,
+        Some(Cursor::ZERO),
+        BaselineKind::Initial,
+        Some(Geometry::new(80, 24)),
+    )
+    .await
+    .unwrap();
+    let r1 = consumer1
+        .complete_initial_replay(&screen1, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(r1.quality, PersistentResumeQuality::ExactWarm);
+
+    let lease1 = registry
+        .acquire_writer_with_self_takeover(
+            &client1,
+            consumer1.stream_id(),
+            created.session_id,
+            created.session_epoch,
+            consumer1.attachment_id(),
+        )
+        .await
+        .unwrap();
+
+    // 1. Flood >128 KiB on primary screen (evicts ring), print recognizable primary anchor,
+    //    then enter alt-screen TUI (Claude Code-style panel) and emit marker.
+    //    Split marker strings across printf args so PTY command echo never matches prematurely.
+    let cmd = concat!(
+        "i=0; while [ $i -lt 1600 ]; do printf 'LOG_LINE_%04d_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX\\n' $i; i=$((i+1)); done; ",
+        "printf '\\033[2J\\033[H%s%s\\n' PRIMARY_ANCHOR _SAVED; ",
+        "printf '\\033[?1049h\\033[2J\\033[1;1H\\033[1;32m%s%s\\033[0m\\033[3;1HStatus: %s' CLAUDE_TUI_ LIVE_PANEL RUNNING; ",
+        "printf '\\033]777;notify;Old;ShouldSuppress\\007'\n"
+    );
+    client1
+        .send_input(
+            consumer1.stream_id(),
+            consumer1.attachment_id(),
+            lease1.control_epoch.value(),
+            1,
+            cmd.as_bytes().to_vec(),
+        )
+        .await
+        .unwrap();
+
+    // Wait until alt-screen panel lands on consumer1 (confirming remote daemon processed everything).
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut saw_tui = false;
+    while std::time::Instant::now() < deadline {
+        let _ = consumer1
+            .step_live(&screen1, Duration::from_millis(100))
+            .await;
+        if screen1
+            .lock()
+            .unwrap()
+            .snapshot_text()
+            .contains("CLAUDE_TUI_LIVE_PANEL")
+        {
+            saw_tui = true;
+            break;
+        }
+    }
+    assert!(saw_tui, "initial consumer should observe TUI panel");
+
+    // 2. Simulate overnight cold reconnect on a brand-new bridge requesting evicted cursor (0, 0).
+    drop(consumer1);
+    drop(client1);
+
+    let client2 = connect_in_process_bridge(daemon.clone()).await;
+    let cold_screen = Arc::new(StdMutex::new(Screen::new(ScreenConfig {
+        cols: 80,
+        rows: 24,
+        ..ScreenConfig::default()
+    })));
+    let mut consumer2 = ReliableScreenConsumer::attach(
+        Arc::clone(&client2),
+        created.session_id,
+        created.session_epoch,
+        Some(Cursor::ZERO),
+        BaselineKind::Initial,
+        Some(Geometry::new(80, 24)),
+    )
+    .await
+    .unwrap();
+
+    let report2 = consumer2
+        .complete_initial_replay(&cold_screen, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        report2.quality,
+        PersistentResumeQuality::RemoteAuthoritativeSnapshot,
+        "ring eviction with remote_screen_v1 must auto-recover via Route B snapshot: {report2:?}"
+    );
+    let snap_text = cold_screen.lock().unwrap().snapshot_text();
+    assert!(
+        snap_text.contains("CLAUDE_TUI_LIVE_PANEL") && snap_text.contains("Status: RUNNING"),
+        "cold client must immediately display full alt-screen TUI: {snap_text:?}"
+    );
+    assert!(
+        cold_screen.lock().unwrap().alt_screen(),
+        "alt_screen mode must be restored"
+    );
+
+    // 3. After Route B snapshot clears gap, client can immediately acquire writer and stream live!
+    let lease2 = registry
+        .acquire_writer_with_self_takeover(
+            &client2,
+            consumer2.stream_id(),
+            created.session_id,
+            created.session_epoch,
+            consumer2.attachment_id(),
+        )
+        .await
+        .expect("writer lease must be acquirable immediately after Route B snapshot");
+
+    // Exit alt-screen and emit a live post-cutover marker to prove primary screen + live stream continuity!
+    client2
+        .send_input(
+            consumer2.stream_id(),
+            consumer2.attachment_id(),
+            lease2.control_epoch.value(),
+            1,
+            b"printf '\\033[?1049l%s%s\\n' POST_SNAP _LIVE\n".to_vec(),
+        )
+        .await
+        .unwrap();
+
+    let live_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut saw_post = false;
+    while std::time::Instant::now() < live_deadline {
+        let _ = consumer2
+            .step_live(&cold_screen, Duration::from_millis(100))
+            .await;
+        let txt = cold_screen.lock().unwrap().snapshot_text();
+        if txt.contains("POST_SNAP_LIVE") {
+            saw_post = true;
+            assert!(
+                txt.contains("PRIMARY_ANCHOR_SAVED"),
+                "exiting alt-screen after Route B snapshot must restore pre-TUI primary screen: {txt:?}"
+            );
+            break;
+        }
+    }
+    assert!(
+        saw_post,
+        "live streaming must seamlessly continue from exact snapshot cutover"
+    );
+
+    daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn session_manager_persistent_channel_lifecycle_detach_keeps_pty_alive() {
+    use core_session::persistent_channel::{BridgeReconnectFn, PersistentChannelHandle};
+    use core_session::SessionManager;
+    use session_api::transport::ChannelHandle;
+    use session_api::{Actor, AuthType, Host, SessionApi, SessionState};
+    use tinyssh_platform_api::{NoLocalTerminal, Platform, SecretStore};
+
+    struct TestSecrets;
+    impl SecretStore for TestSecrets {
+        fn load_or_create_master_key(&self) -> session_api::Result<zeroize::Zeroizing<[u8; 32]>> {
+            Ok(zeroize::Zeroizing::new([0x42u8; 32]))
+        }
+    }
+
+    let daemon = spawn_session_manager(DaemonConfig {
+        session_ring_bytes: 512 * 1024,
+        writer_ttl_ms: 15_000,
+        shell_override: Some(("/bin/sh".into(), vec![])),
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let platform = Platform::new(Arc::new(TestSecrets), Arc::new(NoLocalTerminal));
+    let mgr = SessionManager::open_with(&tmp.path().join("tinyssh.db"), platform).unwrap();
+    let actor = Actor::Human;
+
+    let client1 = connect_in_process_bridge(daemon.clone()).await;
+    let created = client1
+        .create(
+            Id128::random(),
+            "mgr-persist",
+            Geometry::new(100, 30),
+            TerminalProfile::default(),
+        )
+        .await
+        .unwrap();
+
+    let daemon_reconn = daemon.clone();
+    let reconnect_fn: BridgeReconnectFn = Arc::new(move || {
+        let d = daemon_reconn.clone();
+        Box::pin(async move { Ok(connect_in_process_bridge(d).await) })
+    });
+
+    let ch = PersistentChannelHandle::attach_from_client(
+        None,
+        client1,
+        Arc::clone(&mgr.persistent),
+        Some(reconnect_fn),
+        created.session_id,
+        created.session_epoch,
+        Some(Cursor::ZERO),
+        BaselineKind::Initial,
+        Geometry::new(100, 30),
+    )
+    .await
+    .unwrap();
+
+    let host = Host {
+        id: "host-persist-1".into(),
+        name: "gpu-persist".into(),
+        address: "10.0.0.10".into(),
+        port: 22,
+        username: "alice".into(),
+        auth_type: AuthType::Agent,
+        identity_id: None,
+        tags: vec![],
+        fingerprint: Some("SHA256:test".into()),
+        shell_integration: Some(true),
+        charset: Default::default(),
+        jump_host_id: None,
+        startup_command: None,
+    };
+
+    let sid = mgr
+        .register_persistent_channel(host, Arc::clone(&ch))
+        .await
+        .unwrap();
+
+    // 1. Send keys via SessionApi -> lands in remote PTY -> read_screen observes output!
+    mgr.send_keys(
+        &actor,
+        sid.clone(),
+        "printf '%s%s\\n' MGR_PERSIST _READY\n".into(),
+    )
+    .await
+    .unwrap();
+
+    let dl = std::time::Instant::now() + Duration::from_secs(5);
+    let mut saw_ready = false;
+    while std::time::Instant::now() < dl {
+        let snap = mgr.read_screen(&actor, sid.clone()).await.unwrap();
+        if snap.text.contains("MGR_PERSIST_READY") {
+            saw_ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        saw_ready,
+        "SessionManager read_screen must receive persistent PTY output"
+    );
+
+    // 2. Explicit reconnect via PersistentChannelHandle keeps session Connected & writable!
+    ch.reconnect().await.unwrap();
+    mgr.send_keys(
+        &actor,
+        sid.clone(),
+        "printf '%s%s\\n' AFTER_RECONN _OK\n".into(),
+    )
+    .await
+    .unwrap();
+
+    let dl2 = std::time::Instant::now() + Duration::from_secs(5);
+    let mut saw_after = false;
+    while std::time::Instant::now() < dl2 {
+        let snap = mgr.read_screen(&actor, sid.clone()).await.unwrap();
+        if snap.text.contains("AFTER_RECONN_OK") {
+            saw_after = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(saw_after, "output must continue after persistent reconnect");
+
+    let sessions = mgr.list_sessions(&actor).await.unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].state, SessionState::Connected);
+
+    // 3. Closing the local tab sends DETACH ONLY — remote PTY keeps running!
+    mgr.close_session(&actor, sid).await.unwrap();
+    assert_eq!(
+        daemon.live_session_count().await,
+        1,
+        "closing a persistent tab must DETACH, never terminate the remote PTY"
+    );
+
+    // 4. Explicit terminate_persistent kills the remote PTY cleanly.
+    ch.terminate_persistent(false).await.unwrap();
+    let dl3 = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < dl3 && daemon.live_session_count().await > 0 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(daemon.live_session_count().await, 0);
+
+    daemon.shutdown().await;
+}

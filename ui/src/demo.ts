@@ -2746,6 +2746,65 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         install_requires_explicit_consent: true,
       };
     }
+    case "probe_persistent_host": {
+      const sid = args?.sid as string;
+      const s = demoState.sessions.find((x) => x.id === sid);
+      if (!s) throw apiError("session_not_found", "会话不存在（演示）");
+      if (s.kind !== "ssh") throw apiError("invalid_input", "仅 SSH 会话支持远端持久会话探测");
+      return {
+        target_os: "linux",
+        target_arch: "x86_64",
+        target_abi: "musl",
+        remote_uid: 1000,
+        remote_home: "/home/dev",
+        supported: true,
+        installed: true,
+        installed_version: "tinyssh-sessiond 2.0.0",
+        install_dir: "/home/dev/.tinyssh/sessiond",
+        detail: null,
+      };
+    }
+    case "open_persistent_session": {
+      const hostId = args?.hostId as string;
+      const host = demoState.hosts.find((h) => h.id === hostId);
+      if (!host) throw apiError("session_not_found", "主机不存在（演示）");
+      const remoteSid = (args?.remoteSessionId as string | undefined) || "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+      const remoteEpoch = (args?.remoteSessionEpoch as string | undefined) || "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+      const label = (args?.sessionName as string | undefined) || host.name;
+      const newSid = await invoke("create_session", { hostId }) as string;
+      const isReattach = Boolean(args?.remoteSessionId);
+      // Record ref in demo settings
+      const raw = demoState.settings.get("v2.persistent.refs");
+      let list: import("./adapter/wire").RemoteSessionRef[] = [];
+      try { if (raw) list = JSON.parse(raw); } catch { list = []; }
+      const item: import("./adapter/wire").RemoteSessionRef = {
+        host_id: hostId,
+        remote_uid: 1000,
+        session_id: remoteSid,
+        session_epoch: remoteEpoch,
+        name: label,
+        cols: 120,
+        rows: 32,
+        last_cursor_event: 42,
+        last_cursor_byte: 4096,
+      };
+      list = [item, ...list.filter((r) => !(r.host_id === hostId && r.session_id === remoteSid))].slice(0, 64);
+      demoState.settings.set("v2.persistent.refs", JSON.stringify(list));
+      return {
+        session_id: newSid,
+        report: {
+          session_id: remoteSid,
+          session_epoch: remoteEpoch,
+          quality: isReattach ? "remote_authoritative_snapshot" : "exact_warm",
+          replayed_events: isReattach ? 0 : 3,
+          replayed_bytes: isReattach ? 1280 : 256,
+          skipped_stdout_prefix_bytes: 0,
+          detail: isReattach
+            ? "已通过远端权威快照（Route B）接回持久会话"
+            : "已建立原生持久会话（tinyssh-sessiond）",
+        },
+      };
+    }
     default:
       throw apiError("invalid_input", "演示 shim 未实现该命令：" + cmd);
   }

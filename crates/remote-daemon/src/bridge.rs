@@ -1,13 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
 use remote_protocol::flow::{CreditTracker, DrrScheduler};
-use remote_protocol::frame::{DataPayload, FrameDecoder, RawFrame};
+use remote_protocol::frame::{DataPayload, FrameDecoder, RawFrame, SnapshotChunkPayload};
 use remote_protocol::id::{CanonicalU64, Cursor, Geometry, Id128};
 use remote_protocol::messages::*;
 use remote_protocol::preface::{negotiate_major, ClientPreface, ServerPreface, PREFACE_LEN};
 use remote_protocol::state::{AttachPlan, RingEvent};
 use remote_protocol::{
-    MAX_INFLIGHT_REQUESTS, MAX_SUPPORTED_MAJOR, MIN_SUPPORTED_MAJOR, PROTOCOL_MAJOR,
+    MAX_INFLIGHT_REQUESTS, MAX_SUPPORTED_MAJOR, MIN_SUPPORTED_MAJOR, PREFERRED_DATA_CHUNK_LEN,
+    PROTOCOL_MAJOR,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -101,6 +102,7 @@ where
     let mut streams: HashMap<u32, StreamState> = HashMap::new();
     let mut highest_stream_id: u32 = 0;
     let mut hello_completed = false;
+    let mut remote_screen_negotiated = false;
     let mut inflight_reqs: HashSet<u64> = HashSet::new();
 
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<InternalEvent>();
@@ -209,6 +211,8 @@ where
                                 match negotiate_capabilities(&h.caps, &server_caps) {
                                     Ok(caps) => {
                                         hello_completed = true;
+                                        remote_screen_negotiated =
+                                            caps.iter().any(|c| c == CAP_REMOTE_SCREEN_V1);
                                         let ok = Message::HelloOk(HelloOk {
                                             major: PROTOCOL_MAJOR,
                                             caps,
@@ -266,6 +270,7 @@ where
                         &mut highest_stream_id,
                         &mut credit,
                         &mut scheduler,
+                        remote_screen_negotiated,
                         stream_id,
                         req_id,
                         msg,
@@ -323,6 +328,7 @@ async fn handle_message(
     highest_stream_id: &mut u32,
     credit: &mut CreditTracker,
     scheduler: &mut DrrScheduler,
+    remote_screen_negotiated: bool,
     stream_id: u32,
     req_id: u64,
     msg: Message,
@@ -786,6 +792,91 @@ async fn handle_message(
                         .to_raw_frame(stream_id, req_id)
                         .unwrap();
                     let _ = scheduler.push_control(f);
+                }
+                Err(e) => {
+                    let _ = push_err(scheduler, stream_id, req_id, e.into_payload());
+                }
+            }
+        }
+        Message::SnapshotRequest(req) => {
+            if !remote_screen_negotiated {
+                let _ = push_err(
+                    scheduler,
+                    stream_id,
+                    req_id,
+                    ErrorPayload::new(
+                        ErrorCode::MissingCapability,
+                        ErrorScope::Request,
+                        false,
+                        "remote_screen_v1 was not negotiated in HELLO",
+                    ),
+                );
+                return;
+            }
+            let Some(st) = streams.get_mut(&stream_id) else {
+                let _ = push_err(
+                    scheduler,
+                    stream_id,
+                    req_id,
+                    ErrorPayload::new(
+                        ErrorCode::StreamNotFound,
+                        ErrorScope::Stream,
+                        false,
+                        "stream not found for SNAPSHOT_REQUEST",
+                    ),
+                );
+                return;
+            };
+            if st.attachment_id != req.attachment_id {
+                let _ = push_err(
+                    scheduler,
+                    stream_id,
+                    req_id,
+                    ErrorPayload::new(
+                        ErrorCode::Unauthorized,
+                        ErrorScope::Request,
+                        false,
+                        "attachment_id mismatch on SNAPSHOT_REQUEST",
+                    ),
+                );
+                return;
+            }
+            match daemon
+                .export_snapshot(st.session_id, st.session_epoch)
+                .await
+            {
+                Ok(snap) => {
+                    let total_bytes = snap.vt_bytes.len() as u32;
+                    for (idx, chunk) in snap.vt_bytes.chunks(PREFERRED_DATA_CHUNK_LEN).enumerate() {
+                        let f = Message::SnapshotChunk(SnapshotChunkPayload {
+                            attachment_id: st.attachment_id,
+                            chunk_index: idx as u32,
+                            total_bytes,
+                            data: chunk.to_vec(),
+                        })
+                        .to_raw_frame(stream_id, 0)
+                        .unwrap();
+                        scheduler.push_stream(stream_id, f);
+                    }
+                    let end = Message::SnapshotEnd(SnapshotEnd {
+                        attachment_id: st.attachment_id,
+                        cutover: snap.cutover,
+                        geometry: snap.geometry,
+                        total_bytes,
+                        alt_screen: snap.alt_screen,
+                    })
+                    .to_raw_frame(stream_id, req_id)
+                    .unwrap();
+                    scheduler.push_stream(stream_id, end);
+
+                    // Atomically resync stream cursor to the exact snapshot cutover and clear gap!
+                    st.read_cursor = snap.cutover;
+                    st.cutover = snap.cutover;
+                    st.last_ack_cursor = snap.cutover;
+                    st.gapped = false;
+                    st.replay_begin_sent = true;
+                    st.replay_end_sent = true;
+                    st.pending_event_frame = None;
                 }
                 Err(e) => {
                     let _ = push_err(scheduler, stream_id, req_id, e.into_payload());

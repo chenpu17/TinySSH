@@ -155,6 +155,13 @@ interface CmdArgs {
   save_persistent_ref: { item: wire.RemoteSessionRef };
   remove_persistent_ref: { hostId: wire.HostId; sessionId: string };
   persistent_daemon_info: undefined;
+  probe_persistent_host: { sid: wire.SessionId };
+  open_persistent_session: {
+    hostId: wire.HostId;
+    remoteSessionId?: string | null;
+    remoteSessionEpoch?: string | null;
+    sessionName?: string | null;
+  };
   bench_mode: undefined;
   bench_start: { onChunk: WireChannel };
   bench_report: { bytes: number; resyncs: number; seconds: number };
@@ -272,6 +279,8 @@ interface CmdRet {
   save_persistent_ref: wire.RemoteSessionRef[];
   remove_persistent_ref: wire.RemoteSessionRef[];
   persistent_daemon_info: wire.PersistentDaemonInfo;
+  probe_persistent_host: wire.RemoteDaemonProbe;
+  open_persistent_session: wire.OpenPersistentResult;
   bench_mode: boolean;
   bench_start: void;
   bench_report: void;

@@ -1,0 +1,964 @@
+//! 2.0 Native Persistent Session `ChannelHandle` backed by `tinyssh-sessiond`.
+//!
+//! Bridges `SessionManager` (`ChannelHandle` trait) onto:
+//! - Pooled `SshChannel` (for SFTP, `exec_fresh`, port forwarding, and SSH exec bridge transport)
+//! - `PersistentBridgeRegistry` (`BridgeClient` multiplexing + memory-only `TakeoverToken` self-takeover)
+//! - A0 warm replay + G1-approved Route B authoritative remote screen snapshot (`remote_screen_v1`)
+//!
+//! Iron rules preserved:
+//! - `close()` sends `DETACH` ONLY — closing a tab or losing Wi-Fi NEVER kills the remote PTY.
+//! - Explicit termination requires `terminate_persistent()` / `signal(Terminate|Kill)`.
+//! - Never auto-replays unconfirmed `INPUT` whose remote status is `Unknown`.
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use remote_protocol::client::{BridgeClient, ClientError, StreamEvent};
+use remote_protocol::flow::AdaptiveCreditController;
+use remote_protocol::id::{Cursor, Geometry, Id128};
+use remote_protocol::messages::{
+    Attach, BaselineKind, ErrorCode, InputStatus, ReplayGap, TerminalProfile, TerminationPolicy,
+    CAP_REMOTE_SCREEN_V1,
+};
+use remote_protocol::{MAX_BRIDGE_OUTSTANDING_CREDIT, MAX_DATA_BODY_LEN, MAX_SNAPSHOT_BYTES};
+use session_api::transport::tokio_util_sync::CancellationToken;
+use session_api::transport::{ChannelHandle, FreshOutcome, InteractiveChannel, TransportSignal};
+use session_api::{
+    DirEntryS, EntryStat, Error, ExecOpts, ForwardId, ForwardInfo, ForwardSpec, ForwardStateCb,
+    PathResolved, PersistentResumeQuality, PersistentResumeReport, PublishOutcome, Result,
+};
+use tokio::sync::{broadcast, mpsc, Mutex as AsyncMutex};
+use transport_ssh::{BridgeKey, SshChannel};
+
+use crate::persistent::PersistentBridgeRegistry;
+
+/// Default remote command to launch the user-space `tinyssh-sessiond` bridge over SSH `exec`.
+pub const DEFAULT_REMOTE_BRIDGE_CMD: &str =
+    "exec \"$HOME/.tinyssh/sessiond/current/tinyssh-sessiond\" bridge";
+
+/// Async callback used by `PersistentChannelHandle::reconnect()` to obtain a fresh `BridgeClient`.
+pub type BridgeReconnectFn =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Arc<BridgeClient>>> + Send>> + Send + Sync>;
+
+struct ActiveStream {
+    client: Arc<BridgeClient>,
+    stream_id: u32,
+    attachment_id: Id128,
+    control_epoch: u64,
+    next_input_id: u64,
+    pump_task: Option<tokio::task::JoinHandle<()>>,
+    renew_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl ActiveStream {
+    fn abort_tasks(&mut self) {
+        if let Some(t) = self.pump_task.take() {
+            t.abort();
+        }
+        if let Some(t) = self.renew_task.take() {
+            t.abort();
+        }
+    }
+}
+
+/// First-class `ChannelHandle` backed by a persistent `tinyssh-sessiond` session.
+pub struct PersistentChannelHandle {
+    ssh: Option<Arc<SshChannel>>,
+    registry: Arc<PersistentBridgeRegistry>,
+    reconnect_bridge: Option<BridgeReconnectFn>,
+    session_id: Id128,
+    session_epoch: Id128,
+    geometry: StdMutex<Geometry>,
+    applied_cursor: Arc<StdMutex<Cursor>>,
+    last_report: Arc<StdMutex<Option<PersistentResumeReport>>>,
+    alive: Arc<AtomicBool>,
+    remote_exited: Arc<AtomicBool>,
+    out_tx: broadcast::Sender<Vec<u8>>,
+    initial_backlog: Arc<StdMutex<VecDeque<Vec<u8>>>>,
+    stream: AsyncMutex<ActiveStream>,
+}
+
+impl PersistentChannelHandle {
+    /// Connect (or attach) a persistent session over an authenticated `SshChannel`,
+    /// reusing any live `BridgeClient` under the exact security-context `BridgeKey`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn connect_over_ssh(
+        ssh: Arc<SshChannel>,
+        bridge_key: BridgeKey,
+        exec_command: String,
+        registry: Arc<PersistentBridgeRegistry>,
+        existing_session: Option<(Id128, Id128)>,
+        session_name: String,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Arc<Self>> {
+        let client = registry
+            .connect_over_ssh(
+                bridge_key.clone(),
+                &ssh,
+                &exec_command,
+                Duration::from_secs(10),
+            )
+            .await?;
+
+        let (session_id, session_epoch, resume_cursor, baseline_kind) = match existing_session {
+            Some((sid, epoch)) => (sid, epoch, None, BaselineKind::None),
+            None => {
+                let created = client
+                    .create(
+                        Id128::random(),
+                        session_name,
+                        Geometry::new(cols.max(1), rows.max(1)),
+                        TerminalProfile::default(),
+                    )
+                    .await
+                    .map_err(|e| Error::ConnectFailed(format!("persistent CREATE failed: {e}")))?;
+                (
+                    created.session_id,
+                    created.session_epoch,
+                    Some(Cursor::ZERO),
+                    BaselineKind::Initial,
+                )
+            }
+        };
+
+        let ssh_for_reconn = Arc::clone(&ssh);
+        let reg_for_reconn = Arc::clone(&registry);
+        let key_for_reconn = bridge_key.clone();
+        let cmd_for_reconn = exec_command.clone();
+        let reconnect_fn: BridgeReconnectFn = Arc::new(move || {
+            let ssh = Arc::clone(&ssh_for_reconn);
+            let reg = Arc::clone(&reg_for_reconn);
+            let key = key_for_reconn.clone();
+            let cmd = cmd_for_reconn.clone();
+            Box::pin(async move {
+                if !ssh.is_alive().await {
+                    ssh.reconnect().await?;
+                }
+                reg.evict_bridge(&key);
+                reg.connect_over_ssh(key, &ssh, &cmd, Duration::from_secs(10))
+                    .await
+            })
+        });
+
+        Self::attach_from_client(
+            Some(ssh),
+            client,
+            registry,
+            Some(reconnect_fn),
+            session_id,
+            session_epoch,
+            resume_cursor,
+            baseline_kind,
+            Geometry::new(cols.max(1), rows.max(1)),
+        )
+        .await
+    }
+
+    /// Construct a `PersistentChannelHandle` directly from a live `BridgeClient`
+    /// (reused by both `connect_over_ssh` and deterministic in-process / daemon tests).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn attach_from_client(
+        ssh: Option<Arc<SshChannel>>,
+        client: Arc<BridgeClient>,
+        registry: Arc<PersistentBridgeRegistry>,
+        reconnect_bridge: Option<BridgeReconnectFn>,
+        session_id: Id128,
+        session_epoch: Id128,
+        resume_cursor: Option<Cursor>,
+        baseline_kind: BaselineKind,
+        geometry: Geometry,
+    ) -> Result<Arc<Self>> {
+        let (out_tx, _) = broadcast::channel::<Vec<u8>>(4096);
+        let initial_backlog = Arc::new(StdMutex::new(VecDeque::<Vec<u8>>::new()));
+        let applied_cursor = Arc::new(StdMutex::new(resume_cursor.unwrap_or(Cursor::ZERO)));
+        let last_report = Arc::new(StdMutex::new(None));
+        let alive = Arc::new(AtomicBool::new(true));
+        let remote_exited = Arc::new(AtomicBool::new(false));
+
+        let active = establish_stream(
+            Arc::clone(&client),
+            Arc::clone(&registry),
+            session_id,
+            session_epoch,
+            resume_cursor,
+            baseline_kind,
+            geometry,
+            Arc::clone(&applied_cursor),
+            Arc::clone(&last_report),
+            Arc::clone(&alive),
+            Arc::clone(&remote_exited),
+            out_tx.clone(),
+            Arc::clone(&initial_backlog),
+        )
+        .await?;
+
+        Ok(Arc::new(Self {
+            ssh,
+            registry,
+            reconnect_bridge,
+            session_id,
+            session_epoch,
+            geometry: StdMutex::new(geometry),
+            applied_cursor,
+            last_report,
+            alive,
+            remote_exited,
+            out_tx,
+            initial_backlog,
+            stream: AsyncMutex::new(active),
+        }))
+    }
+
+    pub fn session_id(&self) -> Id128 {
+        self.session_id
+    }
+
+    pub fn session_epoch(&self) -> Id128 {
+        self.session_epoch
+    }
+
+    pub fn applied_cursor(&self) -> Cursor {
+        *self.applied_cursor.lock().unwrap()
+    }
+
+    fn require_ssh(&self) -> Result<&Arc<SshChannel>> {
+        self.ssh
+            .as_ref()
+            .ok_or_else(|| Error::InvalidInput("该持久会话未绑定底层 SSH 传输".into()))
+    }
+}
+
+impl Drop for PersistentChannelHandle {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.stream.try_lock() {
+            guard.abort_tasks();
+        }
+    }
+}
+
+fn push_output(
+    backlog: &Arc<StdMutex<VecDeque<Vec<u8>>>>,
+    out_tx: &broadcast::Sender<Vec<u8>>,
+    bytes: Vec<u8>,
+) {
+    if bytes.is_empty() {
+        return;
+    }
+    let mut b = backlog.lock().unwrap();
+    if out_tx.receiver_count() > 0 && b.is_empty() {
+        let _ = out_tx.send(bytes);
+    } else {
+        b.push_back(bytes);
+        // Keep backlog bounded (4 MiB cap) if no subscriber ever attaches.
+        let mut total: usize = b.iter().map(Vec::len).sum();
+        while total > 4 * 1024 * 1024 {
+            if let Some(front) = b.pop_front() {
+                total = total.saturating_sub(front.len());
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn establish_stream(
+    client: Arc<BridgeClient>,
+    registry: Arc<PersistentBridgeRegistry>,
+    session_id: Id128,
+    session_epoch: Id128,
+    resume_cursor: Option<Cursor>,
+    baseline_kind: BaselineKind,
+    geometry: Geometry,
+    applied_cursor: Arc<StdMutex<Cursor>>,
+    last_report: Arc<StdMutex<Option<PersistentResumeReport>>>,
+    alive: Arc<AtomicBool>,
+    remote_exited: Arc<AtomicBool>,
+    out_tx: broadcast::Sender<Vec<u8>>,
+    initial_backlog: Arc<StdMutex<VecDeque<Vec<u8>>>>,
+) -> Result<ActiveStream> {
+    let (stream_id, attached, mut rx) = client
+        .attach(Attach {
+            session_id,
+            session_epoch,
+            resume_cursor,
+            baseline_kind,
+            baseline_geometry: Some(geometry),
+        })
+        .await
+        .map_err(|e| Error::ConnectFailed(format!("persistent ATTACH failed: {e}")))?;
+
+    let attachment_id = attached.attachment_id;
+    let remote_screen_available = client.supports_remote_screen()
+        && attached
+            .recovery_options
+            .iter()
+            .any(|o| o == CAP_REMOTE_SCREEN_V1);
+
+    let mut credit = AdaptiveCreditController::default();
+    if let Some(grant) = credit.next_credit_grant(MAX_BRIDGE_OUTSTANDING_CREDIT as u64) {
+        let _ = client.send_credit(stream_id, attachment_id, grant);
+    }
+
+    // Complete initial replay (A0 warm replay OR Route B authoritative snapshot) before
+    // acquiring the writer lease so gapped streams become writable immediately!
+    let mut expected = resume_cursor.unwrap_or(Cursor::ZERO);
+    let mut replay_events = 0u64;
+    let mut replay_bytes = 0u64;
+    let mut last_consume_at = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(10);
+
+    let report = loop {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            break PersistentResumeReport {
+                session_id: session_id.to_hex(),
+                session_epoch: session_epoch.to_hex(),
+                quality: PersistentResumeQuality::Unknown,
+                replayed_events: replay_events,
+                replayed_bytes: replay_bytes,
+                skipped_stdout_prefix_bytes: client.skipped_prefix_bytes(),
+                detail: Some("initial replay timed out".into()),
+            };
+        }
+        let ev = tokio::time::timeout(rem, rx.recv())
+            .await
+            .map_err(|_| Error::ConnectFailed("persistent initial replay timeout".into()))?
+            .ok_or_else(|| Error::ConnectFailed("persistent bridge closed during replay".into()))?;
+
+        match ev {
+            StreamEvent::ReplayBegin(rb) => {
+                expected = rb.from;
+            }
+            StreamEvent::Data {
+                payload,
+                encoded_frame_len,
+            } => {
+                if payload.event_seq >= expected.event() {
+                    expected = Cursor::new(
+                        payload.event_seq + 1,
+                        payload.output_offset + payload.data.len() as u64,
+                    );
+                    replay_events += 1;
+                    replay_bytes += payload.data.len() as u64;
+                    push_output(&initial_backlog, &out_tx, payload.data);
+                    *applied_cursor.lock().unwrap() = expected;
+                    ack_and_credit(
+                        &client,
+                        stream_id,
+                        attachment_id,
+                        expected,
+                        encoded_frame_len as u64,
+                        &mut credit,
+                        &mut last_consume_at,
+                    );
+                }
+            }
+            StreamEvent::ResizeEvent {
+                payload,
+                encoded_frame_len,
+            } => {
+                let seq = payload.event_seq.value();
+                if seq >= expected.event() {
+                    expected = Cursor::new(seq + 1, payload.output_offset.value());
+                    replay_events += 1;
+                    *applied_cursor.lock().unwrap() = expected;
+                    ack_and_credit(
+                        &client,
+                        stream_id,
+                        attachment_id,
+                        expected,
+                        encoded_frame_len as u64,
+                        &mut credit,
+                        &mut last_consume_at,
+                    );
+                }
+            }
+            StreamEvent::ReplayEnd(end) => {
+                expected = end.cutover;
+                *applied_cursor.lock().unwrap() = expected;
+                break PersistentResumeReport {
+                    session_id: session_id.to_hex(),
+                    session_epoch: session_epoch.to_hex(),
+                    quality: PersistentResumeQuality::ExactWarm,
+                    replayed_events: replay_events,
+                    replayed_bytes: replay_bytes,
+                    skipped_stdout_prefix_bytes: client.skipped_prefix_bytes(),
+                    detail: None,
+                };
+            }
+            StreamEvent::ReplayGap(gap) => {
+                if remote_screen_available {
+                    let (cutover, snap_bytes, rep) = fetch_remote_snapshot(
+                        &client,
+                        stream_id,
+                        attachment_id,
+                        session_id,
+                        session_epoch,
+                        &mut rx,
+                        gap,
+                        deadline,
+                    )
+                    .await?;
+                    expected = cutover;
+                    *applied_cursor.lock().unwrap() = expected;
+                    push_output(&initial_backlog, &out_tx, snap_bytes);
+                    let _ = client.send_ack(stream_id, attachment_id, expected);
+                    break rep;
+                }
+                break PersistentResumeReport {
+                    session_id: session_id.to_hex(),
+                    session_epoch: session_epoch.to_hex(),
+                    quality: PersistentResumeQuality::DegradedGap,
+                    replayed_events: replay_events,
+                    replayed_bytes: replay_bytes,
+                    skipped_stdout_prefix_bytes: client.skipped_prefix_bytes(),
+                    detail: Some(format!("replay gap ({:?})", gap.reason)),
+                };
+            }
+            StreamEvent::Exit(_) => {
+                remote_exited.store(true, Ordering::SeqCst);
+                alive.store(false, Ordering::SeqCst);
+                break PersistentResumeReport {
+                    session_id: session_id.to_hex(),
+                    session_epoch: session_epoch.to_hex(),
+                    quality: PersistentResumeQuality::ExactWarm,
+                    replayed_events: replay_events,
+                    replayed_bytes: replay_bytes,
+                    skipped_stdout_prefix_bytes: client.skipped_prefix_bytes(),
+                    detail: Some("remote session already exited".into()),
+                };
+            }
+            StreamEvent::SnapshotChunk(_) | StreamEvent::Revoked(_) | StreamEvent::Error(_) => {}
+        }
+    };
+
+    *last_report.lock().unwrap() = Some(report);
+
+    // Acquire single-writer lease (instant sub-second same-instance self-takeover when reconnecting).
+    let control_epoch = if remote_exited.load(Ordering::SeqCst) {
+        0
+    } else {
+        match registry
+            .acquire_writer_with_self_takeover(
+                &client,
+                stream_id,
+                session_id,
+                session_epoch,
+                attachment_id,
+            )
+            .await
+        {
+            Ok(lease) => lease.control_epoch.value(),
+            Err(ClientError::Remote(ref e))
+                if matches!(
+                    e.code,
+                    ErrorCode::WriterBusy | ErrorCode::StateBaselineRequired
+                ) =>
+            {
+                // Attached read-only (another client holds writer or stream remained gapped).
+                0
+            }
+            Err(e) => {
+                return Err(Error::ConnectFailed(format!(
+                    "persistent ACQUIRE_WRITER failed: {e}"
+                )));
+            }
+        }
+    };
+
+    alive.store(!remote_exited.load(Ordering::SeqCst), Ordering::SeqCst);
+
+    // Spawn continuous live output pump (forwarding DATA + live Route B snapshot recovery).
+    let pump_client = Arc::clone(&client);
+    let pump_cursor = Arc::clone(&applied_cursor);
+    let pump_report = Arc::clone(&last_report);
+    let pump_alive = Arc::clone(&alive);
+    let pump_exited = Arc::clone(&remote_exited);
+    let pump_out_tx = out_tx.clone();
+    let pump_backlog = Arc::clone(&initial_backlog);
+    let pump_task = tokio::spawn(async move {
+        let mut cursor = expected;
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                StreamEvent::Data {
+                    payload,
+                    encoded_frame_len,
+                } => {
+                    if payload.event_seq < cursor.event() {
+                        continue;
+                    }
+                    cursor = Cursor::new(
+                        payload.event_seq + 1,
+                        payload.output_offset + payload.data.len() as u64,
+                    );
+                    *pump_cursor.lock().unwrap() = cursor;
+                    push_output(&pump_backlog, &pump_out_tx, payload.data);
+                    ack_and_credit(
+                        &pump_client,
+                        stream_id,
+                        attachment_id,
+                        cursor,
+                        encoded_frame_len as u64,
+                        &mut credit,
+                        &mut last_consume_at,
+                    );
+                }
+                StreamEvent::ResizeEvent {
+                    payload,
+                    encoded_frame_len,
+                } => {
+                    let seq = payload.event_seq.value();
+                    if seq < cursor.event() {
+                        continue;
+                    }
+                    cursor = Cursor::new(seq + 1, payload.output_offset.value());
+                    *pump_cursor.lock().unwrap() = cursor;
+                    ack_and_credit(
+                        &pump_client,
+                        stream_id,
+                        attachment_id,
+                        cursor,
+                        encoded_frame_len as u64,
+                        &mut credit,
+                        &mut last_consume_at,
+                    );
+                }
+                StreamEvent::ReplayGap(gap) => {
+                    if remote_screen_available {
+                        let dl = Instant::now() + Duration::from_secs(5);
+                        if let Ok((cutover, snap_bytes, rep)) = fetch_remote_snapshot(
+                            &pump_client,
+                            stream_id,
+                            attachment_id,
+                            session_id,
+                            session_epoch,
+                            &mut rx,
+                            gap,
+                            dl,
+                        )
+                        .await
+                        {
+                            cursor = cutover;
+                            *pump_cursor.lock().unwrap() = cursor;
+                            *pump_report.lock().unwrap() = Some(rep);
+                            push_output(&pump_backlog, &pump_out_tx, snap_bytes);
+                            let _ = pump_client.send_ack(stream_id, attachment_id, cursor);
+                        }
+                    }
+                }
+                StreamEvent::Exit(_) => {
+                    pump_exited.store(true, Ordering::SeqCst);
+                    pump_alive.store(false, Ordering::SeqCst);
+                    break;
+                }
+                StreamEvent::Error(_) => {
+                    pump_alive.store(false, Ordering::SeqCst);
+                    break;
+                }
+                StreamEvent::ReplayBegin(_)
+                | StreamEvent::ReplayEnd(_)
+                | StreamEvent::SnapshotChunk(_)
+                | StreamEvent::Revoked(_) => {}
+            }
+        }
+        pump_alive.store(false, Ordering::SeqCst);
+    });
+
+    // Spawn periodic writer lease renewer.
+    let renew_interval_ms = client
+        .hello_ok()
+        .limits
+        .writer_renew_interval_ms
+        .clamp(1_000, 10_000) as u64;
+    let renew_task = if control_epoch > 0 {
+        let renew_client = Arc::clone(&client);
+        let renew_alive = Arc::clone(&alive);
+        Some(tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_millis(renew_interval_ms));
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                if !renew_alive.load(Ordering::SeqCst) || renew_client.is_closed() {
+                    break;
+                }
+                if renew_client
+                    .renew_writer(stream_id, attachment_id, control_epoch)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }))
+    } else {
+        None
+    };
+
+    Ok(ActiveStream {
+        client,
+        stream_id,
+        attachment_id,
+        control_epoch,
+        next_input_id: 1,
+        pump_task: Some(pump_task),
+        renew_task,
+    })
+}
+
+fn ack_and_credit(
+    client: &BridgeClient,
+    stream_id: u32,
+    attachment_id: Id128,
+    cursor: Cursor,
+    encoded_frame_len: u64,
+    credit: &mut AdaptiveCreditController,
+    last_consume_at: &mut Instant,
+) {
+    let now = Instant::now();
+    let elapsed_ms = now.saturating_duration_since(*last_consume_at).as_millis() as u64;
+    *last_consume_at = now;
+    credit.record_consumed(encoded_frame_len, elapsed_ms.max(1), None);
+    let _ = client.send_ack(stream_id, attachment_id, cursor);
+    if let Some(next_total) = credit.next_credit_grant(MAX_BRIDGE_OUTSTANDING_CREDIT as u64) {
+        let _ = client.send_credit(stream_id, attachment_id, next_total);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_remote_snapshot(
+    client: &BridgeClient,
+    stream_id: u32,
+    attachment_id: Id128,
+    session_id: Id128,
+    session_epoch: Id128,
+    rx: &mut mpsc::UnboundedReceiver<StreamEvent>,
+    gap: ReplayGap,
+    deadline: Instant,
+) -> Result<(Cursor, Vec<u8>, PersistentResumeReport)> {
+    let rem = deadline.saturating_duration_since(Instant::now());
+    let end = tokio::time::timeout(rem, client.request_snapshot(stream_id, attachment_id))
+        .await
+        .map_err(|_| Error::ConnectFailed("persistent SNAPSHOT_REQUEST timed out".into()))?
+        .map_err(|e| Error::ConnectFailed(format!("persistent SNAPSHOT_REQUEST failed: {e}")))?;
+
+    let total = end.total_bytes as usize;
+    if total > MAX_SNAPSHOT_BYTES {
+        return Err(Error::ConnectFailed(
+            "remote snapshot exceeds MAX_SNAPSHOT_BYTES".into(),
+        ));
+    }
+
+    let mut buf = Vec::with_capacity(total);
+    let mut expected_idx = 0u32;
+    while buf.len() < total {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        let ev = tokio::time::timeout(rem, rx.recv())
+            .await
+            .map_err(|_| Error::ConnectFailed("persistent SNAPSHOT_CHUNK timed out".into()))?
+            .ok_or_else(|| Error::ConnectFailed("bridge closed mid-snapshot".into()))?;
+        match ev {
+            StreamEvent::SnapshotChunk(chunk)
+                if chunk.attachment_id == attachment_id
+                    && chunk.chunk_index == expected_idx
+                    && chunk.total_bytes == end.total_bytes
+                    && buf.len() + chunk.data.len() <= total =>
+            {
+                buf.extend_from_slice(&chunk.data);
+                expected_idx += 1;
+            }
+            _ => {
+                return Err(Error::ConnectFailed(
+                    "malformed or out-of-order SNAPSHOT_CHUNK".into(),
+                ));
+            }
+        }
+    }
+
+    let report = PersistentResumeReport {
+        session_id: session_id.to_hex(),
+        session_epoch: session_epoch.to_hex(),
+        quality: PersistentResumeQuality::RemoteAuthoritativeSnapshot,
+        replayed_events: 0,
+        replayed_bytes: buf.len() as u64,
+        skipped_stdout_prefix_bytes: client.skipped_prefix_bytes(),
+        detail: Some(format!(
+            "remote_screen_v1 snapshot ({}B, alt_screen={}, after {:?})",
+            buf.len(),
+            end.alt_screen,
+            gap.reason
+        )),
+    };
+    Ok((end.cutover, buf, report))
+}
+
+#[async_trait]
+impl ChannelHandle for PersistentChannelHandle {
+    async fn write(&self, data: &[u8]) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let mut st = self.stream.lock().await;
+        if st.control_epoch == 0 {
+            // Try once to acquire writer lease before sending any input.
+            let lease = self
+                .registry
+                .acquire_writer_with_self_takeover(
+                    &st.client,
+                    st.stream_id,
+                    self.session_id,
+                    self.session_epoch,
+                    st.attachment_id,
+                )
+                .await
+                .map_err(|e| Error::Io(format!("persistent writer unavailable: {e}")))?;
+            st.control_epoch = lease.control_epoch.value();
+            st.next_input_id = 1;
+        }
+
+        for chunk in data.chunks(MAX_DATA_BODY_LEN) {
+            let input_id = st.next_input_id;
+            st.next_input_id = st.next_input_id.saturating_add(1);
+            let res = st
+                .client
+                .send_input(
+                    st.stream_id,
+                    st.attachment_id,
+                    st.control_epoch,
+                    input_id,
+                    chunk.to_vec(),
+                )
+                .await
+                .map_err(|e| Error::Io(format!("persistent INPUT failed: {e}")))?;
+
+            // WIRE-SPEC §7 fail-stop: NEVER auto-replay Unknown or Partial input!
+            if !matches!(res.status, InputStatus::Written) {
+                return Err(Error::Io(format!(
+                    "persistent INPUT {} ended with status {:?}",
+                    input_id, res.status
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    async fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        let geom = Geometry::new(cols.max(1), rows.max(1));
+        *self.geometry.lock().unwrap() = geom;
+        let st = self.stream.lock().await;
+        if st.control_epoch == 0 {
+            return Ok(());
+        }
+        st.client
+            .resize(st.stream_id, st.attachment_id, st.control_epoch, geom)
+            .await
+            .map_err(|e| Error::Io(format!("persistent RESIZE failed: {e}")))?;
+        Ok(())
+    }
+
+    async fn exec_fresh(
+        &self,
+        cmd: &str,
+        opts: &ExecOpts,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<FreshOutcome> {
+        self.require_ssh()?
+            .exec_fresh(cmd, opts, deadline, cancel)
+            .await
+    }
+
+    async fn signal(&self, sig: TransportSignal) -> Result<()> {
+        match sig {
+            TransportSignal::Interrupt => self.write(&[0x03]).await,
+            TransportSignal::Quit => self.write(&[0x1C]).await,
+            TransportSignal::Terminate => self.terminate_persistent(false).await,
+            TransportSignal::Kill => self.terminate_persistent(true).await,
+        }
+    }
+
+    async fn force_close(&self) -> Result<()> {
+        self.close().await
+    }
+
+    fn subscribe_output(&self) -> broadcast::Receiver<Vec<u8>> {
+        let mut backlog = self.initial_backlog.lock().unwrap();
+        let rx = self.out_tx.subscribe();
+        for chunk in backlog.drain(..) {
+            let _ = self.out_tx.send(chunk);
+        }
+        rx
+    }
+
+    fn shell_integration_hint(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    async fn is_alive(&self) -> bool {
+        if !self.alive.load(Ordering::SeqCst) {
+            return false;
+        }
+        let st = self.stream.lock().await;
+        !st.client.is_closed()
+    }
+
+    async fn reconnect(&self) -> Result<()> {
+        if self.remote_exited.load(Ordering::SeqCst) {
+            return Err(Error::SessionNotFound);
+        }
+        let reconnect_fn = self.reconnect_bridge.as_ref().ok_or_else(|| {
+            Error::ConnectFailed("persistent channel has no bridge reconnect callback".into())
+        })?;
+        let new_client = reconnect_fn().await?;
+
+        let cur_cursor = *self.applied_cursor.lock().unwrap();
+        let geom = *self.geometry.lock().unwrap();
+        let new_active = establish_stream(
+            new_client,
+            Arc::clone(&self.registry),
+            self.session_id,
+            self.session_epoch,
+            Some(cur_cursor),
+            BaselineKind::WarmMemory,
+            geom,
+            Arc::clone(&self.applied_cursor),
+            Arc::clone(&self.last_report),
+            Arc::clone(&self.alive),
+            Arc::clone(&self.remote_exited),
+            self.out_tx.clone(),
+            Arc::clone(&self.initial_backlog),
+        )
+        .await?;
+
+        let mut old = self.stream.lock().await;
+        old.abort_tasks();
+        *old = new_active;
+        Ok(())
+    }
+
+    async fn close(&self) -> Result<()> {
+        // DETACH ONLY — remote PTY keeps running!
+        self.alive.store(false, Ordering::SeqCst);
+        let mut st = self.stream.lock().await;
+        st.abort_tasks();
+        let _ = st.client.detach(st.stream_id, st.attachment_id).await;
+        Ok(())
+    }
+
+    async fn upload(
+        &self,
+        local: &Path,
+        remote: &str,
+        cancel: &CancellationToken,
+        progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+    ) -> Result<u64> {
+        self.require_ssh()?
+            .upload(local, remote, cancel, progress)
+            .await
+    }
+
+    async fn download(
+        &self,
+        remote: &str,
+        local: &Path,
+        cancel: &CancellationToken,
+        progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+    ) -> Result<u64> {
+        self.require_ssh()?
+            .download(remote, local, cancel, progress)
+            .await
+    }
+
+    async fn list_dir(&self, path: &str) -> Result<Vec<DirEntryS>> {
+        self.require_ssh()?.list_dir(path).await
+    }
+
+    async fn resolve_path(&self, path: Option<&str>) -> Result<PathResolved> {
+        self.require_ssh()?.resolve_path(path).await
+    }
+
+    async fn stat_entry(&self, path: &str) -> Result<EntryStat> {
+        self.require_ssh()?.stat_entry(path).await
+    }
+
+    async fn start_forward(&self, spec: ForwardSpec) -> Result<ForwardId> {
+        self.require_ssh()?.start_forward(spec).await
+    }
+
+    async fn stop_forward(&self, id: &ForwardId) -> Result<()> {
+        self.require_ssh()?.stop_forward(id).await
+    }
+
+    async fn list_forwards(&self) -> Result<Vec<ForwardInfo>> {
+        self.require_ssh()?.list_forwards().await
+    }
+
+    fn set_forward_event_cb(&self, cb: ForwardStateCb) {
+        if let Some(ssh) = &self.ssh {
+            ssh.set_forward_event_cb(cb);
+        }
+    }
+
+    async fn publish_hardlink(&self, existing: &str, new: &str) -> Result<PublishOutcome> {
+        self.require_ssh()?.publish_hardlink(existing, new).await
+    }
+
+    async fn remove_file(&self, path: &str) -> Result<()> {
+        self.require_ssh()?.remove_file(path).await
+    }
+
+    async fn rename_entry(&self, from: &str, to: &str) -> Result<()> {
+        self.require_ssh()?.rename_entry(from, to).await
+    }
+
+    async fn remove_dir(&self, path: &str) -> Result<()> {
+        self.require_ssh()?.remove_dir(path).await
+    }
+
+    async fn make_dir(&self, path: &str) -> Result<()> {
+        self.require_ssh()?.make_dir(path).await
+    }
+
+    async fn open_interactive_channel(
+        &self,
+        cmd: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Box<dyn InteractiveChannel>> {
+        self.require_ssh()?
+            .open_interactive_channel(cmd, cols, rows)
+            .await
+    }
+
+    fn is_persistent(&self) -> bool {
+        true
+    }
+
+    fn persistent_resume_report(&self) -> Option<PersistentResumeReport> {
+        self.last_report.lock().unwrap().clone()
+    }
+
+    async fn terminate_persistent(&self, force: bool) -> Result<()> {
+        self.alive.store(false, Ordering::SeqCst);
+        self.remote_exited.store(true, Ordering::SeqCst);
+        let mut st = self.stream.lock().await;
+        st.abort_tasks();
+        let policy = if force {
+            TerminationPolicy::ForceKill
+        } else {
+            TerminationPolicy::GracefulThenKill
+        };
+        let _ = self
+            .registry
+            .terminate_session(&st.client, self.session_id, self.session_epoch, policy)
+            .await;
+        Ok(())
+    }
+}

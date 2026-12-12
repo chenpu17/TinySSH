@@ -374,6 +374,42 @@ export interface PersistentDaemonInfo {
   install_requires_explicit_consent: boolean;
 }
 
+/** 2.0 远端持久会话环境探测结果 */
+export interface RemoteDaemonProbe {
+  target_os: string;
+  target_arch: string;
+  target_abi: string;
+  remote_uid: number | null;
+  remote_home: string;
+  supported: boolean;
+  installed: boolean;
+  installed_version: string | null;
+  install_dir: string;
+  detail: string | null;
+}
+
+export type PersistentResumeQuality =
+  | "exact_warm"
+  | "remote_authoritative_snapshot"
+  | "degraded_gap"
+  | "lost"
+  | "unknown";
+
+export interface PersistentResumeReport {
+  session_id: string;
+  session_epoch: string;
+  quality: PersistentResumeQuality;
+  replayed_events: number;
+  replayed_bytes: number;
+  skipped_stdout_prefix_bytes: number;
+  detail: string | null;
+}
+
+export interface OpenPersistentResult {
+  session_id: SessionId;
+  report: PersistentResumeReport;
+}
+
 /** C3（R24）：shell 能力只读查询。 */
 export interface ShellCapability {
   integration_present: boolean;

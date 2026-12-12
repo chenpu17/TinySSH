@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::ProtocolError;
-use crate::frame::{DataPayload, FrameKind, InputPayload, RawFrame};
+use crate::frame::{DataPayload, FrameKind, InputPayload, RawFrame, SnapshotChunkPayload};
 use crate::id::{validate_session_name, CanonicalU64, Cursor, Geometry, Id128, TakeoverToken};
 use crate::json_strict::{decode_strict_json, encode_strict_json};
 use crate::{
@@ -608,7 +608,25 @@ pub struct OpResult {
     pub outcome: OpOutcome,
 }
 
-/// Typed union of all 35 protocol messages.
+/// 0x24 SNAPSHOT_REQUEST (C->S, stream > 0, req_id != 0, gated by `remote_screen_v1`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotRequest {
+    pub attachment_id: Id128,
+}
+
+/// 0x26 SNAPSHOT_END (S->C, stream > 0, req_id != 0, gated by `remote_screen_v1`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotEnd {
+    pub attachment_id: Id128,
+    pub cutover: Cursor,
+    pub geometry: Geometry,
+    pub total_bytes: u32,
+    pub alt_screen: bool,
+}
+
+/// Typed union of all protocol messages (35 core + 3 `remote_screen_v1` extension).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     Hello(Hello),
@@ -646,6 +664,9 @@ pub enum Message {
     Error(ErrorPayload),
     QueryOp(QueryOp),
     OpResult(OpResult),
+    SnapshotRequest(SnapshotRequest),
+    SnapshotChunk(SnapshotChunkPayload),
+    SnapshotEnd(SnapshotEnd),
 }
 
 impl Message {
@@ -686,6 +707,9 @@ impl Message {
             Self::Error(_) => FrameKind::Error,
             Self::QueryOp(_) => FrameKind::QueryOp,
             Self::OpResult(_) => FrameKind::OpResult,
+            Self::SnapshotRequest(_) => FrameKind::SnapshotRequest,
+            Self::SnapshotChunk(_) => FrameKind::SnapshotChunk,
+            Self::SnapshotEnd(_) => FrameKind::SnapshotEnd,
         }
     }
 
@@ -740,6 +764,12 @@ impl Message {
             Self::Error(m) => encode_strict_json(m)?,
             Self::QueryOp(m) => encode_strict_json(m)?,
             Self::OpResult(m) => encode_strict_json(m)?,
+            Self::SnapshotRequest(m) => encode_strict_json(m)?,
+            Self::SnapshotChunk(m) => m.encode()?,
+            Self::SnapshotEnd(m) => {
+                m.geometry.validate()?;
+                encode_strict_json(m)?
+            }
         };
         Ok(RawFrame::new(self.kind(), stream_id, request_id, payload))
     }
@@ -804,6 +834,13 @@ impl Message {
             FrameKind::Error => Self::Error(decode_strict_json(p)?),
             FrameKind::QueryOp => Self::QueryOp(decode_strict_json(p)?),
             FrameKind::OpResult => Self::OpResult(decode_strict_json(p)?),
+            FrameKind::SnapshotRequest => Self::SnapshotRequest(decode_strict_json(p)?),
+            FrameKind::SnapshotChunk => Self::SnapshotChunk(SnapshotChunkPayload::decode(p)?),
+            FrameKind::SnapshotEnd => {
+                let m: SnapshotEnd = decode_strict_json(p)?;
+                m.geometry.validate()?;
+                Self::SnapshotEnd(m)
+            }
         };
         Ok(msg)
     }
@@ -854,7 +891,8 @@ pub fn validate_header_rules(
         | FrameKind::ReplayGap
         | FrameKind::OutputAck
         | FrameKind::StreamCredit
-        | FrameKind::Exit => {
+        | FrameKind::Exit
+        | FrameKind::SnapshotChunk => {
             if request_id != 0 {
                 return Err(ProtocolError::InvalidRequestId {
                     kind: kind.as_str(),

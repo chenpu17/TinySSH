@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { BlockInfo, SessionInfo } from "../adapter/wire";
+import type { BlockInfo, PersistentResumeReport, SessionInfo } from "../adapter/wire";
 import { t } from "../i18n";
 import { CommandComposer } from "./CommandComposer";
 import { TurnCard } from "./TurnCard";
@@ -13,9 +13,11 @@ export interface StreamConsoleProps {
   cwd: string | null;
   osc133Ready: boolean;
   isAltScreen: boolean;
+  resumeReport?: PersistentResumeReport | null;
   onSubmitCommand: (cmd: string) => void;
   onRerunCommand: (cmd: string) => void;
   onCopyText: (text: string, label: string) => void;
+  onOpenUrl?: (url: string) => void;
   onInterrupt: () => void;
   onSwitchClassic: () => void;
 }
@@ -34,9 +36,11 @@ export function StreamConsole({
   cwd,
   osc133Ready,
   isAltScreen,
+  resumeReport = null,
   onSubmitCommand,
   onRerunCommand,
   onCopyText,
+  onOpenUrl,
   onInterrupt,
   onSwitchClassic,
 }: StreamConsoleProps) {
@@ -91,6 +95,28 @@ export function StreamConsole({
         }}
       >
         <div className="sc-feed-inner">
+          {resumeReport && (
+            <div
+              className={
+                "sc-banner-info sc-resume-banner " +
+                (resumeReport.quality === "degraded_gap" || resumeReport.quality === "lost"
+                  ? "sc-resume-warn"
+                  : "sc-resume-ok")
+              }
+              data-testid="persistent-resume-banner"
+            >
+              <span>
+                {resumeReport.quality === "exact_warm"
+                  ? t("原生持久会话 · 热续流精确接续（0 字节丢失）")
+                  : resumeReport.quality === "remote_authoritative_snapshot"
+                    ? t("原生持久会话 · 已由远端权威快照恢复（Route B）")
+                    : resumeReport.quality === "degraded_gap"
+                      ? t("原生持久会话 · 存在回放缺口，请核对远端状态")
+                      : t("原生持久会话已接入")}
+              </span>
+              <span className="dim mono">{resumeReport.session_id.slice(0, 8)}</span>
+            </div>
+          )}
           {!osc133Ready && (
             <div className="sc-banner-info" data-testid="stream-osc-notice">
               <span>
@@ -133,6 +159,7 @@ export function StreamConsole({
                 onCopyCommand={(cmd) => onCopyText(cmd, t("已复制命令"))}
                 onCopyOutput={(out) => onCopyText(out, t("已复制输出"))}
                 onRerun={onRerunCommand}
+                onOpenUrl={onOpenUrl}
               />
             ))
           )}

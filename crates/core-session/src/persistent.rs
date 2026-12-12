@@ -16,8 +16,10 @@ use std::time::{Duration, Instant};
 use remote_protocol::client::{BridgeClient, ClientError, StreamEvent};
 use remote_protocol::flow::AdaptiveCreditController;
 use remote_protocol::id::{Cursor, Geometry, Id128, TakeoverToken};
-use remote_protocol::messages::{Attach, BaselineKind, Lease, TerminationPolicy};
-use remote_protocol::MAX_BRIDGE_OUTSTANDING_CREDIT;
+use remote_protocol::messages::{
+    Attach, BaselineKind, Lease, TerminationPolicy, CAP_REMOTE_SCREEN_V1,
+};
+use remote_protocol::{MAX_BRIDGE_OUTSTANDING_CREDIT, MAX_SNAPSHOT_BYTES};
 use session_api::{PersistentResumeQuality, PersistentResumeReport};
 use term_core::Screen;
 use tokio::sync::mpsc;
@@ -169,6 +171,7 @@ pub struct ReliableScreenConsumer {
     expected_cursor: Cursor,
     cutover: Option<Cursor>,
     in_replay: bool,
+    remote_screen_available: bool,
     replay_events: u64,
     replay_bytes: u64,
     credit: AdaptiveCreditController,
@@ -197,6 +200,12 @@ impl ReliableScreenConsumer {
             })
             .await?;
 
+        let remote_screen_available = client.supports_remote_screen()
+            && attached
+                .recovery_options
+                .iter()
+                .any(|o| o == CAP_REMOTE_SCREEN_V1);
+
         let mut credit = AdaptiveCreditController::default();
         if let Some(grant) = credit.next_credit_grant(MAX_BRIDGE_OUTSTANDING_CREDIT as u64) {
             client.send_credit(stream_id, attached.attachment_id, grant)?;
@@ -211,6 +220,7 @@ impl ReliableScreenConsumer {
             expected_cursor: resume_cursor.unwrap_or(Cursor::ZERO),
             cutover: None,
             in_replay: false,
+            remote_screen_available,
             replay_events: 0,
             replay_bytes: 0,
             credit,
@@ -245,8 +255,9 @@ impl ReliableScreenConsumer {
         Ok(())
     }
 
-    /// Consume events until `REPLAY_END` (ExactWarm) or `REPLAY_GAP` (DegradedGap),
-    /// feeding every historical event into `screen` with side effects suppressed (T12).
+    /// Consume events until `REPLAY_END` (ExactWarm), Route B `SNAPSHOT_END`
+    /// (`RemoteAuthoritativeSnapshot`), or `REPLAY_GAP` (`DegradedGap`), feeding every
+    /// historical event/snapshot into `screen` with side effects suppressed (T12).
     pub async fn complete_initial_replay(
         &mut self,
         screen: &Arc<StdMutex<Screen>>,
@@ -271,13 +282,121 @@ impl ReliableScreenConsumer {
                 .map_err(|_| ClientError::HandshakeTimeout)?
                 .ok_or(ClientError::Closed)?;
 
+            if let StreamEvent::ReplayGap(gap) = ev {
+                if self.remote_screen_available {
+                    return self
+                        .recover_via_remote_snapshot(screen, gap, deadline)
+                        .await;
+                }
+                if let Some(report) = self.apply_event(StreamEvent::ReplayGap(gap), screen)? {
+                    return Ok(report);
+                }
+                continue;
+            }
+
             if let Some(report) = self.apply_event(ev, screen)? {
                 return Ok(report);
             }
         }
     }
 
+    /// Fetch and apply a Route B authoritative VT screen snapshot after `REPLAY_GAP`,
+    /// atomically synchronizing both `screen` and `expected_cursor` to `end.cutover`.
+    pub async fn recover_via_remote_snapshot(
+        &mut self,
+        screen: &Arc<StdMutex<Screen>>,
+        gap: remote_protocol::messages::ReplayGap,
+        deadline: Instant,
+    ) -> Result<PersistentResumeReport, ClientError> {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return Err(ClientError::HandshakeTimeout);
+        }
+        let end = tokio::time::timeout(
+            rem,
+            self.client
+                .request_snapshot(self.stream_id, self.attachment_id),
+        )
+        .await
+        .map_err(|_| ClientError::HandshakeTimeout)??;
+
+        let total = end.total_bytes as usize;
+        if total > MAX_SNAPSHOT_BYTES {
+            return Err(ClientError::UnexpectedResponse(
+                "remote snapshot exceeds MAX_SNAPSHOT_BYTES",
+            ));
+        }
+        let mut vt_buf = Vec::with_capacity(total);
+        let mut expected_chunk_index = 0u32;
+        while vt_buf.len() < total {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err(ClientError::HandshakeTimeout);
+            }
+            let ev = tokio::time::timeout(rem, self.rx.recv())
+                .await
+                .map_err(|_| ClientError::HandshakeTimeout)?
+                .ok_or(ClientError::Closed)?;
+            match ev {
+                StreamEvent::SnapshotChunk(chunk) => {
+                    if chunk.attachment_id != self.attachment_id
+                        || chunk.chunk_index != expected_chunk_index
+                        || chunk.total_bytes != end.total_bytes
+                    {
+                        return Err(ClientError::UnexpectedResponse(
+                            "out-of-order or mismatched SNAPSHOT_CHUNK",
+                        ));
+                    }
+                    if vt_buf.len() + chunk.data.len() > total {
+                        return Err(ClientError::UnexpectedResponse(
+                            "SNAPSHOT_CHUNK exceeds declared total_bytes",
+                        ));
+                    }
+                    vt_buf.extend_from_slice(&chunk.data);
+                    expected_chunk_index += 1;
+                }
+                _ => {
+                    return Err(ClientError::UnexpectedResponse(
+                        "unexpected stream event while collecting SNAPSHOT_CHUNK",
+                    ));
+                }
+            }
+        }
+
+        // Apply authoritative VT snapshot to term-core with side effects suppressed (T12).
+        if let Ok(mut s) = screen.lock() {
+            s.set_suppress_side_effects(true);
+            s.resize(end.geometry.cols, end.geometry.rows);
+            s.feed(&vt_buf);
+            s.set_suppress_side_effects(false);
+        }
+
+        self.in_replay = false;
+        self.expected_cursor = end.cutover;
+        self.cutover = Some(end.cutover);
+        self.replay_bytes += vt_buf.len() as u64;
+        self.client
+            .send_ack(self.stream_id, self.attachment_id, end.cutover)?;
+
+        Ok(PersistentResumeReport {
+            session_id: self.session_id.to_hex(),
+            session_epoch: self.session_epoch.to_hex(),
+            quality: PersistentResumeQuality::RemoteAuthoritativeSnapshot,
+            replayed_events: self.replay_events,
+            replayed_bytes: self.replay_bytes,
+            skipped_stdout_prefix_bytes: self.client.skipped_prefix_bytes(),
+            detail: Some(format!(
+                "recovered via remote_screen_v1 snapshot ({}B, alt_screen={}, after {:?})",
+                vt_buf.len(),
+                end.alt_screen,
+                gap.reason
+            )),
+        })
+    }
+
     /// Consume the next live event into `screen`, advancing `OUTPUT_ACK` and adaptive credit.
+    /// If a live slow consumer hits `REPLAY_GAP` and `remote_screen_v1` is available,
+    /// automatically recovers via Route B authoritative snapshot instead of freezing.
     pub async fn step_live(
         &mut self,
         screen: &Arc<StdMutex<Screen>>,
@@ -289,6 +408,20 @@ impl ReliableScreenConsumer {
             Err(_) => return Ok(None),
         };
         let cloned = ev.clone();
+        if let StreamEvent::ReplayGap(gap) = ev {
+            if self.remote_screen_available {
+                let _ = self
+                    .recover_via_remote_snapshot(
+                        screen,
+                        gap,
+                        Instant::now() + Duration::from_secs(5),
+                    )
+                    .await?;
+                return Ok(Some(cloned));
+            }
+            let _ = self.apply_event(StreamEvent::ReplayGap(gap), screen)?;
+            return Ok(Some(cloned));
+        }
         let _ = self.apply_event(ev, screen)?;
         Ok(Some(cloned))
     }
@@ -409,7 +542,10 @@ impl ReliableScreenConsumer {
                     )),
                 }))
             }
-            StreamEvent::Exit(_) | StreamEvent::Revoked(_) | StreamEvent::Error(_) => Ok(None),
+            StreamEvent::SnapshotChunk(_)
+            | StreamEvent::Exit(_)
+            | StreamEvent::Revoked(_)
+            | StreamEvent::Error(_) => Ok(None),
         }
     }
 

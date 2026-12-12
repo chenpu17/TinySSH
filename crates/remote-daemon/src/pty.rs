@@ -1,5 +1,7 @@
+use std::fs;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -64,7 +66,7 @@ impl PtyHandle {
 
         let account = AccountInfo::current_user();
         let ambient: Vec<(String, String)> = std::env::vars().collect();
-        let env_map = build_whitelisted_env(&account, profile, &ambient);
+        let mut env_map = build_whitelisted_env(&account, profile, &ambient);
 
         let mut cmd = if let Some((prog, args)) = shell_override {
             let mut c = CommandBuilder::new(prog);
@@ -78,7 +80,7 @@ impl PtyHandle {
             } else {
                 "/bin/sh".to_string()
             };
-            CommandBuilder::new(shell)
+            build_integrated_shell_command(&shell, &account.home, &mut env_map)
         };
 
         cmd.env_clear();
@@ -253,5 +255,185 @@ fn send_sig(pgid: libc::pid_t, pid: libc::pid_t, sig: libc::c_int) {
     unsafe {
         let _ = libc::kill(pgid, sig);
         let _ = libc::kill(pid, sig);
+    }
+}
+
+/// Non-invasive, session-scoped OSC 133 + OSC 7 shell integration for `tinyssh-sessiond`.
+///
+/// Strictly follows TDD §5 / UX §2.2:
+/// - NEVER modifies `~/.bashrc`, `~/.zshrc`, `~/.profile`, or `~/.config/fish/config.fish`.
+/// - Uses ephemeral `0700`/`0600` session init files for bash (`--rcfile`) and zsh (`ZDOTDIR`),
+///   or inline `-C` for fish; falls back to plain invocation for other shells (`sh`/`dash`/`ksh`).
+fn build_integrated_shell_command(
+    shell_path: &str,
+    home: &str,
+    env_map: &mut std::collections::BTreeMap<String, String>,
+) -> CommandBuilder {
+    let base = Path::new(shell_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let init_root = ephemeral_init_root();
+
+    match base {
+        "bash" => {
+            if let Some(rc_path) = write_bash_rcfile(&init_root) {
+                let mut c = CommandBuilder::new(shell_path);
+                c.arg("--rcfile");
+                c.arg(rc_path);
+                c.arg("-i");
+                return c;
+            }
+        }
+        "zsh" => {
+            if let Some(zdot) = write_zsh_zdotdir(&init_root, home) {
+                env_map.insert("ZDOTDIR".to_string(), zdot.to_string_lossy().into_owned());
+                let mut c = CommandBuilder::new(shell_path);
+                c.arg("-i");
+                return c;
+            }
+        }
+        "fish" => {
+            let mut c = CommandBuilder::new(shell_path);
+            c.arg("-i");
+            c.arg("-C");
+            c.arg(FISH_OSC133_INIT);
+            return c;
+        }
+        _ => {}
+    }
+
+    CommandBuilder::new(shell_path)
+}
+
+fn ephemeral_init_root() -> PathBuf {
+    let base = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|s| !s.is_empty() && Path::new(s).is_dir())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let uid = unsafe { libc::getuid() };
+    let dir = base.join(format!("tinyssh-sessiond-init-{uid}"));
+    let _ = fs::create_dir_all(&dir);
+    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    dir
+}
+
+const BASH_OSC133_RC: &str = r#"# TinySSH 2.0 session-scoped OSC 133 + OSC 7 integration (non-invasive)
+[ -r /etc/profile ] && . /etc/profile
+[ -r "$HOME/.bashrc" ] && . "$HOME/.bashrc"
+__tssh_in_cmd=0
+__tssh_preexec() {
+  [ "$BASH_COMMAND" = "__tssh_precmd" ] && return
+  if [ "$__tssh_in_cmd" -eq 0 ]; then
+    __tssh_in_cmd=1
+    printf '\033]133;C\007'
+  fi
+}
+__tssh_precmd() {
+  local ec=$?
+  if [ "$__tssh_in_cmd" -eq 1 ]; then
+    printf '\033]133;D;%d\007' "$ec"
+    __tssh_in_cmd=0
+  fi
+  printf '\033]7;file://%s%s\007' "${HOSTNAME:-localhost}" "$PWD"
+  printf '\033]133;A\007'
+}
+trap '__tssh_preexec' DEBUG
+PROMPT_COMMAND="__tssh_precmd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+PS1="${PS1}\[\033]133;B\007\]"
+"#;
+
+const ZSH_OSC133_RC: &str = r#"# TinySSH 2.0 session-scoped OSC 133 + OSC 7 integration (non-invasive)
+ZDOTDIR="${__TSSH_ORIG_ZDOTDIR:-$HOME}"
+unset __TSSH_ORIG_ZDOTDIR
+[ -r "$ZDOTDIR/.zshrc" ] && source "$ZDOTDIR/.zshrc"
+__tssh_in_cmd=0
+__tssh_preexec() {
+  __tssh_in_cmd=1
+  printf '\033]133;C\007'
+}
+__tssh_precmd() {
+  local ec=$?
+  if (( __tssh_in_cmd )); then
+    printf '\033]133;D;%d\007' "$ec"
+    __tssh_in_cmd=0
+  fi
+  printf '\033]7;file://%s%s\007' "${HOST:-localhost}" "$PWD"
+  printf '\033]133;A\007'
+}
+autoload -Uz add-zsh-hook
+add-zsh-hook precmd __tssh_precmd
+add-zsh-hook preexec __tssh_preexec
+PROMPT="${PROMPT}%{\033]133;B\007%}"
+"#;
+
+const FISH_OSC133_INIT: &str = concat!(
+    "function __tssh_prompt --on-event fish_prompt; ",
+    "printf '\\e]7;file://%s%s\\a\\e]133;A\\a' (hostname) \"$PWD\"; end; ",
+    "function __tssh_preexec --on-event fish_preexec; ",
+    "printf '\\e]133;C\\a'; end; ",
+    "function __tssh_postexec --on-event fish_postexec; ",
+    "printf '\\e]133;D;%d\\a' $status; end"
+);
+
+fn write_bash_rcfile(root: &Path) -> Option<PathBuf> {
+    let path = root.join("bashrc.sh");
+    fs::write(&path, BASH_OSC133_RC).ok()?;
+    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    Some(path)
+}
+
+fn write_zsh_zdotdir(root: &Path, home: &str) -> Option<PathBuf> {
+    let zdir = root.join("zdotdir");
+    fs::create_dir_all(&zdir).ok()?;
+    let _ = fs::set_permissions(&zdir, fs::Permissions::from_mode(0o700));
+    let rc_path = zdir.join(".zshrc");
+    let content = format!(
+        "__TSSH_ORIG_ZDOTDIR={}\n{}",
+        sh_single_quote(home),
+        ZSH_OSC133_RC
+    );
+    fs::write(&rc_path, content).ok()?;
+    let _ = fs::set_permissions(&rc_path, fs::Permissions::from_mode(0o600));
+    Some(zdir)
+}
+
+fn sh_single_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn non_invasive_osc133_init_builds_cleanly_for_bash_zsh_fish_and_sh() {
+        let mut env = BTreeMap::new();
+        let _bash = build_integrated_shell_command("/bin/bash", "/home/alice", &mut env);
+        assert!(!env.contains_key("ZDOTDIR"));
+
+        let _zsh = build_integrated_shell_command("/bin/zsh", "/home/alice", &mut env);
+        let zdot = env.get("ZDOTDIR").expect("zsh sets ephemeral ZDOTDIR");
+        assert!(zdot.contains("tinyssh-sessiond-init-"));
+        assert!(Path::new(zdot).join(".zshrc").exists());
+
+        let mut env2 = BTreeMap::new();
+        let _fish = build_integrated_shell_command("/usr/bin/fish", "/home/alice", &mut env2);
+        assert!(!env2.contains_key("ZDOTDIR"));
+
+        let _sh = build_integrated_shell_command("/bin/sh", "/home/alice", &mut env2);
+        assert!(!env2.contains_key("ZDOTDIR"));
     }
 }

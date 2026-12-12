@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import type { BlockInfo } from "../adapter/wire";
 import { t } from "../i18n";
+import { renderAnsiOutput } from "./ansiRender";
 import { foldOutputLines, formatTurnDuration, isTurnRunning } from "./types";
 
 export interface TurnCardProps {
@@ -10,6 +11,7 @@ export interface TurnCardProps {
   onCopyCommand: (cmd: string) => void;
   onCopyOutput: (out: string) => void;
   onRerun: (cmd: string) => void;
+  onOpenUrl?: (url: string) => void;
 }
 
 export function TurnCard({
@@ -19,6 +21,7 @@ export function TurnCard({
   onCopyCommand,
   onCopyOutput,
   onRerun,
+  onOpenUrl,
 }: TurnCardProps) {
   const [expanded, setExpanded] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -145,11 +148,13 @@ export function TurnCard({
           )}
           {filteredLines !== null ? (
             <pre className="sc-pre">
-              {filteredLines.length > 0 ? filteredLines.join("\n") : t("无匹配行")}
+              {filteredLines.length > 0
+                ? renderAnsiOutput(filteredLines.join("\n"), onOpenUrl)
+                : t("无匹配行")}
             </pre>
           ) : folded.folded && !expanded ? (
             <>
-              <pre className="sc-pre">{folded.headLines.join("\n")}</pre>
+              <pre className="sc-pre">{renderAnsiOutput(folded.headLines.join("\n"), onOpenUrl)}</pre>
               <button
                 type="button"
                 className="ghost sc-fold-bar"
@@ -158,11 +163,11 @@ export function TurnCard({
               >
                 {t("… 省略中间 {0} 行 · 展开全部 {1} 行", folded.omitted, folded.totalLines)}
               </button>
-              <pre className="sc-pre">{folded.tailLines.join("\n")}</pre>
+              <pre className="sc-pre">{renderAnsiOutput(folded.tailLines.join("\n"), onOpenUrl)}</pre>
             </>
           ) : (
             <>
-              <pre className="sc-pre">{block.output.replace(/\r\n/g, "\n").replace(/\n$/, "")}</pre>
+              <pre className="sc-pre">{renderAnsiOutput(block.output, onOpenUrl)}</pre>
               {folded.folded && expanded && (
                 <button
                   type="button"

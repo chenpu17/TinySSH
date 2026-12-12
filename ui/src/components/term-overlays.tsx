@@ -16,6 +16,7 @@ export function DisconnectedOverlay({
   updateTmuxPrefs,
   tmuxBusy,
   reconnecting,
+  isPersistent = false,
   restoreTmuxScene,
   reconnectSession,
 }: {
@@ -25,6 +26,7 @@ export function DisconnectedOverlay({
   updateTmuxPrefs: (fn: (p: TmuxPrefs) => TmuxPrefs) => void;
   tmuxBusy: string | null;
   reconnecting: string | null;
+  isPersistent?: boolean;
   restoreTmuxScene: (s: SessionInfo, target: string) => Promise<unknown>;
   reconnectSession: (s: SessionInfo) => Promise<unknown>;
 }) {
@@ -48,8 +50,24 @@ export function DisconnectedOverlay({
   return (
     <div className="dead-overlay">
       <div className="dead-banner">
-        <div><b>⛔ {t("会话已断开")}</b></div>
-        {pick ? (
+        <div>
+          <b>{isPersistent ? `● ${t("连接暂时中断 · 远端任务仍在运行")}` : `⛔ ${t("会话已断开")}`}</b>
+        </div>
+        {isPersistent ? (
+          <>
+            <div className="dim" style={{ fontSize: "calc(12px * var(--ui-font-scale))", marginTop: 4 }}>
+              {t("由 tinyssh-sessiond 托管的远端 PTY 仍在后台持续运行，随时可无损接回。")}
+            </div>
+            <div className="row" style={{ marginTop: 10 }}>
+              <button disabled={reconnecting !== null} onClick={() => void reconnectSession(current)}>
+                {reconnecting === current.id ? t("接回中…") : t("立即接回")}
+              </button>
+              <span className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }}>
+                {t("重连后自动通过热续流或远端权威快照同步画面")}
+              </span>
+            </div>
+          </>
+        ) : pick ? (
           <>
             <div className="dim" style={{ fontSize: "calc(12px * var(--ui-font-scale))", marginTop: 4 }}>
               {teach

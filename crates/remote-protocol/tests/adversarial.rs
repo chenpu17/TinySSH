@@ -26,8 +26,8 @@ fn t26_frame_bounds_and_header_validation() {
         Err(ProtocolError::FrameLengthOutOfRange { len: 15, .. })
     ));
 
-    // 3. Unknown frame kinds 0x00, 0x24, 0xFF rejected
-    for bad_kind in [0x00u8, 0x24, 0x7f, 0xff] {
+    // 3. Unknown frame kinds 0x00, 0x27, 0xFF rejected
+    for bad_kind in [0x00u8, 0x27, 0x7f, 0xff] {
         let mut raw = vec![0u8; 20];
         raw[0..4].copy_from_slice(&16u32.to_be_bytes());
         raw[4] = bad_kind;

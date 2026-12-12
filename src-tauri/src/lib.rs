@@ -573,6 +573,18 @@ pub fn run() {
                     }
                 }
             });
+            // 2.0 终端提醒事件（OSC 9 / 99 / 777；Claude Code / Codex 任务完成提醒）→ 前端标签关注点 + toast
+            let handle_notice = app.handle().clone();
+            let notice_rx = api.center.notice_tx.subscribe();
+            tauri::async_runtime::spawn(async move {
+                use futures_util::StreamExt;
+                let mut stream = tokio_stream::wrappers::BroadcastStream::new(notice_rx);
+                while let Some(ev) = stream.next().await {
+                    if let Ok(ev) = ev {
+                        let _ = handle_notice.emit("terminal-notification", serde_json::to_value(ev).unwrap_or_default());
+                    }
+                }
+            });
             // C5（R32）：传输任务事件（进度/状态，revision 单调）即时推送——
             // 任务卡不进轮询盲窗；漏收由 list_transfers 查询对账兜底。
             let handle_xfer = app.handle().clone();
@@ -673,7 +685,7 @@ pub fn run() {
             shell_capability,
             list_local_shells,
             pending_host_keys, decide_host_key, pending_auth_prompts, answer_auth_prompt,
-            list_persistent_refs, save_persistent_ref, remove_persistent_ref, persistent_daemon_info,
+            list_persistent_refs, save_persistent_ref, remove_persistent_ref, persistent_daemon_info, probe_persistent_host, open_persistent_session,
             bench_start, bench_report, bench_mode, note_terminal,
             quit_app, cancel_app_close,
         ])
