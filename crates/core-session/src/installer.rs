@@ -7,7 +7,7 @@
 //!   verifies remote SHA-256 against `DaemonManifest`, `chmod 0700`, and atomically swaps
 //!   `$HOME/.tinyssh/sessiond/current` symlink (live tasks keep their old binary inode).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,239 @@ use session_api::transport::ChannelHandle;
 use session_api::{Error, ExecOpts, Result};
 use sha2::{Digest, Sha256};
 
-use crate::manifest::{verify_manifest_and_artifact, ManifestSignatureVerifier, TargetPlatform};
+use crate::manifest::{
+    verify_manifest_and_artifact, Ed25519ManifestVerifier, ManifestSignatureVerifier,
+    TargetPlatform, MAX_DAEMON_ARTIFACT_BYTES,
+};
+
+/// Official GitHub Release download base for `tinyssh-sessiond` binaries & signed manifests.
+pub const OFFICIAL_RELEASE_DOWNLOAD_BASE: &str =
+    "https://github.com/chenpu17/TinySSH/releases/download";
+
+/// Resolved and cryptographically verified local bundle ready for SFTP upload.
+#[derive(Debug, Clone)]
+pub struct DaemonBundleFiles {
+    pub binary_path: PathBuf,
+    pub manifest_bytes: Vec<u8>,
+    pub signature_bytes: Vec<u8>,
+    pub source: String,
+    pub release_seq: u64,
+}
+
+/// Canonical release asset filename matching `.github/workflows/release.yml`.
+pub fn daemon_artifact_name(version: &str, os: &str, arch: &str, abi: &str) -> String {
+    format!("tinyssh-sessiond_{version}_{os}_{arch}_{abi}")
+}
+
+/// Acquire a verified `tinyssh-sessiond` bundle (binary + raw canonical manifest + 64B Ed25519 sig)
+/// using strict TDD §6 verification BEFORE any remote SFTP upload happens:
+/// 1. Explicit offline directory (`bundle_dir`), if provided by the user.
+/// 2. Local cache `<data_dir>/sessiond-cache/v<ver>/` if already downloaded & valid.
+/// 3. Official GitHub Release HTTPS download (`TINYSSH_SESSIOND_BASE_URL` or official release URL).
+pub async fn acquire_daemon_bundle(
+    data_dir: &Path,
+    probe: &RemoteDaemonProbe,
+    bundle_dir: Option<&Path>,
+    min_release_seq: u64,
+    verifier: &dyn ManifestSignatureVerifier,
+) -> Result<DaemonBundleFiles> {
+    let version = env!("CARGO_PKG_VERSION");
+    let asset_name = daemon_artifact_name(
+        version,
+        &probe.target_os,
+        &probe.target_arch,
+        &probe.target_abi,
+    );
+    let expected_target = TargetPlatform::new(
+        probe.target_os.clone(),
+        probe.target_arch.clone(),
+        probe.target_abi.clone(),
+    );
+
+    // 1. Explicit offline bundle directory (air-gapped / intranet hosts)
+    if let Some(dir) = bundle_dir {
+        return load_and_verify_bundle_from_dir(
+            dir,
+            &asset_name,
+            &expected_target,
+            min_release_seq,
+            verifier,
+            "offline-dir",
+        );
+    }
+
+    // 2. Local verified cache reuse
+    let cache_dir = data_dir.join("sessiond-cache").join(format!("v{version}"));
+    if let Ok(cached) = load_and_verify_bundle_from_dir(
+        &cache_dir,
+        &asset_name,
+        &expected_target,
+        min_release_seq,
+        verifier,
+        "local-cache",
+    ) {
+        return Ok(cached);
+    }
+
+    // 3. Download from official GitHub Release (or explicit mirror URL via TINYSSH_SESSIOND_BASE_URL)
+    let base_url = std::env::var("TINYSSH_SESSIOND_BASE_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{OFFICIAL_RELEASE_DOWNLOAD_BASE}/v{version}"));
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent(format!("TinySSH/{version}"))
+        .build()
+        .map_err(|e| Error::Io(format!("初始化下载客户端失败: {e}")))?;
+
+    let manifest_url = format!("{base_url}/{asset_name}.manifest.json");
+    let sig_url = format!("{base_url}/{asset_name}.manifest.json.sig");
+    let bin_url = format!("{base_url}/{asset_name}");
+
+    let manifest_bytes = download_capped(&client, &manifest_url, 64 * 1024, "manifest").await?;
+    let sig_bytes = download_capped(&client, &sig_url, 1024, "signature").await?;
+    let bin_bytes = download_capped(&client, &bin_url, MAX_DAEMON_ARTIFACT_BYTES, "binary").await?;
+
+    let manifest = verify_manifest_and_artifact(
+        &manifest_bytes,
+        &sig_bytes,
+        verifier,
+        &expected_target,
+        min_release_seq,
+        &bin_bytes,
+    )
+    .map_err(|e| Error::InvalidInput(format!("下载的远端助手包验签失败: {e}")))?;
+
+    std::fs::create_dir_all(&cache_dir)
+        .map_err(|e| Error::Io(format!("创建助手缓存目录失败: {e}")))?;
+    let bin_path = cache_dir.join(&asset_name);
+    let manifest_path = cache_dir.join(format!("{asset_name}.manifest.json"));
+    let sig_path = cache_dir.join(format!("{asset_name}.manifest.json.sig"));
+    write_atomic(&bin_path, &bin_bytes)?;
+    write_atomic(&manifest_path, &manifest_bytes)?;
+    write_atomic(&sig_path, &sig_bytes)?;
+
+    Ok(DaemonBundleFiles {
+        binary_path: bin_path,
+        manifest_bytes,
+        signature_bytes: sig_bytes,
+        source: format!("release:{base_url}"),
+        release_seq: manifest.release_seq,
+    })
+}
+
+fn load_and_verify_bundle_from_dir(
+    dir: &Path,
+    asset_name: &str,
+    expected_target: &TargetPlatform,
+    min_release_seq: u64,
+    verifier: &dyn ManifestSignatureVerifier,
+    source_tag: &str,
+) -> Result<DaemonBundleFiles> {
+    let candidates = [asset_name, "tinyssh-sessiond"];
+    let mut found = None;
+    for stem in candidates {
+        let bin = dir.join(stem);
+        let manifest = dir.join(format!("{stem}.manifest.json"));
+        let sig = dir.join(format!("{stem}.manifest.json.sig"));
+        if bin.is_file() && manifest.is_file() && sig.is_file() {
+            found = Some((bin, manifest, sig));
+            break;
+        }
+    }
+    let Some((bin_path, manifest_path, sig_path)) = found else {
+        return Err(Error::InvalidInput(format!(
+            "目录 {} 中未找到完整的 {asset_name}（需含二进制、.manifest.json 与 .manifest.json.sig）",
+            dir.display()
+        )));
+    };
+    let bin_bytes =
+        std::fs::read(&bin_path).map_err(|e| Error::Io(format!("读取本地助手二进制失败: {e}")))?;
+    let manifest_bytes = std::fs::read(&manifest_path)
+        .map_err(|e| Error::Io(format!("读取本地助手清单失败: {e}")))?;
+    let sig_bytes =
+        std::fs::read(&sig_path).map_err(|e| Error::Io(format!("读取本地助手签名失败: {e}")))?;
+
+    let manifest = verify_manifest_and_artifact(
+        &manifest_bytes,
+        &sig_bytes,
+        verifier,
+        expected_target,
+        min_release_seq,
+        &bin_bytes,
+    )
+    .map_err(|e| Error::InvalidInput(format!("远端助手包验签失败: {e}")))?;
+
+    Ok(DaemonBundleFiles {
+        binary_path: bin_path,
+        manifest_bytes,
+        signature_bytes: sig_bytes,
+        source: format!("{source_tag}:{}", dir.display()),
+        release_seq: manifest.release_seq,
+    })
+}
+
+async fn download_capped(
+    client: &reqwest::Client,
+    url: &str,
+    max_bytes: u64,
+    label: &str,
+) -> Result<Vec<u8>> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| Error::Io(format!("下载远端助手 {label} 失败（{url}）: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(Error::Io(format!(
+            "下载远端助手 {label} 返回 HTTP {}（{url}）",
+            resp.status().as_u16()
+        )));
+    }
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes {
+            return Err(Error::InvalidInput(format!(
+                "远端助手 {label} 体积 {len} B 超过安全上限 {max_bytes} B"
+            )));
+        }
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| Error::Io(format!("读取远端助手 {label} 响应失败: {e}")))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(Error::InvalidInput(format!(
+            "远端助手 {label} 体积 {} B 超过安全上限 {max_bytes} B",
+            bytes.len()
+        )));
+    }
+    Ok(bytes.to_vec())
+}
+
+fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+    let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&tmp, data).map_err(|e| Error::Io(format!("写入缓存文件失败: {e}")))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        Error::Io(format!("原子提交缓存文件失败: {e}"))
+    })
+}
+
+/// Build the default release verifier and return a clear actionable error when no
+/// trusted public keys are configured in the build or environment.
+pub fn default_verified_key_root() -> Result<Ed25519ManifestVerifier> {
+    let verifier = Ed25519ManifestVerifier::default_release_verifier();
+    if verifier.key_count() == 0 {
+        return Err(Error::InvalidInput(
+            "当前构建未内置发布签名公钥（TINYSSH_SESSIOND_PUBKEY_HEX / TINYSSH_SESSIOND_TRUSTED_KEYS）；\
+             为守住供应链安全红线，已拒绝安装未验签的远端助手"
+                .into(),
+        ));
+    }
+    Ok(verifier)
+}
 
 /// Structured result of probing a remote host for `tinyssh-sessiond` compatibility.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -343,5 +575,200 @@ mod tests {
             sh_quote("/home/o'reilly/.tinyssh"),
             "'/home/o'\\''reilly/.tinyssh'"
         );
+    }
+
+    #[tokio::test]
+    async fn offline_bundle_ed25519_verify_and_sftp_install_end_to_end() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use session_api::transport::{ChannelHandle, FreshOutcome, TransportSignal};
+        use session_api::DirEntryS;
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::broadcast;
+
+        struct MockSftpChannel {
+            uploaded: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+            commands: Arc<Mutex<Vec<String>>>,
+            sha_to_report: Arc<Mutex<Option<String>>>,
+            tx: broadcast::Sender<Vec<u8>>,
+        }
+
+        #[async_trait::async_trait]
+        impl ChannelHandle for MockSftpChannel {
+            async fn write(&self, _data: &[u8]) -> Result<()> {
+                Ok(())
+            }
+            async fn resize(&self, _cols: u16, _rows: u16) -> Result<()> {
+                Ok(())
+            }
+            async fn exec_fresh(
+                &self,
+                command: &str,
+                _opts: &ExecOpts,
+                _deadline: Instant,
+                _cancel: &CancellationToken,
+            ) -> Result<FreshOutcome> {
+                self.commands.lock().unwrap().push(command.to_string());
+                let stdout = if command.contains("sha256sum") {
+                    let h = self
+                        .sha_to_report
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .unwrap_or_default();
+                    format!("{h}  /tmp/file\n").into_bytes()
+                } else {
+                    Vec::new()
+                };
+                Ok(FreshOutcome {
+                    exit_code: Some(0),
+                    stdout,
+                    stderr: Vec::new(),
+                    truncated: false,
+                    completed: true,
+                })
+            }
+            async fn signal(&self, _sig: TransportSignal) -> Result<()> {
+                Ok(())
+            }
+            async fn force_close(&self) -> Result<()> {
+                Ok(())
+            }
+            fn subscribe_output(&self) -> broadcast::Receiver<Vec<u8>> {
+                self.tx.subscribe()
+            }
+            async fn is_alive(&self) -> bool {
+                true
+            }
+            async fn reconnect(&self) -> Result<()> {
+                Ok(())
+            }
+            async fn close(&self) -> Result<()> {
+                Ok(())
+            }
+            async fn upload(
+                &self,
+                local: &Path,
+                remote: &str,
+                _cancel: &CancellationToken,
+                _on_progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+            ) -> Result<u64> {
+                let bytes = std::fs::read(local).unwrap();
+                let len = bytes.len() as u64;
+                let sha = hex::encode(Sha256::digest(&bytes));
+                *self.sha_to_report.lock().unwrap() = Some(sha);
+                self.uploaded
+                    .lock()
+                    .unwrap()
+                    .push((remote.to_string(), bytes));
+                Ok(len)
+            }
+            async fn download(
+                &self,
+                _remote: &str,
+                _local: &Path,
+                _cancel: &CancellationToken,
+                _on_progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+            ) -> Result<u64> {
+                Ok(0)
+            }
+            async fn list_dir(&self, _path: &str) -> Result<Vec<DirEntryS>> {
+                Ok(vec![])
+            }
+            async fn remove_file(&self, _remote: &str) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let offline_dir = tmp.path().join("offline");
+        std::fs::create_dir_all(&offline_dir).unwrap();
+
+        let ver = env!("CARGO_PKG_VERSION");
+        let asset = daemon_artifact_name(ver, "linux", "x86_64", "musl");
+        let bin_bytes = b"ELF-verified-tinyssh-sessiond-v2.0.0";
+        let sha256 = hex::encode(Sha256::digest(bin_bytes));
+
+        let sk = SigningKey::from_bytes(&[0x42u8; 32]);
+        let pk_hex = hex::encode(sk.verifying_key().to_bytes());
+        let verifier =
+            Ed25519ManifestVerifier::from_hex_keys(&[("tinyssh-2026-prod", &pk_hex)]).unwrap();
+
+        let manifest = session_api::DaemonManifest {
+            schema_version: 1,
+            version: ver.into(),
+            release_seq: 7,
+            target_os: "linux".into(),
+            target_arch: "x86_64".into(),
+            abi: "musl".into(),
+            size_bytes: bin_bytes.len() as u64,
+            sha256: sha256.clone(),
+            min_protocol_major: 2,
+            max_protocol_major: 2,
+            build_commit: "09e6af5".into(),
+            key_id: "tinyssh-2026-prod".into(),
+        };
+        let raw_manifest = serde_json::to_vec_pretty(&manifest).unwrap();
+        let sig = sk.sign(&raw_manifest).to_bytes();
+
+        std::fs::write(offline_dir.join(&asset), bin_bytes).unwrap();
+        std::fs::write(
+            offline_dir.join(format!("{asset}.manifest.json")),
+            &raw_manifest,
+        )
+        .unwrap();
+        std::fs::write(offline_dir.join(format!("{asset}.manifest.json.sig")), sig).unwrap();
+
+        let probe =
+            parse_probe_output("OS=Linux\nARCH=x86_64\nUID=1000\nHOME=/home/dev\nINSTALLED=0\n")
+                .unwrap();
+
+        // 1. Offline bundle acquisition + verification succeeds
+        let bundle = acquire_daemon_bundle(&data_dir, &probe, Some(&offline_dir), 7, &verifier)
+            .await
+            .expect("valid signed offline bundle must pass");
+        assert_eq!(bundle.release_seq, 7);
+
+        // 2. Downgrade (min_release_seq = 8 > 7) is rejected before any upload
+        assert!(
+            acquire_daemon_bundle(&data_dir, &probe, Some(&offline_dir), 8, &verifier)
+                .await
+                .is_err()
+        );
+
+        // 3. Verified SFTP upload + remote SHA-256 check + atomic symlink publish succeeds
+        let (tx, _) = broadcast::channel(8);
+        let ch = MockSftpChannel {
+            uploaded: Arc::new(Mutex::new(Vec::new())),
+            commands: Arc::new(Mutex::new(Vec::new())),
+            sha_to_report: Arc::new(Mutex::new(None)),
+            tx,
+        };
+        let report = install_verified_daemon(
+            &ch,
+            &probe,
+            &bundle.binary_path,
+            &bundle.manifest_bytes,
+            &bundle.signature_bytes,
+            7,
+            &verifier,
+        )
+        .await
+        .expect("verified SFTP install must succeed");
+
+        assert_eq!(report.version, ver);
+        assert_eq!(report.sha256, sha256);
+        assert_eq!(report.size_bytes, bin_bytes.len() as u64);
+        assert_eq!(
+            report.current_symlink_path,
+            "/home/dev/.tinyssh/sessiond/current"
+        );
+        assert_eq!(ch.uploaded.lock().unwrap().len(), 1);
+        let cmds = ch.commands.lock().unwrap();
+        assert!(cmds.iter().any(|c| c.contains("umask 077 && mkdir -p")));
+        assert!(cmds.iter().any(|c| c.contains("sha256sum")));
+        assert!(cmds
+            .iter()
+            .any(|c| c.contains("chmod 700") && c.contains("ln -sfn")));
     }
 }

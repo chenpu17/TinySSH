@@ -100,6 +100,9 @@ pub struct BlockInfo {
     /// 的块（旧索引数据/无标记源）如实为空串，绝不虚构。
     #[serde(default)]
     pub output: String,
+    /// 2.0 Stream Console 彩色渲染文本（仅保留安全 CSI SGR `\x1b[...m`；无彩色时省略）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_ansi: Option<String>,
     /// output 相对完整输出是否有丢失（窗口被截/头部被丢）。缺省 false：旧载荷
     /// 无此键按「完整」解释（空串 + false = 未知而非空输出，不谎称有输出）。
     #[serde(default)]
@@ -2419,11 +2422,13 @@ mod wire_format_tests {
             source: "human".into(),
             exec_id: None,
             output: "hi".into(),
+            output_ansi: None,
             output_truncated: false,
         };
         let v = serde_json::to_value(&info).unwrap();
         assert_eq!(v["output"], "hi");
         assert_eq!(v["output_truncated"], false);
+        assert!(v.get("output_ansi").is_none());
         // 旧载荷缺两键 → 空串 + false（serde default，与 TerminalPrefs 同惯例）
         let legacy: BlockInfo = serde_json::from_value(serde_json::json!({
             "command": "ls", "start": null, "end": null, "exit_code": 0,
@@ -2431,6 +2436,7 @@ mod wire_format_tests {
         }))
         .unwrap();
         assert_eq!(legacy.output, "");
+        assert_eq!(legacy.output_ansi, None);
         assert!(!legacy.output_truncated);
     }
 

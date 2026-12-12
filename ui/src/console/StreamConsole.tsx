@@ -68,11 +68,15 @@ export function StreamConsole({
     [blocks, hiddenCount],
   );
 
-  // Auto-follow bottom when new turns arrive while pinned to bottom
+  const lastBlockOutputLen = blocks.length > 0
+    ? (blocks[blocks.length - 1].output_ansi?.length ?? blocks[blocks.length - 1].output.length)
+    : 0;
+
+  // Auto-follow bottom when new turns arrive or live running block streams output while pinned to bottom
   useEffect(() => {
     if (!atBottom || !listRef.current) return;
     listRef.current.scrollTop = listRef.current.scrollHeight;
-  }, [blocks.length, atBottom]);
+  }, [blocks.length, lastBlockOutputLen, atBottom]);
 
   // Fullscreen TUI (DEC 1049): yield completely to native xterm canvas with zero chrome!
   if (isAltScreen) {

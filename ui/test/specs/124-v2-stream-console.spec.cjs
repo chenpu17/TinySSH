@@ -64,6 +64,14 @@ module.exports = {
       turnSummary.some((x) => x.isErr && x.status.includes("✗")),
       JSON.stringify(turnSummary),
     );
+    const ansiColoredCount = await page.evaluate(
+      () => document.querySelectorAll('[data-testid="stream-turn-card"] .sc-fg-err, [data-testid="stream-turn-card"] .sc-fg-accent').length,
+    );
+    ck.check(
+      "流式回合卡片保留 SGR 语义高亮渲染（output_ansi → .sc-fg-err / .sc-fg-accent）",
+      ansiColoredCount >= 2,
+      String(ansiColoredCount),
+    );
 
     // 6. Composer 支持 Shift+Enter 换行（不误提交）且 Enter 执行并清空草稿
     const inputSel = '[data-testid="stream-composer-input"]';
@@ -105,25 +113,49 @@ module.exports = {
     );
     ck.check("一键平滑切回经典终端视图", backToClassic, "");
 
-    // 9. 点击「持久会话」弹出显式授权安装卡（含远端平台探测结果与安全承诺）
+    // 9. 点击「持久会话」弹出显式授权安装卡（含远端平台探测结果、离线包入口与安全承诺）
     await page.click('[data-testid="persistent-enable-btn"]');
     await page.waitForTimeout(400);
-    const cardText = await page.evaluate(
-      () => document.querySelector('[data-testid="persistent-install-card"]')?.textContent ?? "",
-    );
+    const cardState = await page.evaluate(() => {
+      const card = document.querySelector('[data-testid="persistent-install-card"]');
+      return {
+        text: card?.textContent ?? "",
+        cta: card?.querySelector(".sc-send-btn")?.textContent?.trim() ?? "",
+      };
+    });
     ck.check(
-      "持久会话显式授权卡弹出并展示探测平台与非侵入承诺",
-      cardText.includes("linux/x86_64") && cardText.includes("无需 root"),
-      cardText.slice(0, 140),
+      "持久会话显式授权卡弹出并展示探测平台、未安装 CTA 与非侵入承诺",
+      cardState.text.includes("linux/x86_64") &&
+        cardState.text.includes("无需 root") &&
+        cardState.cta.includes("授权安装并启用"),
+      JSON.stringify(cardState),
     );
 
-    // 10. 点击「授权安装并启用」建立持久会话并在流式视图展示诚实恢复横幅
+    // 10. 点击「授权安装并启用」执行 install_persistent_daemon → open_persistent_session 闭环
     await page.click('[data-testid="persistent-install-card"] .sc-send-btn');
     await page.waitForTimeout(600);
     const cardClosed = await page.evaluate(
       () => document.querySelector('[data-testid="persistent-install-card"]') === null,
     );
-    ck.check("授权后建立持久会话并关闭授权卡", cardClosed, "");
+    ck.check("授权后完成安装并建立持久会话，关闭授权卡", cardClosed, "");
+
+    // 11. 再次点开同主机的「持久会话」，确认探测反映「已安装」并切换为快速启用 CTA
+    await page.click('[data-testid="persistent-enable-btn"]');
+    await page.waitForTimeout(400);
+    const secondCard = await page.evaluate(() => {
+      const card = document.querySelector('[data-testid="persistent-install-card"]');
+      return {
+        text: card?.textContent ?? "",
+        cta: card?.querySelector(".sc-send-btn")?.textContent?.trim() ?? "",
+      };
+    });
+    ck.check(
+      "已安装主机再次打开卡片显示「已安装」与「立即启用持久会话」",
+      secondCard.text.includes("已安装") && secondCard.cta.includes("立即启用持久会话"),
+      JSON.stringify(secondCard),
+    );
+    await page.click('[data-testid="persistent-install-card"] .pi-actions button.ghost');
+    await page.waitForTimeout(250);
 
     await page.click('[data-testid="console-mode-toggle"]');
     await page.waitForTimeout(500);

@@ -1029,7 +1029,7 @@ impl SessionApi for SessionManager {
         Ok(h.current_cwd().await)
     }
 
-    // ---- 命令块（FR-10 V2 / P1-b）----
+    // ---- 命令块（FR-10 V2 / P1-b + 2.0 彩色 SGR 与运行中实时投影）----
     async fn read_blocks(
         &self,
         _ctx: &Actor,
@@ -1039,17 +1039,17 @@ impl SessionApi for SessionManager {
         let h = self.get(&sid)?;
         let s = h.screen.lock().await;
         let n = limit.clamp(1, 200) as usize;
-        Ok(s.blocks
-            .last_blocks(n)
+        Ok(s.snapshot_blocks(n)
             .into_iter()
             .map(|b| BlockInfo {
-                command: b.command.clone(),
+                command: b.command,
                 start: b.start,
                 end: b.end,
                 exit_code: b.exit_code,
                 source: b.source.describe(),
-                exec_id: b.exec_id.clone(),
-                output: b.output.clone(),
+                exec_id: b.exec_id,
+                output: b.output,
+                output_ansi: b.output_ansi,
                 output_truncated: b.output_truncated,
             })
             .collect())

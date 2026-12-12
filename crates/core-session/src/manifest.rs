@@ -139,6 +139,38 @@ impl Ed25519ManifestVerifier {
     pub fn key_count(&self) -> usize {
         self.keys.len()
     }
+
+    /// Build the default release signature verifier from:
+    /// 1. Compile-time pinned public key (`TINYSSH_SESSIOND_PUBKEY_HEX` + optional `TINYSSH_SESSIOND_KEY_ID`);
+    /// 2. Runtime trusted keys override (`TINYSSH_SESSIOND_TRUSTED_KEYS="key_id=<64hex>,..."`),
+    ///    enabling enterprise self-hosted release mirrors or deterministic testing without
+    ///    weakening signature verification.
+    pub fn default_release_verifier() -> Self {
+        let mut verifier = Self::new();
+        if let Some(pk) = option_env!("TINYSSH_SESSIOND_PUBKEY_HEX") {
+            let trimmed = pk.trim();
+            if !trimmed.is_empty() {
+                let key_id = option_env!("TINYSSH_SESSIOND_KEY_ID")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("tinyssh-sessiond-release-2026-v1");
+                let _ = verifier.add_hex_key(key_id, trimmed);
+            }
+        }
+        if let Ok(extra) = std::env::var("TINYSSH_SESSIOND_TRUSTED_KEYS") {
+            for entry in extra.split(',') {
+                let entry = entry.trim();
+                if let Some((k, v)) = entry.split_once('=') {
+                    let k = k.trim();
+                    let v = v.trim();
+                    if !k.is_empty() && !v.is_empty() {
+                        let _ = verifier.add_hex_key(k, v);
+                    }
+                }
+            }
+        }
+        verifier
+    }
 }
 
 impl ManifestSignatureVerifier for Ed25519ManifestVerifier {

@@ -48,6 +48,137 @@ impl AnsiTextDecoder {
     }
 }
 
+/// 跨 feed 的安全 SGR ANSI/UTF-8 增量解码器（2.0 Stream Console 彩色回合卡片用）。
+/// 仅保留安全 CSI SGR 样式码（`\x1b[<digits;>*m`），剥离光标移动/清屏/OSC/DCS 等
+/// 所有副作用控制序列；跨 chunk 自动缓冲不完整 UTF-8 与末尾未闭合 SGR 序列。
+#[derive(Debug, Default)]
+pub struct SgrAnsiDecoder {
+    carry: Vec<u8>,
+}
+
+const SGR_CARRY_CAP: usize = 48;
+
+impl SgrAnsiDecoder {
+    pub fn sanitize(&mut self, input: &[u8]) -> String {
+        let mut data = std::mem::take(&mut self.carry);
+        data.extend_from_slice(input);
+        let mut split = data.len();
+
+        // 1. 检查末尾是否落在未闭合的 ESC / CSI SGR 序列中间
+        if let Some(esc_pos) = data
+            .iter()
+            .rposition(|&b| b == 0x1b)
+            .filter(|&p| data.len() - p <= SGR_CARRY_CAP)
+        {
+            let tail = &data[esc_pos..];
+            let incomplete_sgr = tail.len() == 1
+                || (tail.len() >= 2
+                    && tail[1] == b'['
+                    && tail[2..].iter().all(|&b| b.is_ascii_digit() || b == b';'));
+            if incomplete_sgr {
+                split = esc_pos;
+            }
+        }
+
+        // 2. 若未在 ESC 处切分，再检查末尾至多 3 字节的合法多字节 UTF-8 前缀
+        if split == data.len() {
+            for start in data.len().saturating_sub(3)..data.len() {
+                if matches!(data[start], 0xc2..=0xf4)
+                    && matches!(std::str::from_utf8(&data[start..]), Err(e) if e.error_len().is_none())
+                {
+                    split = start;
+                    break;
+                }
+            }
+        }
+
+        self.carry.extend_from_slice(&data[split..]);
+        sanitize_sgr_ansi(&data[..split])
+    }
+}
+
+/// 清洗终端字节流：仅保留安全 CSI SGR 颜色/粗体/斜体/下划线序列（`\x1b[...m`），
+/// 其余 CSI/OSC/DCS/BEL/BS 一律剥离；`\r\n` 归一为 `\n`，独立 `\r` 原样保留供进度条覆写规约。
+pub fn sanitize_sgr_ansi(input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    let n = input.len();
+    while i < n {
+        let b = input[i];
+        if b == 0x1b {
+            if i + 1 < n && input[i + 1] == b'[' {
+                let start = i;
+                i += 2;
+                let param_start = i;
+                while i < n && !(0x40..=0x7e).contains(&input[i]) {
+                    i += 1;
+                }
+                if i < n && input[i] == b'm' {
+                    let params = &input[param_start..i];
+                    if params.len() <= 32 && params.iter().all(|&c| c.is_ascii_digit() || c == b';')
+                    {
+                        if let Ok(seq) = std::str::from_utf8(&input[start..=i]) {
+                            out.push_str(seq);
+                        }
+                    }
+                }
+                i = (i + 1).min(n);
+            } else if i + 1 < n && input[i + 1] == b']' {
+                i += 2;
+                while i < n {
+                    if input[i] == 0x07 {
+                        i += 1;
+                        break;
+                    }
+                    if input[i] == 0x1b && i + 1 < n && input[i + 1] == b'\\' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+            } else if i + 1 < n
+                && (input[i + 1] == b'P'
+                    || input[i + 1] == b'X'
+                    || input[i + 1] == b'^'
+                    || input[i + 1] == b'_')
+            {
+                i += 2;
+                while i < n {
+                    if input[i] == 0x1b && i + 1 < n && input[i + 1] == b'\\' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+            } else {
+                i += 2;
+            }
+        } else if b == 0x07 || b == 0x08 {
+            i += 1;
+        } else if b == b'\r' {
+            if i + 1 < n && input[i + 1] == b'\n' {
+                out.push('\n');
+                i += 2;
+            } else {
+                out.push('\r');
+                i += 1;
+            }
+        } else {
+            let win = &input[i..(i + 4).min(n)];
+            let s = String::from_utf8_lossy(win);
+            let ch = s.chars().next().unwrap_or('\u{fffd}');
+            if ch == '\u{fffd}' {
+                out.push(ch);
+                i += 1;
+            } else {
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+    out
+}
+
 /// 剥离 ANSI 转义序列（渲染后文本域，wait_output 匹配与 ExecResult 输出用）。
 pub fn strip_ansi(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len());
@@ -177,5 +308,24 @@ mod tests {
         let chunk = "hello world, 你好世界\r\n".repeat(40_000);
         let out = strip_ansi(chunk.as_bytes());
         assert_eq!(out.lines().count(), 40_000);
+    }
+
+    #[test]
+    fn sgr_decoder_keeps_colors_strips_controls_and_carries_splits() {
+        use super::{sanitize_sgr_ansi, SgrAnsiDecoder};
+
+        let raw = b"\x1b]0;win\x07\x1b[2J\x1b[1;32mPASS\x1b[0m \x1b[31mFAIL\x1b[0m\r\n";
+        assert_eq!(
+            sanitize_sgr_ansi(raw),
+            "\x1b[1;32mPASS\x1b[0m \x1b[31mFAIL\x1b[0m\n"
+        );
+
+        // Split right in the middle of an SGR sequence and a UTF-8 char
+        let split_src = "\x1b[32m成功\x1b[0m".as_bytes();
+        for cut in 0..=split_src.len() {
+            let mut dec = SgrAnsiDecoder::default();
+            let combined = dec.sanitize(&split_src[..cut]) + &dec.sanitize(&split_src[cut..]);
+            assert_eq!(combined, "\x1b[32m成功\x1b[0m", "cut={cut}");
+        }
     }
 }

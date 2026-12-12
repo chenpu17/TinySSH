@@ -71,6 +71,8 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+      TINYSSH_SESSIOND_PUBKEY_HEX: ${{ secrets.TINYSSH_SESSIOND_PUBKEY_HEX }}
+      TINYSSH_SESSIOND_KEY_ID: ${{ secrets.TINYSSH_SESSIOND_KEY_ID }}
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -190,9 +192,9 @@ jobs:
           Architecture: amd64
           Maintainer: TinySSH contributors <https://github.com/chenpu17/TinySSH>
           Depends: libwebkit2gtk-4.1-0, libgtk-3-0
-          Description: TinySSH - human-AI collaborative terminal
-           SSH + local shell + embedded TinyAgent, behind approvals / audit /
-           control hand-off. Desktop app (Tauri/WebKitGTK).
+          Description: TinySSH - native persistent SSH workbench
+           Modern native SSH client with hybrid Stream Console, optional user-space
+           persistent sessions (tinyssh-sessiond), SFTP, and native terminal agent hosting.
           EOF
           cat > "$debroot/usr/share/applications/tinyssh.desktop" <<EOF
           [Desktop Entry]

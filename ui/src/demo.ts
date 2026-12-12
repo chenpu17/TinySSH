@@ -1698,8 +1698,11 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
       const blk = (
         command: string, exit_code: number | null, source: string, startMs: number, durMs: number,
-        exec_id: string | null = null, output = "", output_truncated = false,
-      ) => ({ command, exit_code, source, start: iso(startMs + durMs), end: iso(startMs), exec_id, output, output_truncated });
+        exec_id: string | null = null, output = "", output_truncated = false, output_ansi?: string,
+      ) => ({
+        command, exit_code, source, start: iso(startMs + durMs), end: iso(startMs), exec_id,
+        output, output_truncated, ...(output_ansi ? { output_ansi } : {}),
+      });
       const catalog: Record<string, ReturnType<typeof blk>[]> = {
         "s-demo-0001": [
           blk("shutdown -h now", 0, "human", 20 * 60e3, 200),
@@ -1707,7 +1710,9 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
           blk("du -sh /var/* | sort -h | tail -20", 0, "replay", 11 * 60e3, 2400, "e-demo-1",
             "4.0K\t/var/crash\n2.1G\t/var/lib/docker\n3.4G\t/var/log"),
           blk("systemctl restart nginx", 1, "human", 7 * 60e3, 900, null,
-            "Job for nginx.service failed because the control process exited with error code.\nSee \"systemctl status nginx.service\" and \"journalctl -xeu nginx.service\" for details."),
+            "Job for nginx.service failed because the control process exited with error code.\nSee \"systemctl status nginx.service\" and \"journalctl -xeu nginx.service\" for details.",
+            false,
+            "\x1b[1;31mJob for nginx.service failed\x1b[0m because the control process exited with error code.\nSee \x1b[36m\"systemctl status nginx.service\"\x1b[0m and \"journalctl -xeu nginx.service\" for details."),
           blk("tail -n 50 /var/log/nginx/error.log", 0, "human", 4 * 60e3, 500, "e-demo-2",
             "2026/10/20 11:02:07 [error] 18812#18812: *44 connect() failed (111: Connection refused) while connecting to upstream",
             true),
@@ -2751,6 +2756,8 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const s = demoState.sessions.find((x) => x.id === sid);
       if (!s) throw apiError("session_not_found", "会话不存在（演示）");
       if (s.kind !== "ssh") throw apiError("invalid_input", "仅 SSH 会话支持远端持久会话探测");
+      const installedKey = `v2.persistent.demoInstalled:${s.host_id}`;
+      const installed = demoState.settings.get(installedKey) === "1";
       return {
         target_os: "linux",
         target_arch: "x86_64",
@@ -2758,10 +2765,25 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         remote_uid: 1000,
         remote_home: "/home/dev",
         supported: true,
-        installed: true,
-        installed_version: "tinyssh-sessiond 2.0.0",
+        installed,
+        installed_version: installed ? "tinyssh-sessiond 2.0.0" : null,
         install_dir: "/home/dev/.tinyssh/sessiond",
         detail: null,
+      };
+    }
+    case "install_persistent_daemon": {
+      const sid = args?.sid as string;
+      const s = demoState.sessions.find((x) => x.id === sid);
+      if (!s) throw apiError("session_not_found", "会话不存在（演示）");
+      if (s.kind !== "ssh") throw apiError("invalid_input", "仅 SSH 会话支持部署远端持久会话助手");
+      demoState.settings.set(`v2.persistent.demoInstalled:${s.host_id}`, "1");
+      return {
+        version: "2.0.0",
+        target_triple: "linux-x86_64-musl",
+        remote_binary_path: "/home/dev/.tinyssh/sessiond/versions/2.0.0/linux-x86_64-musl/tinyssh-sessiond",
+        current_symlink_path: "/home/dev/.tinyssh/sessiond/current",
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        size_bytes: 2_041_416,
       };
     }
     case "open_persistent_session": {

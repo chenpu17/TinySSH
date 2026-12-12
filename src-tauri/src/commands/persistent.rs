@@ -5,9 +5,10 @@
 //! - 默认 Direct/tmux 零影响，助手安装始终需要用户显式授权。
 
 use super::*;
-use core_session::installer::RemoteDaemonProbe;
+use core_session::installer::{RemoteDaemonInstallReport, RemoteDaemonProbe};
 use remote_protocol::{MAX_SUPPORTED_MAJOR, MIN_SUPPORTED_MAJOR, PROTOCOL_MAJOR};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PersistentDaemonInfo {
@@ -81,6 +82,25 @@ pub(crate) async fn probe_persistent_host(
     state
         .api
         .probe_persistent_host(&sid)
+        .await
+        .map_err(WireError::from)
+}
+
+/// 2.0 显式用户授权后，下载/导入并严格验签远端助手包，通过 SFTP 原子部署至 `$HOME/.tinyssh/sessiond/`。
+#[tauri::command]
+pub(crate) async fn install_persistent_daemon(
+    state: ApiState<'_>,
+    sid: SessionId,
+    bundle_dir: Option<String>,
+) -> CmdResult<RemoteDaemonInstallReport> {
+    let dir_path = bundle_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    state
+        .api
+        .install_persistent_daemon(&sid, dir_path.as_deref())
         .await
         .map_err(WireError::from)
 }

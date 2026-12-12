@@ -156,6 +156,7 @@ interface CmdArgs {
   remove_persistent_ref: { hostId: wire.HostId; sessionId: string };
   persistent_daemon_info: undefined;
   probe_persistent_host: { sid: wire.SessionId };
+  install_persistent_daemon: { sid: wire.SessionId; bundleDir?: string | null };
   open_persistent_session: {
     hostId: wire.HostId;
     remoteSessionId?: string | null;
@@ -280,6 +281,7 @@ interface CmdRet {
   remove_persistent_ref: wire.RemoteSessionRef[];
   persistent_daemon_info: wire.PersistentDaemonInfo;
   probe_persistent_host: wire.RemoteDaemonProbe;
+  install_persistent_daemon: wire.RemoteDaemonInstallReport;
   open_persistent_session: wire.OpenPersistentResult;
   bench_mode: boolean;
   bench_start: void;

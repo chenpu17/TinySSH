@@ -37,6 +37,9 @@ pub struct CommandBlock {
     /// 无输出源（窗口为空/旧索引）为空串——不虚构。
     #[serde(default)]
     pub output: String,
+    /// 2.0 Stream Console 彩色渲染文本（仅保留安全 CSI SGR `\x1b[...m`，无彩色时为 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_ansi: Option<String>,
     /// output 相对完整输出是否有丢失（8KB 窗截断丢弃了头部）。
     #[serde(default)]
     pub output_truncated: bool,
@@ -191,6 +194,7 @@ impl BlockIndex {
                         exec_id: self.open.managed_exec.take(),
                         // 输出文本由 Screen 的采集窗在 D（主窗）/B（尾窗合并）时回填
                         output: String::new(),
+                        output_ansi: None,
                         output_truncated: false,
                     });
                     trim_blocks(&mut self.blocks);
@@ -250,6 +254,7 @@ impl BlockIndex {
                 source,
                 exec_id: self.open.managed_exec.take(),
                 output: String::new(),
+                output_ansi: None,
                 output_truncated: false,
             });
             trim_blocks(&mut self.blocks);
@@ -260,6 +265,31 @@ impl BlockIndex {
 
     pub fn has_open_block(&self) -> bool {
         self.phase == BlockPhase::Output
+    }
+
+    /// 2.0 实时运行中命令块只读投影（C→D 进行中，尚未闭合）。
+    pub fn open_block_snapshot(&self) -> Option<CommandBlock> {
+        if self.phase != BlockPhase::Output {
+            return None;
+        }
+        let source = self
+            .open
+            .managed_source
+            .clone()
+            .or_else(|| self.open.typed_source.clone())
+            .unwrap_or(BlockSource::Human);
+        Some(CommandBlock {
+            command: String::from_utf8_lossy(&self.open.typed).trim().to_string(),
+            start: self.open.start,
+            end: None,
+            exit_code: None,
+            output_line_range: self.open.output_start_line.map(|s| (s, s)),
+            source,
+            exec_id: self.open.managed_exec.clone(),
+            output: String::new(),
+            output_ansi: None,
+            output_truncated: false,
+        })
     }
 
     pub fn last_blocks(&self, n: usize) -> Vec<&CommandBlock> {

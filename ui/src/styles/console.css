@@ -617,6 +617,33 @@
   color: var(--text-sub);
 }
 
+.pi-offline {
+  margin-bottom: 12px;
+}
+
+.pi-offline-toggle {
+  padding: 2px 0;
+  font-size: calc(11.5px * var(--ui-font-scale));
+  color: var(--accent-text);
+}
+
+.pi-offline-row {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pi-status {
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  color: var(--accent-text);
+  font-size: calc(11.5px * var(--ui-font-scale));
+}
+
 .pi-actions {
   display: flex;
   justify-content: flex-end;

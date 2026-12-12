@@ -32,16 +32,19 @@ export function TurnCard({
     () => formatTurnDuration(block.start, block.end),
     [block.start, block.end],
   );
-  const folded = useMemo(() => foldOutputLines(block.output), [block.output]);
+  const richOutput = block.output_ansi || block.output;
+  const folded = useMemo(() => foldOutputLines(richOutput), [richOutput]);
 
   const filteredLines = useMemo(() => {
-    if (!filterQuery.trim() || !block.output) return null;
+    if (!filterQuery.trim() || !richOutput) return null;
     const q = filterQuery.toLowerCase();
-    return block.output
+    // eslint-disable-next-line no-control-regex
+    const stripSgr = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+    return richOutput
       .replace(/\r\n/g, "\n")
       .split("\n")
-      .filter((line) => line.toLowerCase().includes(q));
-  }, [block.output, filterQuery]);
+      .filter((line) => stripSgr(line).toLowerCase().includes(q));
+  }, [richOutput, filterQuery]);
 
   const statusTone = running
     ? "running"
@@ -167,7 +170,7 @@ export function TurnCard({
             </>
           ) : (
             <>
-              <pre className="sc-pre">{renderAnsiOutput(block.output, onOpenUrl)}</pre>
+              <pre className="sc-pre">{renderAnsiOutput(richOutput, onOpenUrl)}</pre>
               {folded.folded && expanded && (
                 <button
                   type="button"
@@ -180,12 +183,14 @@ export function TurnCard({
             </>
           )}
         </div>
+      ) : running ? (
+        <div className="sc-turn-empty dim" data-testid="stream-turn-running-empty">
+          {t("命令执行中，等待输出…")}
+        </div>
       ) : (
-        !running && (
-          <div className="sc-turn-empty dim">
-            {t("无文本输出")}
-          </div>
-        )
+        <div className="sc-turn-empty dim">
+          {t("无文本输出")}
+        </div>
       )}
     </article>
   );

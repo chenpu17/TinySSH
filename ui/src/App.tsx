@@ -1714,6 +1714,10 @@ export default function App() {
     hostName: string;
     targetArch: string;
     installed: boolean;
+    supported: boolean;
+    detail: string | null;
+    bundleDir: string;
+    statusMessage: string | null;
     busy: boolean;
   } | null>(null);
   const [persistentResumeBySid, setPersistentResumeBySid] = useState<
@@ -1736,6 +1740,10 @@ export default function App() {
       hostName: sess.host_name,
       targetArch: "探测远端平台中…",
       installed: false,
+      supported: true,
+      detail: null,
+      bundleDir: "",
+      statusMessage: null,
       busy: false,
     });
     void invoke("probe_persistent_host", { sid: sess.id })
@@ -1744,6 +1752,8 @@ export default function App() {
           ...cur,
           targetArch: `${probe.target_os}/${probe.target_arch} (${probe.target_abi})${probe.installed ? " · 已安装" : ""}`,
           installed: probe.installed,
+          supported: probe.supported,
+          detail: probe.detail,
         } : cur);
       })
       .catch(() => {
@@ -1755,8 +1765,23 @@ export default function App() {
   }, []);
   const confirmPersistentSession = useCallback(async () => {
     if (!persistentModal) return;
-    setPersistentModal((cur) => cur ? { ...cur, busy: true } : cur);
+    setPersistentModal((cur) => cur ? {
+      ...cur,
+      busy: true,
+      statusMessage: cur.installed ? t("正在接入远端持久会话…") : t("正在校验签名并部署远端助手…"),
+    } : cur);
     try {
+      if (!persistentModal.installed) {
+        const inst = await invoke("install_persistent_daemon", {
+          sid: persistentModal.sid,
+          bundleDir: persistentModal.bundleDir.trim() || null,
+        });
+        setPersistentModal((cur) => cur ? {
+          ...cur,
+          installed: true,
+          statusMessage: t("助手 v{0} 已验签部署，正在接入持久会话…", inst.version),
+        } : cur);
+      }
       const res = await invoke("open_persistent_session", {
         hostId: persistentModal.hostId,
         sessionName: persistentModal.hostName,
@@ -1769,7 +1794,7 @@ export default function App() {
       await attachSessionRef.current(res.session_id);
       pushToast("ok", res.report.detail || t("已启用原生持久会话"));
     } catch (e) {
-      setPersistentModal((cur) => cur ? { ...cur, busy: false } : cur);
+      setPersistentModal((cur) => cur ? { ...cur, busy: false, statusMessage: null } : cur);
       pushToast("err", friendlyError(e));
     }
   }, [persistentModal, pushToast]);
@@ -10576,6 +10601,23 @@ export default function App() {
               targetArch={persistentModal.targetArch}
               version="2.0.0"
               sizeLabel="~1.9 MiB"
+              installed={persistentModal.installed}
+              supported={persistentModal.supported}
+              detail={persistentModal.detail}
+              statusMessage={persistentModal.statusMessage}
+              bundleDir={persistentModal.bundleDir}
+              onBundleDirChange={(dir) =>
+                setPersistentModal((cur) => cur ? { ...cur, bundleDir: dir } : cur)
+              }
+              onPickBundleDir={() => {
+                void invoke("pick_save_dir", {})
+                  .then((picked) => {
+                    if (picked) {
+                      setPersistentModal((cur) => cur ? { ...cur, bundleDir: picked } : cur);
+                    }
+                  })
+                  .catch(() => {});
+              }}
               busy={persistentModal.busy}
               onAuthorize={() => void confirmPersistentSession()}
               onDecline={() => setPersistentModal(null)}

@@ -336,6 +336,8 @@ export interface BlockInfo {
   exec_id: string | null;
   /** 块输出文本（P2：OSC 133 标记跨度采集，渲染后文本已剥 ANSI，≤8KB 保尾；无数据为空串） */
   output: string;
+  /** 2.0 Stream Console 彩色渲染文本（保留安全 CSI SGR `\x1b[...m`；纯文本块省略） */
+  output_ansi?: string | null;
   /** true = 完整输出超 8KB，头部被裁（保留尾部） */
   output_truncated: boolean;
 }
@@ -386,6 +388,16 @@ export interface RemoteDaemonProbe {
   installed_version: string | null;
   install_dir: string;
   detail: string | null;
+}
+
+/** 2.0 显式授权安装远端助手的校验与原子提交报告 */
+export interface RemoteDaemonInstallReport {
+  version: string;
+  target_triple: string;
+  remote_binary_path: string;
+  current_symlink_path: string;
+  sha256: string;
+  size_bytes: number;
 }
 
 export type PersistentResumeQuality =

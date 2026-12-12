@@ -6,7 +6,7 @@ use crate::block::BlockPhase;
 use crate::block::{BlockIndex, BlockSource};
 use crate::osc::{NotificationSource, OscEvent, OscScanner};
 use crate::render::{cursor_pos, render_screen_only, render_text, GridSize};
-use crate::AnsiTextDecoder;
+use crate::{AnsiTextDecoder, SgrAnsiDecoder};
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::Line;
@@ -72,6 +72,10 @@ struct CaptureState {
 struct BlockTap {
     buf: String,
     decoder: AnsiTextDecoder,
+    /// 2.0 保留安全 CSI SGR 颜色码的输出缓冲（用于 Stream Console 彩色回合渲染），
+    /// 并对独立 `\r` 进度条做原地行覆写归约。
+    ansi_buf: String,
+    ansi_decoder: SgrAnsiDecoder,
     /// D 已过：进入尾窗（B 到达即收口回填到块）。
     tail_active: bool,
     /// 缓冲超上限丢过头部（截断如实标注，不静默伪装完整）。
@@ -80,6 +84,51 @@ struct BlockTap {
 
 /// 单块输出文本上限：8 KiB，与 BlockInfo.output 的 JSON 契约一致。
 const BLOCK_OUTPUT_CAP: usize = 8 * 1024;
+/// 单块彩色 SGR 文本上限：16 KiB（为 SGR 转义码预留空间，避免过早截断正文）。
+const BLOCK_ANSI_CAP: usize = 16 * 1024;
+
+fn append_with_cr_collapse(dst: &mut String, chunk: &str) {
+    if !chunk.contains('\r') {
+        dst.push_str(chunk);
+        return;
+    }
+    let mut parts = chunk.split('\r');
+    if let Some(first) = parts.next() {
+        dst.push_str(first);
+    }
+    for part in parts {
+        // 独立 \r：将当前行（最后一个 \n 之后）覆写为最新进度文本
+        if let Some(nl) = dst.rfind('\n') {
+            dst.truncate(nl + 1);
+        } else {
+            dst.clear();
+        }
+        dst.push_str(part);
+    }
+}
+
+fn trim_ansi_tail(buf: &mut String, cap: usize) {
+    if buf.len() <= cap {
+        return;
+    }
+    let mut cut = buf.len() - cap;
+    while cut < buf.len() && !buf.is_char_boundary(cut) {
+        cut += 1;
+    }
+    buf.drain(..cut);
+    // 若裁剪点恰好落在某个 \x1b[...m 内部，丢弃开头残片避免前端出现乱码
+    if !buf.starts_with('\x1b') {
+        if let Some(m_pos) = buf.find('m').filter(|&p| p <= 24) {
+            let prefix = &buf[..m_pos];
+            if !prefix.is_empty()
+                && prefix.starts_with('[')
+                && prefix[1..].bytes().all(|b| b.is_ascii_digit() || b == b';')
+            {
+                buf.drain(..=m_pos);
+            }
+        }
+    }
+}
 
 impl BlockTap {
     /// 追加一段原始输出；跨 feed UTF-8 字符由独立解码状态续接。
@@ -88,18 +137,49 @@ impl BlockTap {
     /// 投影看到的输出不会超出 JSON 契约）。
     fn absorb(&mut self, data: &[u8]) {
         let text = self.decoder.strip(data);
-        if text.is_empty() {
-            return;
-        }
-        self.buf.push_str(&text);
-        if self.buf.len() > BLOCK_OUTPUT_CAP {
-            let mut cut = self.buf.len() - BLOCK_OUTPUT_CAP;
-            while !self.buf.is_char_boundary(cut) {
-                cut += 1;
+        if !text.is_empty() {
+            self.buf.push_str(&text);
+            if self.buf.len() > BLOCK_OUTPUT_CAP {
+                let mut cut = self.buf.len() - BLOCK_OUTPUT_CAP;
+                while !self.buf.is_char_boundary(cut) {
+                    cut += 1;
+                }
+                self.buf.drain(..cut);
+                self.clipped = true;
             }
-            self.buf.drain(..cut);
-            self.clipped = true;
         }
+
+        let ansi = self.ansi_decoder.sanitize(data);
+        if !ansi.is_empty() {
+            append_with_cr_collapse(&mut self.ansi_buf, &ansi);
+            trim_ansi_tail(&mut self.ansi_buf, BLOCK_ANSI_CAP);
+        }
+    }
+
+    fn format_for_command(&self, command: &str) -> (String, Option<String>, bool) {
+        let cmd = command.trim_end();
+        let clean_plain = |raw: &str| -> String {
+            let mut text = raw.to_string();
+            if !cmd.is_empty() {
+                if let Some(idx) = text.find(cmd) {
+                    text = text[idx + cmd.len()..]
+                        .trim_start_matches(['\r', '\n'])
+                        .to_string();
+                }
+            }
+            text.trim_start_matches(['\r', '\n'])
+                .trim_end_matches(['\r', '\n'])
+                .to_string()
+        };
+
+        let plain = clean_plain(&self.buf);
+        let ansi_clean = clean_plain(&self.ansi_buf);
+        let output_ansi = if ansi_clean.contains("\x1b[") {
+            Some(ansi_clean)
+        } else {
+            None
+        };
+        (plain, output_ansi, self.clipped)
     }
 }
 
@@ -602,26 +682,48 @@ impl Screen {
         let Some(tap) = self.block_tap.as_ref() else {
             return;
         };
-        if tap.buf.is_empty() {
+        if tap.buf.is_empty() && tap.ansi_buf.is_empty() {
             return;
         }
         let Some(b) = self.blocks.blocks.last_mut() else {
             return;
         };
-        let mut text = tap.buf.clone();
-        let cmd = b.command.trim_end();
-        if !cmd.is_empty() {
-            if let Some(idx) = text.find(cmd) {
-                text = text[idx + cmd.len()..]
-                    .trim_start_matches(['\r', '\n'])
-                    .to_string();
+        let (plain, output_ansi, clipped) = tap.format_for_command(&b.command);
+        b.output = plain;
+        b.output_ansi = output_ansi;
+        b.output_truncated = clipped;
+    }
+
+    /// 2.0 命令块只读投影：返回最近 `limit` 条命令块（旧→新），若当前存在
+    /// 运行中的命令块（OSC 133 C→D 尚未闭合），附带其实时输出快照置于末尾。
+    pub fn snapshot_blocks(&self, limit: usize) -> Vec<crate::CommandBlock> {
+        let limit = limit.max(1);
+        let live = self.blocks.open_block_snapshot().map(|mut b| {
+            if let Some(tap) = self.block_tap.as_ref() {
+                if !tap.buf.is_empty() || !tap.ansi_buf.is_empty() {
+                    let (plain, output_ansi, clipped) = tap.format_for_command(&b.command);
+                    b.output = plain;
+                    b.output_ansi = output_ansi;
+                    b.output_truncated = clipped;
+                }
             }
+            b
+        });
+        let completed_cap = if live.is_some() {
+            limit.saturating_sub(1)
+        } else {
+            limit
+        };
+        let mut out: Vec<crate::CommandBlock> = self
+            .blocks
+            .last_blocks(completed_cap)
+            .into_iter()
+            .cloned()
+            .collect();
+        if let Some(b) = live {
+            out.push(b);
         }
-        b.output = text
-            .trim_start_matches(['\r', '\n'])
-            .trim_end_matches(['\r', '\n'])
-            .to_string();
-        b.output_truncated = tap.clipped;
+        out
     }
 
     /// 断线/重连：强制收尾打开块，并把未回填的采集窗一并落账（尾窗滞留的输出
@@ -1477,5 +1579,47 @@ mod tests {
         assert!(snap.contains("after"));
         // 1×1 网格渲染/检查点路径不 panic
         let _ = s.checkpoint();
+    }
+
+    /// 2.0 Stream Console：保留安全 CSI SGR 彩色序列、独立 `\r` 进度条原地覆写，
+    /// 以及运行中（OSC 133 C 已到、D 未到）命令块的实时快照投影。
+    #[test]
+    fn v2_block_output_preserves_sgr_collapses_cr_and_exposes_live_running_block() {
+        let mut s = screen();
+        // 1. 完成块：含彩色 SGR 与进度条 \r 覆写
+        s.feed(b"\x1b]133;A\x07\x1b]133;B\x07");
+        s.register_outgoing(b"cargo test\r", BlockSource::Human);
+        s.feed(b"\x1b]133;C\x07");
+        s.feed(b"Building 10%\rBuilding 100%\r\n\x1b[32mtest result: ok\x1b[0m\r\n");
+
+        // 在 D 到达之前，snapshot_blocks 即可读到运行中的实时命令块（end=None, exit_code=None）
+        let live = s.snapshot_blocks(10);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].command, "cargo test");
+        assert!(live[0].end.is_none());
+        assert!(live[0].exit_code.is_none());
+        assert!(live[0].output.contains("test result: ok"));
+        let live_ansi = live[0]
+            .output_ansi
+            .as_deref()
+            .expect("SGR must be preserved");
+        assert!(live_ansi.contains("\x1b[32mtest result: ok\x1b[0m"));
+        assert!(
+            live_ansi.contains("Building 100%") && !live_ansi.contains("Building 10%"),
+            "standalone CR should overwrite progress line: {live_ansi:?}"
+        );
+
+        // 2. D 闭合后，进入已完成块且保留 output_ansi，plain output 无转义码
+        s.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07");
+        let done = s.snapshot_blocks(10);
+        assert_eq!(done.len(), 1);
+        assert!(done[0].end.is_some());
+        assert_eq!(done[0].exit_code, Some(0));
+        assert!(!done[0].output.contains('\x1b'));
+        assert!(done[0]
+            .output_ansi
+            .as_deref()
+            .unwrap_or("")
+            .contains("\x1b[32m"));
     }
 }

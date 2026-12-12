@@ -397,6 +397,79 @@ impl SessionManager {
         crate::installer::probe_remote_daemon(h.channel.as_ref()).await
     }
 
+    /// 2.0 显式用户授权后，获取并严格验签（Ed25519 + SHA-256 + 防降级）远端助手包，
+    /// 通过 SFTP 原子部署至 `$HOME/.tinyssh/sessiond/`（零 root、零新端口、不改 shell 启动文件）。
+    pub async fn install_persistent_daemon(
+        &self,
+        sid: &str,
+        bundle_dir: Option<&Path>,
+    ) -> Result<crate::installer::RemoteDaemonInstallReport> {
+        let h = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(sid)
+            .cloned()
+            .ok_or(Error::SessionNotFound)?;
+        if h.kind != "ssh" {
+            return Err(Error::InvalidInput(
+                "仅 SSH 会话支持部署远端持久会话助手".into(),
+            ));
+        }
+        let probe = crate::installer::probe_remote_daemon(h.channel.as_ref()).await?;
+        if !probe.supported && bundle_dir.is_none() {
+            return Err(Error::InvalidInput(probe.detail.unwrap_or_else(|| {
+                format!(
+                    "当前平台 {}/{} 暂不在官方预编译二进制矩阵内",
+                    probe.target_os, probe.target_arch
+                )
+            })));
+        }
+
+        let seq_key = format!(
+            "v2.persistent.min_release_seq.{}.{}",
+            probe.target_os, probe.target_arch
+        );
+        let min_release_seq = self
+            .center
+            .vault
+            .get_setting(&seq_key)
+            .ok()
+            .flatten()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(1);
+
+        let verifier = crate::installer::default_verified_key_root()?;
+        let bundle = crate::installer::acquire_daemon_bundle(
+            &self.data_dir,
+            &probe,
+            bundle_dir,
+            min_release_seq,
+            &verifier,
+        )
+        .await?;
+
+        let report = crate::installer::install_verified_daemon(
+            h.channel.as_ref(),
+            &probe,
+            &bundle.binary_path,
+            &bundle.manifest_bytes,
+            &bundle.signature_bytes,
+            min_release_seq,
+            &verifier,
+        )
+        .await?;
+
+        // 单调推进本地防降级水位（仅在远端校验并原子提交成功后更新）
+        let next_seq = min_release_seq.max(bundle.release_seq);
+        let _ = self
+            .center
+            .vault
+            .set_setting(&seq_key, &next_seq.to_string());
+
+        Ok(report)
+    }
+
     /// Build a strictly security-context scoped `BridgeKey` (zero raw secrets).
     pub fn build_bridge_key(&self, host: &Host) -> transport_ssh::BridgeKey {
         let fp = host
