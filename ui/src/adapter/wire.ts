@@ -9,28 +9,20 @@ export type IdentityId = string;
 export type TransferId = string;
 export type ForwardId = string;
 export type ExecId = string;
-export type ApprovalId = string;
-export type AgentClientId = string;
 
 // 以下五个类型由 ts-rs 从 crates/session-api 生成（PoC）：
 // Host / HostDraft / AuthDraft / AuthType / Charset。
 // 生成命令：cargo run -p session-api --features ts --example export-wire
 import type { AuthType, AuthDraft, Charset, Host, HostDraft } from "./generated/wire.generated";
 export type { AuthType, AuthDraft, Charset, Host, HostDraft };
-export type ControlOwner = "Human" | "Agent";
 /** C3（R24）：shell 集成态——Ready≠集成就绪，独立于 SessionState。 */
 export type IntegrationState = "Disabled" | "Pending" | "Ready" | "Unavailable";
 export type SessionState =
   | "Connected" | "Degraded" | "Reconnecting" | "Disconnected" | "Reconfirming" | "Closed";
-export type ApprovalStatus = "Pending" | "Approved" | "ApprovedEdited" | "Denied" | "Timeout" | "Voided";
-export type Epistemic = "Confirmed" | "NeedsRecheck" | "Unobservable";
 export type HostKeyIssue = "FirstSeen" | "Changed";
 export type TransferKind = "Upload" | "Download";
 export type IdentityKind = "Ed25519" | "Rsa" | "Ecdsa" | "Password";
 export type KeyKind = "Ed25519" | "Rsa";
-
-// StopOutcome：externally tagged（App.stopOutcomeText 按此判读）
-export type StopOutcome = { Exited: number } | "Escalated" | "Unresponsive";
 
 export type IdentityReq =
   | { Generate: { label: string; kind: KeyKind } }
@@ -86,17 +78,10 @@ export interface SessionInfo {
   /** "local" | "ssh" */
   kind: string;
   state: SessionState;
-  control_owner: ControlOwner;
   /** 会话**真实创建时刻**（非查询时刻）。 */
   created_at: string;
   /** C3（R24）：shell 集成态——Ready≠集成就绪，独立字段。 */
   integration: IntegrationState;
-  /**
-   * R42（§6.7）该会话是否**曾被 Agent 持有**过控制权（人类建会话恒 false）。
-   * UI 据此把入口措辞分开：「首次委托」用「交给 Agent」，曾被接管后用「交还 Agent」。
-   * 缺省（旧后端）按 false 处理——保守侧，即当作首次委托。
-   */
-  ever_agent_owned?: boolean;
   /** 十八轮：会话日志记录中（真实核心 SessionInfo.logging；缺省=旧后端视为关）。 */
   logging?: boolean;
   /** tmux 联动：远端 tmux 状态（仅 SSH 会话下发；缺省 = 非 SSH/未探测/旧后端）。 */
@@ -246,7 +231,6 @@ export interface SessionDetail {
   /** "local" | "ssh" */
   kind: string;
   state: SessionState;
-  control_owner: ControlOwner;
   created_at: string;
   integration: IntegrationState;
   address: string;
@@ -338,21 +322,10 @@ export interface ExecResult {
   truncated: boolean;
   /** serde Duration：{secs, nanos} */
   duration: { secs: number; nanos: number };
-  approval: unknown;
-}
-
-export interface SessionBrief {
-  cwd: string | null;
-  env_summary: string;
-  facts: { subject: string; detail: string; status: Epistemic }[];
-  running: ExecId[];
-  pending_approvals: ApprovalId[];
-  screen_summary: string;
-  goal: string | null;
 }
 
 /** FR-10 V2（P1-b）：命令块查询行（read_blocks，最近 N 条旧→新）。
- *  source 为 BlockSource::describe()：human / agent:<client> / replay[:<client>]；
+ *  source 为 BlockSource::describe()：human / replay；
  *  exit_code null=断线强制收尾/未完成（如实未知）。 */
 export interface BlockInfo {
   command: string;
@@ -367,86 +340,23 @@ export interface BlockInfo {
   output_truncated: boolean;
 }
 
-/** P2-b 输出触发器：规则（人类专属设置；匹配按完整行、剥 ANSI、冷却节流）。 */
-export type TriggerAction = "Notify" | "SendKeys";
+/** P2-b 输出触发器：规则（匹配按完整行、剥 ANSI、冷却节流）。 */
+export type TriggerAction = "Notify";
 export interface TriggerRule {
   id: string;
   name: string;
   pattern: string;
   action: TriggerAction;
-  /** SendKeys 必填；发送前建审批卡等人类裁决（可编辑键序）。 */
   keys: string | null;
   enabled: boolean;
   cooldown_secs: number;
 }
 
-export interface TakeoverReport {
-  frozen: boolean;
-  paused_queue: ExecId[];
-  stopped: [ExecId, StopOutcome][];
-  brief: SessionBrief;
-}
-
-export interface SegmentReport {
-  segment: string;
-  verdict: string;
-}
-
-export interface ApprovalItem {
-  id: ApprovalId;
-  session_id: SessionId;
-  agent_id: AgentClientId;  // Rust 侧非 Option（rev-r10 注记 4 收紧）
-  command: string;
-  edited_command: string | null;
-  /** 命令本身的破坏性提示，卡片展示用 */
-  target_summary: string;
-  segment_report: SegmentReport[];
-  session_busy: boolean;
-  /** 可编辑性由后端声明（仅 exec 类），UI 不猜 */
-  editable: boolean;
-  created_at: string;
-  status: ApprovalStatus;
-  /**
-   * R42（§6.7）**可用目的**：该会话当前的委托目标（人类写给 Agent 的任务留言），
-   * 作为审批时的意图上下文。`null`/缺省 = 无法获知目的——UI 必须**明确显示缺失**，
-   * 不得留白让人误读为「无风险」。
-   */
-  purpose?: string | null;
-}
-
-/** C3（R24）：shell 能力只读查询（R42 首次委托对话框在转交前如实告知限制）。 */
+/** C3（R24）：shell 能力只读查询。 */
 export interface ShellCapability {
   integration_present: boolean;
   prompt_ready: boolean;
   host_setting: boolean;
-}
-
-/** C9（R43）：协作服务状态机。admission 门只在 `Enabled` 开放。 */
-export type CollabState = "Enabled" | "Disabling" | "Disabled" | "DisableFailed";
-
-/** C9（R43）：协作服务状态快照（区分「已配置」与「有活动请求」）。 */
-export interface CollabStatus {
-  state: CollabState;
-  generation: number;
-  /** 已配置 Agent 数（登记身份；不等于在线/有活动）。 */
-  configured_agents: number;
-  /** 有活动请求数（待审批 + Agent 持有会话）。 */
-  active_requests: number;
-  /** 应用拥有的 MCP 端点地址；空串 = 未启动。 */
-  endpoint: string;
-}
-
-/** C9（R43）：停用影响预览。 */
-export interface DisableImpact {
-  agent_owned_sessions: number;
-  pending_approvals: number;
-  configured_agents: number;
-}
-
-/** C9（R43）：停用确认后的收敛报告。 */
-export interface DisableReport {
-  voided_approvals: number;
-  converted_sessions: number;
 }
 
 export interface PendingHostKey {
@@ -595,50 +505,6 @@ export interface ForwardInfo {
   /** PascalCase："Listening" | "Degraded" | "Failed" */
   state: string;
   error: string | null;
-}
-
-/** 审计 payload 已知字段子集；wire 实为任意 JSON（新字段在此追加） */
-export interface AuditPayload {
-  decision?: string;
-  cleared?: boolean;
-  reason?: string;
-  transfer?: string;
-  bytes?: number;
-  error?: string;
-}
-
-export interface AuditEvent {
-  seq: number;
-  ts: string;
-  actor_kind: string;
-  agent_id: string | null;
-  action: string;
-  session_id: SessionId | null;
-  command: string | null;
-  payload_json: AuditPayload | null;
-  approval_id: ApprovalId | null;
-  prev_hash: string | null;
-  hash: string | null;
-}
-
-export interface AuditPage {
-  total: number;
-  events: AuditEvent[];
-}
-
-/** mcp_status 返回（main.rs json! 形状） */
-export interface McpStatus {
-  endpoint: string;
-  agents: { id: string; label: string }[];
-  /** rev-r47：生命周期明细（最近使用/过期；epoch ms，null=未用/不过期） */
-  agents_detail?: {
-    id: string;
-    label: string;
-    last_used_at: number | null;
-    expires_at: number | null;
-  }[];
-  /** rev-r47：stdio shim 绝对路径（便携安装不在 PATH，配置须给全路径） */
-  shim_path?: string;
 }
 
 /** 输出通道实况（R11 起带 seq 帧头）：通道送 <u64 LE seq（8 字节头）><原始字节>；
@@ -909,50 +775,10 @@ export interface SelfMetrics {
   commit_mb: number;
 }
 
-/** ② 自主模式授权视图：expires_at=null=手动关闭前有效（重启即失效，只存核心内存） */
-export interface AutonomyGrant {
-  agent_id: string;
-  expires_at: string | null;
-}
-
-// ---- ④ 记录审计（核心 tinyssh_records::RecordEvent 直通，serde snake_case 契约）----
-
-export type ActionRecordKind = "exec" | "transfer" | "forward";
-
-/** 一条结构化动作记录：摘要 + 状态 + 脱敏输出摘录（≤4KB，写入侧已启发式擦密钥）。 */
-export interface ActionRecord {
-  seq: number;
-  ts: string;
-  kind: ActionRecordKind;
-  session_id: string | null;
-  /** null = 人类动作。 */
-  agent_id: string | null;
-  summary: string;
-  /** ok | error | denied | timeout | cancelled | dangerous */
-  status: string;
-  exit_code: number | null;
-  duration_ms: number | null;
-  output_excerpt: string | null;
-  meta: Record<string, unknown>;
-}
-
-/** 时间范围档位（App 在拉取时刻换算成 since ISO；「今天」按本机零点）。 */
-export type RecordsRange = "all" | "today" | "24h" | "7d" | "30d";
-
-/** 粘贴危险形态命中（P0 终端品质轮）：命中段 + 原因（内置 deny 表，与审批同一张）。 */
+/** 粘贴危险形态命中（P0 终端品质轮）：命中段 + 原因（内置 deny 表）。 */
 export interface PasteHit {
   segment: string;
   reason: string;
-}
-
-/** 时间线查询面（App 持有的完整形态；过桥时同形直传，range 由宿主换算为 since）。
- * until 供「加载更早」翻页：传已载最旧 ts−1ms（核心 until 为 <= 含端点）。 */
-export interface RecordsQuery {
-  agentId: string | null;
-  kind: ActionRecordKind | null;
-  limit: number;
-  range: RecordsRange;
-  sessionId: string | null;
 }
 
 /** 发布轮：应用内版本检查（check_update）。任何网络/解析失败都折算为

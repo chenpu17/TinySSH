@@ -140,52 +140,13 @@ interface CmdArgs {
   updater_install: undefined;
   // 自身开销监控（本轮）：本进程 CPU/内存，无参只读
   read_self_metrics: undefined;
-  set_control: { sid: string; owner: wire.ControlOwner; stopRunning?: boolean };
-  // R42（§6.7）：首次委托/交还的**受控转换**（Human-only）。goal 可选——None 时
-  // 核心保留既有目标（与 set_session_goal 的 None=清除不同），故不得省略该参数语义。
-  delegate_session: { sid: string; goal?: string | null };
   shell_capability: { sid: string };
-  // C9（R43）：协作启用生命周期（人类专属）。
-  collab_status: undefined;
-  collab_disable_preview: undefined;
-  collab_disable: undefined;
-  collab_enable: undefined;
-  session_brief: { sid: string };
-  set_session_goal: { sid: string; goal: string | null };
-  // P1-b（FR-10 V2）：命令块查询（最近 N 条旧→新；面板与交接引用块数据面）
+  session_cwd: { sid: wire.SessionId };
+  // P1-b（FR-10 V2）：命令块查询（最近 N 条旧→新）
   read_blocks: { sid: string; limit?: number };
   read_triggers: Record<string, never>;
   read_restore: Record<string, never>;
-  // 内置 Agent（接真模型轮）：模型服务配置 + 会话内对话（agent-host 宿主）
-  agent_model_get: Record<string, never>;
-  agent_model_set: { provider: string; baseUrl: string | null; model: string; apiKey: string | null };
-  agent_send: { sid: string; text: string };
-  agent_cancel: { sid: string };
-  agent_cancel_model: { sid: string };
-  agent_history: { sid: string };
   save_triggers: { rules: wire.TriggerRule[] };
-  list_approvals: { pendingOnly: boolean };
-  decide_approval: { id: string; decision: "approve" | "deny" | "edit"; edited?: string | null };
-  // 「批准并记住」（审批减摩擦①）：ttlMinutes（精确记忆）或 pattern（持久放行）二选一
-  remember_approval: { id: string; ttlMinutes?: number | null; pattern?: string | null };
-  // ② 自主模式：按 Agent 开/关（人类专属）；ttlMinutes=null/undefined=手动关才失效
-  set_autonomy: { agentId: string; enable: boolean; ttlMinutes?: number | null };
-  autonomy_list: undefined;
-  // ④ 记录审计：时间线查询（人类全量视角）+ 明文导出（落点固定 records-export/）
-  query_records: { filter?: Partial<wire.RecordsQuery> };
-  export_records: { filter?: Partial<wire.RecordsQuery> };
-  // R41（§6.6）：过滤面全量过桥。sid=null → 全部会话；actor_kind ∈ {human, agent}；
-  // action 精确匹配动作名；beforeSeq 供「加载更早」按 seq 游标翻页（连续，不重不漏）。
-  audit_query: {
-    sid: string | null;
-    limit: number;
-    actorKind?: string | null;
-    action?: string | null;
-    beforeSeq?: number | null;
-  };
-  issue_agent: { id: string; label: string; expires_days?: number | null };
-  revoke_agent: { id: string };
-  mcp_status: undefined;
   pending_host_keys: undefined;
   decide_host_key: { id: string; accept: boolean };
   pending_auth_prompts: undefined;
@@ -293,37 +254,12 @@ interface CmdRet {
   updater_info: wire.UpdaterInfo;
   updater_install: boolean;
   read_self_metrics: wire.SelfMetrics | null;
-  set_control: wire.TakeoverReport;
-  delegate_session: void;
   shell_capability: wire.ShellCapability;
-  collab_status: wire.CollabStatus;
-  collab_disable_preview: wire.DisableImpact;
-  collab_disable: wire.DisableReport;
-  collab_enable: wire.CollabStatus;
-  session_brief: wire.SessionBrief;
-  set_session_goal: void;
+  session_cwd: string | null;
   read_blocks: wire.BlockInfo[];
   read_triggers: wire.TriggerRule[];
   read_restore: wire.RestoreEntry[];
-  // 内置 Agent（api_key 永不下发——只回 has_key 事实）
-  agent_model_get: { provider: string; base_url?: string; model: string; has_key: boolean } | null;
-  agent_model_set: void;
-  agent_send: void;
-  agent_cancel: boolean;
-  agent_cancel_model: boolean;
-  agent_history: { kind: string; data?: unknown }[];
   save_triggers: wire.TriggerRule[];
-  list_approvals: wire.ApprovalItem[];
-  decide_approval: void;
-  remember_approval: string[];
-  set_autonomy: void;
-  autonomy_list: wire.AutonomyGrant[];
-  query_records: wire.ActionRecord[];
-  export_records: { count: number; path: string };
-  audit_query: wire.AuditPage;
-  issue_agent: string;
-  revoke_agent: void;
-  mcp_status: wire.McpStatus;
   pending_host_keys: wire.PendingHostKey[];
   decide_host_key: void;
   pending_auth_prompts: wire.PendingAuthPrompt[];

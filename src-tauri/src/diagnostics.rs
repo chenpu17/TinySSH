@@ -5,7 +5,7 @@
 
 use crate::{human, ApiState, CmdResult, WireError};
 use core_session::SessionManager;
-use session_api::{AuditFilter, SessionApi};
+use session_api::SessionApi;
 
 // ---- 诊断包导出（export_diagnostics）：供用户报障的脱敏文本包 ----
 
@@ -81,13 +81,10 @@ struct DiagFacts {
     arch: &'static str,
     uptime: std::time::Duration,
     session_count: usize,
-    audit_total: i64,
-    audit_latest: Option<chrono::DateTime<chrono::Utc>>,
     log_tail: Option<String>,
 }
 
-/// 渲染诊断包文本：每段中文小标题；审计只出条数与最近时间戳（绝无记录正文）；
-/// 日志只出尾部纯文本（≤64KB）。
+/// 渲染诊断包文本：每段中文小标题；日志只出尾部纯文本（≤64KB）。
 fn render_diagnostics(f: &DiagFacts, generated_at: chrono::DateTime<chrono::Utc>) -> String {
     let secs = f.uptime.as_secs();
     let uptime = if secs >= 3600 {
@@ -104,7 +101,7 @@ fn render_diagnostics(f: &DiagFacts, generated_at: chrono::DateTime<chrono::Utc>
         generated_at.format("%Y-%m-%d %H:%M:%S UTC")
     ));
     out.push_str(
-        "说明：本文件仅含版本/环境/运行概况与会话日志尾部，不含凭据、主机地址、\n主机名、用户名、设置值，也不含任何审计记录正文。\n",
+        "说明：本文件仅含版本/环境/运行概况与会话日志尾部，不含凭据、主机地址、\n主机名、用户名或设置值。\n",
     );
     out.push_str("\n【应用版本】\n");
     out.push_str(&format!("- 应用版本：{}\n", f.version));
@@ -116,15 +113,6 @@ fn render_diagnostics(f: &DiagFacts, generated_at: chrono::DateTime<chrono::Utc>
     out.push_str(&format!("- 自本次启动已运行：{uptime}\n"));
     out.push_str("\n【当前会话数量】\n");
     out.push_str(&format!("- 当前会话数量：{}\n", f.session_count));
-    out.push_str("\n【审计概况（仅条数与最近时间戳，不含任何记录内容）】\n");
-    out.push_str(&format!("- 审计记录总条数：{}\n", f.audit_total));
-    match f.audit_latest {
-        Some(ts) => out.push_str(&format!(
-            "- 最近一条记录时间：{}\n",
-            ts.format("%Y-%m-%d %H:%M:%S UTC")
-        )),
-        None => out.push_str("- 最近一条记录时间：无\n"),
-    }
     out.push_str("\n【会话日志尾部（纯文本，最多 64KB；不含日志文件路径与文件名）】\n");
     match &f.log_tail {
         Some(tail) => {
@@ -161,22 +149,6 @@ pub(crate) async fn export_diagnostics(
             log_paths.push(std::path::PathBuf::from(p));
         }
     }
-    // limit=1：total 是全量计数（不随 limit 缩水），events[0] 即最近一条——
-    // 只要汇总面（条数+最近时间戳），绝不取记录正文
-    let (audit_total, audit_latest) = match state
-        .api
-        .query_audit(
-            &human(),
-            AuditFilter {
-                limit: 1,
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        Ok(page) => (page.total, page.events.first().map(|e| e.ts)),
-        Err(_) => (0, None), // 审计读不出不阻断导出，如实计 0
-    };
     let facts = DiagFacts {
         version: app.package_info().version.to_string(),
         build_time: env!("TINYSSH_BUILD_TIME").to_string(),
@@ -184,8 +156,6 @@ pub(crate) async fn export_diagnostics(
         arch: std::env::consts::ARCH,
         uptime: APP_STARTED.get_or_init(std::time::Instant::now).elapsed(),
         session_count: sessions.len(),
-        audit_total,
-        audit_latest,
         log_tail: collect_log_tail(&log_paths),
     };
     let body = render_diagnostics(&facts, chrono::Utc::now());
@@ -202,7 +172,6 @@ pub(crate) async fn export_diagnostics(
 #[cfg(test)]
 mod diagnostics_tests {
     use super::{utf8_tail, DiagFacts, DIAG_LOG_TAIL_CAP};
-    use chrono::TimeZone;
 
     /// UTF-8 安全尾部截断：多字节字符不撕半截；不超 cap；小输入原样返回。
     #[test]
@@ -230,8 +199,6 @@ mod diagnostics_tests {
             arch: "x86_64",
             uptime: std::time::Duration::from_secs(3723),
             session_count: 2,
-            audit_total: 123,
-            audit_latest: Some(chrono::Utc.with_ymd_and_hms(2026, 10, 23, 8, 0, 0).unwrap()),
             log_tail: Some("例：某段会话输出文本\n".into()),
         };
         let out = super::render_diagnostics(&facts, chrono::Utc::now());
@@ -240,7 +207,6 @@ mod diagnostics_tests {
             "【操作系统与架构】",
             "【本次运行时长】",
             "【当前会话数量】",
-            "【审计概况",
             "【会话日志尾部",
         ] {
             assert!(out.contains(title), "缺小标题：{title}");
@@ -251,18 +217,12 @@ mod diagnostics_tests {
         assert!(out.contains("x86_64"));
         assert!(out.contains("1小时2分3秒"));
         assert!(out.contains("当前会话数量：2"));
-        assert!(out.contains("审计记录总条数：123"));
-        assert!(out.contains("2026-10-23 08:00:00 UTC"));
         assert!(out.contains("例：某段会话输出文本"));
-        // 无日志 / 审计为空的兜底文案
         let empty = DiagFacts {
             log_tail: None,
-            audit_total: 0,
-            audit_latest: None,
             ..facts
         };
         let out2 = super::render_diagnostics(&empty, chrono::Utc::now());
         assert!(out2.contains("没有已落盘的会话日志"));
-        assert!(out2.contains("最近一条记录时间：无"));
     }
 }

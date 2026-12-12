@@ -134,10 +134,6 @@ export const IconRefresh = (p: IconProps) => (
   <Svg {...p}><path d="M3 12a9 9 0 0 1 15-6.7L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-15 6.7L3 16" /><path d="M3 21v-5h5" /></Svg>
 );
 
-export const IconInbox = (p: IconProps) => (
-  <Svg {...p}><polyline points="22 12 16 12 14 15 10 15 8 12 2 12" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /></Svg>
-);
-
 export const IconClock = (p: IconProps) => (
   <Svg {...p}><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></Svg>
 );
@@ -181,37 +177,6 @@ export const IconServer = (p: IconProps) => (
   </Svg>
 );
 
-// Agent 对话视图（lucide bot 同形：头身一体 + 双眼 + 天线）
-export const IconBot = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M12 8V4H8" /><rect x="4" y="8" width="16" height="12" rx="2" />
-    <line x1="9" y1="13" x2="9.01" y2="13" /><line x1="15" y1="13" x2="15.01" y2="13" />
-    <line x1="9" y1="17" x2="15" y2="17" />
-  </Svg>
-);
-
-// 协作（lucide users 同形）
-export const IconUsers = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" />
-    <path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" />
-  </Svg>
-);
-
-// 端口转发（lucide shuffle 同形）
-export const IconShuffle = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.8-1.1 2-1.7 3.3-1.7H22" />
-    <path d="m18 2 4 4-4 4" /><path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2" />
-    <path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8" /><path d="m18 14 4 4-4 4" />
-  </Svg>
-);
-
-// 活动记录（lucide rows 同形）
-export const IconRows = (p: IconProps) => (
-  <Svg {...p}><rect x="3" y="3" width="18" height="18" rx="2" /><line x1="3" y1="9" x2="21" y2="9" /><line x1="3" y1="15" x2="21" y2="15" /></Svg>
-);
-
 // 命令块（lucide layers 同形：三层堆叠）
 export const IconBlocks = (p: IconProps) => (
   <Svg {...p}>
@@ -248,7 +213,7 @@ export const IconEyeOff = (p: IconProps) => (
 // 方向箭头、关闭、复制等通用语义词仍复用；领域入口和具体动作必须有稳定、
 // 互不混淆的识别点。全部沿用上方 Svg 的 24×24 / 2px / 圆角描边规格。
 
-// 设置分类：外观 / 快捷键 / 输出触发器 / 凭据 / Agent 接入 / 记录审计 / 关于
+// 设置分类：外观 / 快捷键 / 输出触发器 / 凭据 / 关于
 export const IconPalette = (p: IconProps) => (
   <Svg {...p}>
     <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
@@ -274,20 +239,6 @@ export const IconKeyRound = (p: IconProps) => (
   <Svg {...p}>
     <path d="M21.5 2 19 4.5" /><path d="m15.5 7.5 3 3L22 7l-3-3" />
     <path d="m15 9-5.5 5.5" /><circle cx="7" cy="17" r="5" />
-  </Svg>
-);
-
-export const IconPlug = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M12 22v-5" /><path d="M9 8V2" /><path d="M15 8V2" />
-    <path d="M18 8v5a6 6 0 0 1-6 6 6 6 0 0 1-6-6V8Z" />
-  </Svg>
-);
-
-export const IconHistory = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" />
-    <path d="M12 7v5l3 2" />
   </Svg>
 );
 
@@ -324,14 +275,7 @@ export const IconTmux = (p: IconProps) => (
   </Svg>
 );
 
-// 多主机编排 / 端口转发：节点分发与端点路径各司其职，不再共用 shuffle
-export const IconNetwork = (p: IconProps) => (
-  <Svg {...p}>
-    <rect x="9" y="2" width="6" height="6" rx="1" />
-    <rect x="2" y="16" width="6" height="6" rx="1" /><rect x="16" y="16" width="6" height="6" rx="1" />
-    <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3M12 12V8" />
-  </Svg>
-);
+// 端口转发
 
 export const IconRoute = (p: IconProps) => (
   <Svg {...p}>

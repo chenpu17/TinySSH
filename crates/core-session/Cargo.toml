@@ -16,9 +16,6 @@ session-api = { workspace = true }
 term-core = { workspace = true }
 transport-ssh = { workspace = true }
 tinyssh-platform-api = { workspace = true }
-tinyssh-approval = { workspace = true }
-tinyssh-audit = { workspace = true }
-tinyssh-records = { workspace = true }
 tinyssh-vault = { workspace = true }
 zeroize = { workspace = true }
 tokio = { workspace = true }

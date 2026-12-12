@@ -9,15 +9,9 @@ members = [
     "crates/platform-api",
     "crates/platform-android",
     "crates/term-core",
-    "crates/approval",
-    "crates/audit",
     "crates/vault",
-    "crates/records",
-    "crates/mcp-server",
-    "crates/shim",
     "crates/cli",
     "crates/testbed",
-    "crates/agent-host",
 ]
 default-members = [
     "src-tauri",
@@ -28,15 +22,9 @@ default-members = [
     "crates/platform-api",
     "crates/platform-android",
     "crates/term-core",
-    "crates/approval",
-    "crates/audit",
     "crates/vault",
-    "crates/records",
-    "crates/mcp-server",
-    "crates/shim",
     "crates/cli",
     "crates/testbed",
-    "crates/agent-host",
 ]
 # src-tauri 作为独立 member 加入（见 src-tauri/Cargo.toml），此处不列出以避免
 # 未安装前端依赖时阻塞 workspace 命令；src-tauri/Cargo.toml 自身声明 workspace = true。
@@ -58,14 +46,8 @@ transport-pty = { path = "crates/transport-pty" }
 tinyssh-platform-api = { path = "crates/platform-api" }
 tinyssh-platform-android = { path = "crates/platform-android" }
 term-core = { path = "crates/term-core" }
-tinyssh-approval = { path = "crates/approval" }
-tinyssh-audit = { path = "crates/audit" }
 tinyssh-vault = { path = "crates/vault" }
-tinyssh-records = { path = "crates/records" }
-tinyssh-mcp-server = { path = "crates/mcp-server" }
-tinyssh-shim = { path = "crates/shim" }
 tinyssh-testbed = { path = "crates/testbed" }
-tinyssh-agent-host = { path = "crates/agent-host" }
 
 # 异步与基础
 tokio = { version = "1", features = ["full"] }
@@ -90,8 +72,6 @@ portable-pty = "0.9"
 
 # 终端语义层
 alacritty_terminal = "0.26"
-tree-sitter = "0.25"
-tree-sitter-bash = "0.25"
 regex = "1"
 encoding_rs = "0.8"
 
@@ -108,12 +88,8 @@ sha2 = "0.10"
 hex = "0.4"
 base64 = "0.22"
 
-# HTTP / MCP（版本门限：rmcp >= 2.0.0，见 L0 §4）
-rmcp = { version = "3", features = ["server", "client", "transport-streamable-http-server", "transport-streamable-http-client", "transport-streamable-http-client-reqwest", "transport-child-process"] }
-axum = "0.8"
-tower = "0.5"
+# HTTP（更新检查与按需下载助手）
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-http = "1"
 
 # 通用工具
 uuid = { version = "1", features = ["v4"] }

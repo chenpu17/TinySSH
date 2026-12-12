@@ -2,14 +2,12 @@
 // 「这个重连好了也一直在显示，占用显示空间」。此前横幅把标签条与终端整体压矮
 // 27px，直到用户提交第一条命令才让位。断言面：
 //   ① 进入重确认后页面没有重确认横幅，标签条与终端顶边不动（无压矮、无重排）；
-//   ② 进入的那一拍弹一条 toast（文案同原横幅，含 Agent 暂停说明），随后自动消失；
+//   ② 进入的那一拍弹一条 toast（文案同原横幅），随后自动消失；
 //   ③ 状态全程可见：标签琥珀点 + 工具栏状态胶囊「已重连 · 待核实」，title 为同一句；
-//   ④ 终端回车提交后转回「已连接」，胶囊 title 清空；再次重连会再弹一次（每轮一次）；
-//   ⑤ 人类掌控的会话文案不带「Agent 已暂停」。
+//   ④ 终端回车提交后转回「已连接」，胶囊 title 清空；再次重连会再弹一次（每轮一次）。
 
 const SID = "s-demo-0001";
 const NOTE = "已重连；旧现场待核实——你可以继续操作";
-const AGENT_TAIL = "；Agent 已暂停（普通变更仍受限）";
 const CLS = ["ok", "warn", "err", "dim"];
 
 const stateOf = (page) => page.evaluate(({ sid, cls }) => {
@@ -77,8 +75,6 @@ module.exports = {
     const base = await stateOf(page);
     ck.eq("前置：prod-1 为活动会话且已连接", base.dot, "ok");
     ck.eq("前置：没有重确认 toast", (await noticeToasts(page)).length, 0);
-    ck.check("前置：prod-1 由 Agent 掌控（工具栏有「接管」钮）", await page.evaluate(() =>
-      !!document.querySelector('.session-toolbar button[title^="接管会话："]')));
 
     // ---- 第 1 轮：自动重连第 1 次成功 → Reconfirming ----
     await drop(page);
@@ -92,11 +88,11 @@ module.exports = {
     ck.eq("终端顶边不动（不重排）", settled.termTop, base.termTop);
     ck.eq("标签状态点为琥珀 warn", settled.dot, "warn");
     ck.eq("工具栏胶囊为 warn 色", settled.chipCls, "warn");
-    ck.eq("胶囊 title 是完整说明（Agent 掌控时点名 Agent 暂停）", settled.chipTitle, NOTE + AGENT_TAIL + "。");
+    ck.eq("胶囊 title 是完整说明", settled.chipTitle, NOTE + "。");
 
     const toasts = await noticeToasts(page);
     ck.eq("进入重确认的那一拍弹一条说明 toast", toasts.length, 1);
-    ck.eq("toast 文案同原横幅（含 Agent 暂停说明）", toasts[0]?.text ?? null, NOTE + AGENT_TAIL + "。");
+    ck.eq("toast 文案同原横幅", toasts[0]?.text ?? null, NOTE + "。");
     ck.check("toast 为 info 级（不是错误红）", !!toasts[0] && toasts[0].cls.includes("toast info") && !toasts[0].cls.includes("err"),
       JSON.stringify(toasts));
     ck.check("toast 带 ✕ 可手动关掉", !!toasts[0]?.closable);
@@ -123,7 +119,7 @@ module.exports = {
     await page.waitForTimeout(300);
     const again = await noticeToasts(page);
     ck.eq("再次重连再弹一次说明 toast", again.length, 1);
-    ck.eq("第 2 轮 toast 文案不变", again[0]?.text ?? null, NOTE + AGENT_TAIL + "。");
+    ck.eq("第 2 轮 toast 文案不变", again[0]?.text ?? null, NOTE + "。");
     // 切走再切回：同一轮重确认里不重复弹（只认状态迁移的那一拍）
     await page.evaluate(() => document.querySelector('.tab[data-sid="s-demo-0002"]')?.click());
     await page.waitForTimeout(400);
@@ -133,25 +129,5 @@ module.exports = {
     await focusTerm(page);
     await page.keyboard.press("Enter");
     ck.eq("第 2 轮回车后标签变绿", (await pollFor(page, (s) => s.dot === "ok")).dot, "ok");
-
-    // ---- 人类掌控的会话：文案不带 Agent 暂停 ----
-    await page.waitForTimeout(600);
-    await page.evaluate((sid) => window.__demoInvoke("set_control", { sid, owner: "Human" }), SID);
-    // 控制权经列表轮询（3s）进界面：等「接管」钮撤掉再断线
-    let handoverSeen = false;
-    for (let i = 0; i < 50 && !handoverSeen; i++) {
-      handoverSeen = await page.evaluate(() => !document.querySelector('.session-toolbar button[title^="接管会话："]'));
-      if (!handoverSeen) await page.waitForTimeout(100);
-    }
-    ck.check("前置：控制权已交到人类（「接管」钮撤掉）", handoverSeen);
-    await drop(page);
-    const human = await pollFor(page, (s) => !!s.chip?.includes("已重连 · 待核实"));
-    ck.eq("人类掌控：胶囊 title 不带 Agent 暂停", human.chipTitle, NOTE + "。");
-    await page.waitForTimeout(300);
-    const humanToasts = await noticeToasts(page, NOTE + "。");
-    ck.eq("人类掌控：toast 文案不带 Agent 暂停", humanToasts.length, 1);
-    await focusTerm(page);
-    await page.keyboard.press("Enter");
-    ck.eq("第 3 轮回车后标签变绿", (await pollFor(page, (s) => s.dot === "ok")).dot, "ok");
   },
 };

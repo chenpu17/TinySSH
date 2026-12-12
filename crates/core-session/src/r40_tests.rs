@@ -178,15 +178,11 @@ fn mgr() -> Arc<SessionManager> {
     }
     let dir = std::env::temp_dir().join(format!("r40-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    let m = SessionManager::open(&dir.join("t.db")).unwrap();
-    // C9（R43）：新装默认关闭协作；本组用例模拟「已启用协作的既有安装」，显式开 admission 门。
-    *m.center.collab.lock().unwrap() = CollabGate::new(true);
-    m
+    SessionManager::open(&dir.join("t.db")).unwrap()
 }
 
 fn mk_handle(
     center: Arc<ApprovalCenter>,
-    owner: ControlOwner,
     ch: Arc<R40Channel>,
 ) -> Arc<SessionHandle> {
     let host = Host {
@@ -217,7 +213,6 @@ fn mk_handle(
         ch,
         screen,
         center,
-        owner,
     )
 }
 
@@ -241,7 +236,7 @@ async fn r40_human_start_list_stop() {
     let ch = Arc::new(R40Channel::new(vec![]));
     register(
         &m,
-        mk_handle(m.center.clone(), ControlOwner::Human, ch.clone()),
+        mk_handle(m.center.clone(), ch.clone()),
     );
     let human = Actor::Human;
     let fid = m
@@ -272,19 +267,6 @@ async fn r40_human_start_list_stop() {
         .await
         .unwrap()
         .is_empty());
-    // 审计：forward_start/forward_stop 各一
-    let evs = m
-        .center
-        .audit
-        .query(&AuditFilter {
-            limit: 50,
-            ..Default::default()
-        })
-        .map(|p| p.events)
-        .unwrap_or_default();
-    let acts: Vec<String> = evs.into_iter().map(|e| e.action).collect();
-    assert!(acts.iter().any(|a| a == "forward_start"), "{acts:?}");
-    assert!(acts.iter().any(|a| a == "forward_stop"), "{acts:?}");
 }
 
 /// §6.6：非回环监听**放行**（地址是显式字段；「主动选择」由 FE 把关）——核心不再拒。
@@ -294,7 +276,7 @@ async fn r40_non_loopback_allowed() {
     let ch = Arc::new(R40Channel::new(vec![]));
     register(
         &m,
-        mk_handle(m.center.clone(), ControlOwner::Human, ch.clone()),
+        mk_handle(m.center.clone(), ch.clone()),
     );
     let human = Actor::Human;
     let fid = m
@@ -317,7 +299,7 @@ async fn r40_port_conflict_field_error() {
     let ch = Arc::new(R40Channel::new(vec![8080]));
     register(
         &m,
-        mk_handle(m.center.clone(), ControlOwner::Human, ch.clone()),
+        mk_handle(m.center.clone(), ch.clone()),
     );
     let human = Actor::Human;
     let err = m
@@ -348,7 +330,7 @@ async fn r40_target_field_error() {
     let ch = Arc::new(R40Channel::new(vec![]));
     register(
         &m,
-        mk_handle(m.center.clone(), ControlOwner::Human, ch.clone()),
+        mk_handle(m.center.clone(), ch.clone()),
     );
     let human = Actor::Human;
     let err = m
@@ -367,7 +349,7 @@ async fn r40_stop_unknown_then_retry() {
     let ch = Arc::new(R40Channel::new(vec![]));
     register(
         &m,
-        mk_handle(m.center.clone(), ControlOwner::Human, ch.clone()),
+        mk_handle(m.center.clone(), ch.clone()),
     );
     let human = Actor::Human;
     let e = m
@@ -401,7 +383,7 @@ async fn r40_close_impact_count() {
     let ch = Arc::new(R40Channel::new(vec![]));
     register(
         &m,
-        mk_handle(m.center.clone(), ControlOwner::Human, ch.clone()),
+        mk_handle(m.center.clone(), ch.clone()),
     );
     let human = Actor::Human;
     for (i, p) in [7001u16, 7002, 7003].iter().enumerate() {
@@ -418,29 +400,6 @@ async fn r40_close_impact_count() {
         m.list_forwards(&human, "s-r40".into()).await.unwrap().len(),
         3
     );
-}
-
-/// §6.6/接管主权：Agent 在人类接管期不得新开隧道（与 exec 同语义）。
-#[tokio::test]
-async fn r40_agent_takeover_rejected() {
-    let m = mgr();
-    let ch = Arc::new(R40Channel::new(vec![]));
-    register(
-        &m,
-        mk_handle(m.center.clone(), ControlOwner::Human, ch.clone()),
-    );
-    let agent = Actor::Agent {
-        client_id: "mcp-1".into(),
-    };
-    let e = m
-        .start_forward(
-            &agent,
-            "s-r40".into(),
-            local("127.0.0.1", 8080, "10.0.0.5", 80),
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(e, Error::ControlTakenByHuman), "{e:?}");
 }
 
 /// §6.6：未注册会话 → SessionNotFound（两入口一致）。

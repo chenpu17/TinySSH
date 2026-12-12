@@ -1,5 +1,5 @@
 // 悬停特异度修复的数据级验证：逐个真实 hover（CDP 驱动），断言计算背景色 ≠ --accent-hover。
-// 覆盖：collab-badge / hb-settings / tab-x / tab-split / tab-scroll / tools-menu 项 / sftp-crumb / hb-tag
+// 覆盖：hb-settings / tab-x / tab-split / tab-scroll / tools-menu 项 / sftp-crumb / hb-tag
 const { freshContext, openDemo } = require("./harness.cjs");
 
 (async () => {
@@ -37,7 +37,6 @@ const { freshContext, openDemo } = require("./harness.cjs");
     await page.waitForTimeout(60);
   };
 
-  await probe("collab-badge", ".collab-badge");
   await probe("hb-settings", ".hb-settings");
   await probe("tab-x（首个标签关闭钮）", ".tab .tab-x");
   await probe("tab-split（首个标签分屏钮）", ".tab .tab-split");

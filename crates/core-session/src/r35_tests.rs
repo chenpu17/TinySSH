@@ -305,7 +305,6 @@ fn mk_sess(
         c.clone(),
         screen,
         center,
-        ControlOwner::Agent,
     );
     (h, c)
 }

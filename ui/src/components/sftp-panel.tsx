@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke, inTauri } from "../adapter/bridge";
 import * as clipboard from "@tauri-apps/plugin-clipboard-manager";
-import type { CollisionDecision, DirEntryS, SessionBrief as Brief } from "../adapter/wire";
+import type { CollisionDecision, DirEntryS } from "../adapter/wire";
 import { fmtBytes, dateLocale, isImeComposing, friendlyError, type TransferCard } from "../app-data";
 import { t } from "../i18n";
 import { clampIntoView } from "./ctx-menus";
@@ -37,7 +37,7 @@ function copyText(text: string): Promise<void> {
 
 interface FilesPanelProps {
   sid: string | null;
-  brief: Brief | null;
+  cwd: string | null;
   /** 当前会话是否可操作；false=已断开——列表是断线前快照，要明说而不是让用户点空 */
   connected?: boolean;
   sftpWrapRef: { current: HTMLDivElement | null };
@@ -92,7 +92,7 @@ interface FilesPanelProps {
 }
 
 export function FilesPanel({
-  sid, brief, connected = true, sftpWrapRef, sftpCrumbsRef, sftpListRef, sftpAnchorRef, sftpPathRef, pushToast,
+  sid, cwd, connected = true, sftpWrapRef, sftpCrumbsRef, sftpListRef, sftpAnchorRef, sftpPathRef, pushToast,
   sftpPath, sftpPathInput, sftpEntries, sftpLoading, sftpErr, sftpSel,
   sftpHist, sftpFwd, sftpCursor, sftpEditPath, sftpFilter, sftpShowHidden,
   sftpSaveAs, sftpSort, sftpShown, sftpListW, byPathOpen, downloadPath,
@@ -136,8 +136,8 @@ export function FilesPanel({
                     disabled={!sftpPath || sftpLoading} onClick={() => void loadDir(sftpPath)}
                   ><IconRefresh size={13} /></button>
                   <button className="ghost" title={t("定位到终端目录（显式定位；不执行 cd，不自动跟随 shell）")} aria-label={t("定位到终端目录")}
-                    disabled={!brief?.cwd || sftpPath === brief.cwd}
-                    onClick={() => brief?.cwd && void navigateTo(brief.cwd)}
+                    disabled={!cwd || sftpPath === cwd}
+                    onClick={() => cwd && void navigateTo(cwd)}
                   ><IconLocateFixed size={13} /></button>
                   <button className={"ghost" + (mkdirOpen ? " ts-open" : "")} title={t("新建文件夹（在当前目录；同名条目已存在会被拒绝，不覆盖）")} aria-label={t("新建文件夹")}
                     data-testid="sftp-mkdir-btn" aria-pressed={mkdirOpen}

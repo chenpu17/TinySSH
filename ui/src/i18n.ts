@@ -66,94 +66,17 @@ const EN: Record<string, string> = {
   "终端": "Terminal",
   "粘贴 · 复制 · 通知": "Paste · copy · notifications",
   "输出触发器": "Output triggers",
-  "输出正则 → 通知 / 键序": "Output regex → notify / keys",
+  "输出正则 → 通知": "Output regex → notify",
   "凭据": "Credentials",
   "密钥与口令": "Keys and passphrases",
-  "Agent 接入": "Agent access",
-  "MCP 协作": "MCP collaboration",
-  "记录审计": "Records & audit",
-  "时间线 · 导出": "Timeline · export",
   "关于": "About",
   "版本与数据": "Version & data",
 
-  // —— app-data：审计动作（活动记录/记录时间线/事件类型筛选） ——
-  "连接主机": "Connect host",
-  "断开会话": "Close session",
-  "重连会话": "Reconnect session",
-  "注入 Shell 集成": "Inject shell integration",
-  "保存主机": "Save host",
-  "删除主机": "Delete host",
-  "添加凭据": "Add credential",
-  "删除凭据": "Delete credential",
-  "执行命令": "Run command",
-  "中断命令": "Interrupt command",
-  "拦截危险命令": "Block dangerous command",
-  "发送按键": "Send keys",
-  "请求审批": "Approval requested",
-  "审批决定": "Approval decision",
-  "拒绝审批": "Approval denied",
-  "作废审批": "Approval voided",
-  "接管会话": "Take over session",
-  "交还会话": "Hand back session",
-  "传输完成": "Transfer done",
-  "传输作废": "Transfer voided",
-  "传输失败": "Transfer failed",
-  "启动端口转发": "Start port forward",
-  "停止端口转发": "Stop port forward",
-  "请求认证输入": "Auth input requested",
-  "应答认证输入": "Auth input answered",
-  "请求指纹确认": "Host-key confirm requested",
-  "指纹确认决定": "Host-key decision",
-  "信任主机指纹": "Host key trusted",
-  "拒绝主机指纹": "Host key rejected",
-  "委托会话": "Session delegated",
-  "停止重连": "Stop reconnecting",
-  "审批超时": "Approval timeout",
-  "停用协作": "Disable collaboration",
-  "停用协作失败": "Disable collaboration failed",
-  "连接失败": "Connection failed",
-  "取消连接": "Connection cancelled",
-  "取消连接（会话已闭）": "Connection cancelled (session closed)",
-  "取消连接收尾失败": "Connection cancel cleanup failed",
-  "转发监听失败": "Forward listen failed",
-  "收藏主机": "Favorite host",
-  "认证失败": "Authentication failed",
-  "上传文件": "Upload file",
-  "下载文件": "Download file",
-  "查看文件信息": "Stat file",
-  "取消传输": "Cancel transfer",
-  "重试传输": "Retry transfer",
-  "传输中断": "Transfer interrupted",
-  "查看传输列表": "List transfers",
-  "传输冲突决定": "Transfer conflict decision",
-  "冲突决定被拒": "Conflict decision rejected",
-  "传输结果未知": "Transfer outcome unknown",
-  "传输结果已核实": "Transfer outcome verified",
-  "传输结果复检": "Transfer outcome re-verified",
-  "重启恢复传输完成": "Transfer restored after restart",
-  "传输发布被阻": "Transfer publish blocked",
-  "临时文件清理失败": "Temp file cleanup failed",
-  "更新/清除任务目标": "Update/clear task goal",
-  "清除任务目标": "Clear task goal",
-  "更新任务目标": "Update task goal",
-  "作废审批（接管）": "Approval voided (takeover)",
-  "作废审批（会话关闭）": "Approval voided (session closed)",
-  "批准（编辑后）": "Approved (edited)",
-  "批准": "Approve",
-
-  // —— app-data：状态/相位/审批/退出码 ——
+  // —— app-data：状态/相位/退出码 ——
   "连接中…": "Connecting…",
   "等待指纹确认": "Waiting for host-key confirmation",
   "认证中…": "Authenticating…",
   "等待验证码": "Waiting for verification code",
-  "✓ 批准": "✓ Approved",
-  "✓ 批准（编辑后）": "✓ Approved (edited)",
-  "✕ 拒绝": "✕ Denied",
-  "⏱ 超时未审": "⏱ Timed out",
-  "⊘ 已作废（接管/会话关闭）": "⊘ Voided (takeover/close)",
-  "已核实": "Verified",
-  "需复核": "Needs recheck",
-  "未观测": "Not observed",
   "成功": "Success",
   "Ctrl+C 中断": "Interrupted (Ctrl+C)",
   "已结束（退出码未知）": "Finished (exit code unknown)",
@@ -164,9 +87,6 @@ const EN: Record<string, string> = {
   "重确认": "Re-confirming",
   "已重连 · 待核实": "Reconnected · verifying",
   "已断开": "Disconnected",
-  "已停止（exit {0}）": "Stopped (exit {0})",
-  "升级后仍未停止": "Still not stopped after upgrade",
-  "升级后停止": "Stopped after upgrade",
 
   // —— app-data：friendlyError（后端错误 → 人话） ——
   "凭据仍被 {0} 台主机使用（{1}）——请先为这些主机改绑凭据或删除主机":
@@ -263,8 +183,8 @@ const EN: Record<string, string> = {
   // —— 设置面板：终端行为 ——
   "终端行为": "Terminal behavior",
   "多行粘贴保护": "Multi-line paste guard",
-  "内容含换行且远端未开启 bracketed paste 时，先预览确认再发送，防止把本地多行文本误当命令流灌进远端；内容命中危险形态（如 rm -rf /、mkfs、dd 覆写块设备——与 Agent 审批同一张内置规则表）时同样先确认。关闭后立即发送。":
-    "When content has newlines and the remote lacks bracketed paste, preview and confirm before sending, so local multi-line text isn't dumped into the remote as a command stream; dangerous patterns (rm -rf /, mkfs, dd over block devices — same built-in rule table as agent approvals) also confirm first. Off = send immediately.",
+  "内容含换行且远端未开启 bracketed paste 时，先预览确认再发送，防止把本地多行文本误当命令流灌进远端；内容命中内置危险命令形态（如 rm -rf /、mkfs、dd 覆写块设备）时同样先确认。关闭后立即发送。":
+    "When content has newlines and the remote lacks bracketed paste, preview and confirm before sending, so local multi-line text isn't dumped into the remote as a command stream; built-in dangerous patterns (rm -rf /, mkfs, dd over block devices) also confirm first. Off = send immediately.",
   "选中即复制": "Copy on select",
   "划选终端文字立即写入系统剪贴板（PuTTY/Xshell 惯例，默认关）；关闭后用 ⌘C 或右键「复制」。":
     "Selecting terminal text copies it to the system clipboard (PuTTY/Xshell convention, off by default); when off use ⌘C or right-click \"Copy\".",
@@ -343,8 +263,8 @@ const EN: Record<string, string> = {
 
   // —— 设置面板：输出触发器 ——
   "载入中…": "Loading…",
-  "终端输出按完整行匹配正则（匹配前剥离颜色码；跨行不命中——如实边界）。命中「通知」= toast + 标签铃；命中「发送键序」= 建审批卡等你裁决，批准才会发送，绝不静默自动执行。键序支持转义：\\r 回车、\\n 换行、\\t 制表、\\\\ 反斜杠。同规则同会话受冷却节流（5–3600 秒）；最多 32 条。":
-    "Terminal output is matched by regex against whole lines (color codes stripped first; no cross-line matches — an honest limit). \"Notify\" = toast + tab bell; \"Send keys\" = an approval card awaits your decision, nothing is sent without approval, never silently auto-run. Keys support escapes: \\r enter, \\n newline, \\t tab, \\\\ backslash. Per rule+session cooldown (5–3600s); max 32 rules.",
+  "终端输出按完整行匹配正则（匹配前剥离颜色码；跨行不命中——如实边界）。命中「通知」= toast + 标签铃。同规则同会话受冷却节流（5–3600 秒）；最多 32 条。":
+    "Terminal output is matched by regex against whole lines (color codes stripped first; no cross-line matches — an honest limit). \"Notify\" = toast + tab bell. Per rule+session cooldown (5–3600s); max 32 rules.",
   "还没有规则——用「新增规则」建第一条。": "No rules yet — use \"Add rule\" to create the first one.",
   "规则名": "Rule name",
   "启用": "Enabled",
@@ -353,13 +273,10 @@ const EN: Record<string, string> = {
   "正则（按行匹配，如 BUILD FAILED）": "Regex (line match, e.g. BUILD FAILED)",
   "触发动作": "Trigger action",
   "动作：通知（toast + 标签铃）": "Action: notify (toast + tab bell)",
-  "动作：发送键序（需审批）": "Action: send keys (requires approval)",
-  "要发送的键序（如 y\\r）": "Keys to send (e.g. y\\r)",
   "新增规则": "Add rule",
   "保存中…": "Saving…",
   "保存": "Save",
-  "已保存 {0} 条（发送键序 {1} 条）。命中即生效；发送动作仍会建审批卡等你裁决。":
-    "Saved {0} rule(s) ({1} send-keys). Matches take effect at once; send actions still raise an approval card for you to decide.",
+  "已保存 {0} 条。命中即生效。": "Saved {0} rule(s). Matches take effect at once.",
   "读取失败时禁止保存——整表保存会用空列表覆盖已存规则。":
     "Saving is disabled when loading fails — saving the whole table would overwrite the stored rules with an empty list.",
 
@@ -401,121 +318,10 @@ const EN: Record<string, string> = {
   "删除前自动检查引用；指纹用于核对库里存的是哪把钥匙，不会出现在日志里。":
     "References are checked before deletion; the fingerprint identifies which key is stored — it never appears in logs.",
 
-  // —— 设置面板：Agent 接入 ——
-  "Agent 接入（MCP）": "Agent access (MCP)",
-  "已配置 {0}": "{0} configured",
-  "有活动请求 {0}": "{0} active requests",
-  "MCP 端点随本应用自动运行。为 Agent 签发 Token 后，它的操作请求会进入协作面板逐条审批。":
-    "The MCP endpoint runs automatically with this app. After you issue an agent token, its operation requests arrive in the collaboration panel for per-item approval.",
-  "id（如 my-codex）": "id (e.g. my-codex)",
-  "Agent id": "Agent id",
-  "名称（可选）": "Name (optional)",
-  "Agent 名称": "Agent name",
-  "Token 有效期": "Token validity",
-  "永不过期": "Never expires",
-  "{0} 天有效": "Valid {0} days",
-  "签发 Token": "Issue token",
-  "请填写 Agent id（如 my-codex）": "Enter an agent id (e.g. my-codex)",
-  "Token 已签发（{0}）——仅此一次展示": "Token issued ({0}) — shown only once",
-  "现在复制并填入 Agent 配置；关闭后无法再次查看（可吊销后重签）。":
-    "Copy it into the agent's config now; it cannot be viewed again (revoke and re-issue if lost).",
-  "复制失败——请手动选中上方 Token 复制": "Copy failed — select the token above and copy it manually",
-  "复制 Token": "Copy token",
   "已复制": "Copied",
-  "Agent Token 仍只展示这一次——关闭设置后就无法再查看（可吊销重签）。再按一次 Esc 或 ✕ 确认放弃":
-    "The agent token is shown only this once — it can't be viewed again after closing Settings (revoke and re-issue if needed). Press Esc or ✕ again to discard.",
-  "我已保存，关闭": "Saved, close",
-  " · 最近使用 {0}": " · last used {0}",
-  " · 从未使用": " · never used",
-  "最近使用 {0}": "last used {0}",
-  "从未使用": "never used",
   "未知错误": "Unknown error",
   "已取消": "Cancelled",
-  "已过期": "expired",
-  "过期 {0}": "expires {0}",
-  "立即收回该 Agent 的免逐条审批授权": "Revoke this agent's per-item approval exemption now",
-  "关闭自主": "Autonomy off",
-  "自主模式时长": "Autonomy duration",
-  "{0} 分钟": "{0} min",
-  "{0} 小时": "{0} h",
-  "手动关闭": "Manual off",
-  "确认开启？": "Confirm enable?",
-  "开启后该 Agent 的命令不再逐条审批（危险命令仍拦截、全量记录）":
-    "Once on, this agent's commands skip per-item approval (dangerous commands still blocked, everything recorded)",
-  "免逐条审批的自主运行（危险命令仍拦截、全量记录、可急停）":
-    "Autonomous operation without per-item approval (dangerous commands still blocked, fully recorded, kill switch available)",
-  "自主模式": "Autonomy",
-  "确认吊销？": "Confirm revoke?",
-  "吊销后 token 立即失效（Agent 侧报 invalid_actor）": "Revoking invalidates the token immediately (agent sees invalid_actor)",
-  "吊销": "Revoke",
-  "暂无 Agent 接入——上方表单签发 Token 即完成登记。": "No agents yet — issue a token with the form above to register one.",
-  "自主模式下的文件传输": "File transfers during autonomy",
-  "默认传输逐条审批（最保守）。打开后：自主模式在效期间的传输不再逐条弹卡——审计与记录照常，随时刻关。":
-    "By default transfers are approved one by one (most conservative). Once on: transfers during autonomy skip per-item cards — audit and records continue; toggle off anytime.",
-  "免逐条审批（点击恢复审批）": "Approval-free (click to restore approval)",
-  "逐条审批（点击改免审）": "Per-item approval (click to exempt)",
-  "端点": "Endpoint",
-  "未启动": "Not running",
-  "接入文档": "Integration doc",
-  "（把这个 URL 扔给 Agent，即可自助完成接入）": "(hand this URL to the agent and it onboards itself)",
-  "收起接入说明": "Hide setup steps",
-  "接入新 Agent": "Onboard a new agent",
-  "1. MCP 端点已随本应用自动运行（地址如上，被占自动递增，无需另起 serve）；":
-    "1. The MCP endpoint runs automatically with this app (address above; auto-increments if taken, no separate serve needed);",
-  "2. 用上方表单签发 Token（仅展示一次；也可 CLI ": "2. Issue a token with the form above (shown once; or via CLI ",
-  "）；": ");",
-  "3. 在 Agent 的 MCP 配置里填入端点与 Token：": "3. Fill the endpoint and token into the agent's MCP config:",
-  "或者更省事：把上面「接入文档」链接直接发给 Agent，它会按文档自助完成接入。只支持 stdio 的客户端用自带 shim（应用同目录）：":
-    "Or easier: send the \"integration doc\" link to the agent and it onboards itself. For stdio-only clients use the bundled shim (next to the app):",
-  "接入后，Agent 的操作请求会出现在协作面板的审批队列逐段裁决。":
-    "Once onboarded, the agent's operation requests appear in the collaboration panel's approval queue for stepwise decisions.",
-  "登记 Agent **不会**转移任何会话的控制权。要把某个会话交给 Agent，在协作面板（右缘 rail）点「交给 Agent…」并明确确认。":
-    "Registering an agent **never** transfers control of any session. To hand a session to an agent, click \"Hand to agent…\" in the collaboration panel (right-edge rail) and confirm explicitly.",
-  "停用协作…": "Disable collaboration…",
-  "协作正在停用——新 Agent 请求已被拒绝，正在收敛存量。":
-    "Collaboration is being disabled — new agent requests are rejected; existing ones are draining.",
-  "上次停用未完全收敛（协作保持封闭，新 Agent 请求仍被拒绝）——请先「重试停用收敛」，收敛后才可重新启用。":
-    "The last disable didn't fully converge (collaboration stays closed, new agent requests still rejected) — \"Retry disable convergence\" first; re-enable only after it converges.",
-  "协作已停用——MCP 端点未运行，Agent 请求一律被拒绝。要使用协作请显式启用。":
-    "Collaboration is disabled — the MCP endpoint isn't running and agent requests are all rejected. Enable it explicitly to use collaboration.",
-  "已配置的 Agent（Token 保留，重新启用后继续可用）：{0}": "Configured agents (tokens kept, usable again after re-enabling): {0}",
-  "重试停用收敛": "Retry disable convergence",
-  "启用协作": "Enable collaboration",
-
-  // —— 设置面板：模型服务/提示词技能卡 ——
-  "模型服务（内置 Agent 对话）": "Model service (built-in agent chat)",
-  "配置后左侧 Agent 视图从演练外壳切换为真实模型。agent 的 exec 等操作仍走本应用既有审批链（危险命令需人工批准）。":
-    "Once configured, the agent view on the left switches from the rehearsal shell to a real model. The agent's exec etc. still go through the app's existing approval chain (dangerous commands need human approval).",
-  "OpenAI 兼容（GLM / DeepSeek / Qwen / Kimi…）": "OpenAI-compatible (GLM / DeepSeek / Qwen / Kimi…)",
-  "base_url（可选，缺省官方端点）": "base_url (optional; official endpoint by default)",
-  "模型名（如 glm-4.7）": "Model name (e.g. glm-4.7)",
-  "已配置（重填可更换）": "Configured (re-enter to replace)",
-  "已保存（api_key 加密入库，不回显）": "Saved (api_key stored encrypted, never echoed)",
-  "提示词与技能（内置 Agent）": "Prompt & skills (built-in agent)",
-  "在内置系统提示词之上追加的组织/现场约定——不改内置安全铁律（审批/不虚构等），冲突时以铁律为准。会话助手与 Fleet 编排者各一段，保存后 agent 的下一条消息即生效。技能库供 agent 用 load_skill 工具按名加载。":
-    "Organization/engagement conventions appended on top of the built-in system prompt — the built-in safety rules (approvals, no fabrication, etc.) always win on conflict. Separate sections for the session assistant and the Fleet orchestrator; effective from the agent's next message. Skills are loaded by name via the agent's load_skill tool.",
-  "会话助手附加提示词": "Session assistant extra prompt",
-  "例如：生产库只读优先，改动先报备；机器统一 Ubuntu，用 apt 而非 yum。":
-    "e.g. Production databases are read-first; report before changes. Machines are Ubuntu — use apt, not yum.",
   "清空": "Clear",
-  "Fleet 编排者附加提示词": "Fleet orchestrator extra prompt",
-  "例如：汇总一律用表格；失败项单独列出并给复跑建议。":
-    "e.g. Summaries always as tables; list failures separately with rerun advice.",
-  "技能库（{0}/32）": "Skills ({0}/32)",
-  "暂无技能——添加后 agent 可用 load_skill 工具按名加载（名称 + 操作手册正文）。":
-    "No skills yet — added ones are loaded by name via the agent's load_skill tool (name + playbook body).",
-  "技能名（如 nginx 排障）": "Skill name (e.g. nginx troubleshooting)",
-  "技能 {0} 名称": "Skill {0} name",
-  "操作手册正文：步骤、验收标准、注意事项（agent 加载后照做）。":
-    "Playbook body: steps, acceptance criteria, caveats (the agent follows it after loading).",
-  "技能 {0} 正文": "Skill {0} body",
-  "删除技能 {0}": "Delete skill {0}",
-  "添加技能": "Add skill",
-  "保存技能库": "Save skills",
-  "技能最多 32 条": "At most 32 skills",
-  "技能名称不能为空": "Skill names cannot be empty",
-  "技能名称重复": "Duplicate skill names",
-  "已保存（{0} 条）": "Saved ({0} entries)",
 
   // —— 设置面板：关于 ——
   "（{0} 编译）": " (built {0})",
@@ -531,9 +337,8 @@ const EN: Record<string, string> = {
   "自动更新（下载并重启）": "Auto-update (download & restart)",
   "导出中…": "Exporting…",
   "导出诊断包": "Export diagnostics",
-  "版本/平台/日志尾/审计条数——不含凭据与主机信息": "Version/platform/log tail/audit counts — no credentials or host info",
+  "版本/平台/日志尾——不含凭据与主机信息": "Version/platform/log tail — no credentials or host info",
   "TinySSH v{0}——编译时间见 设置 → 关于": "TinySSH v{0} — build time under Settings → About",
-  "(同应用目录 tinyssh-mcp)": "(next to the app binary: tinyssh-mcp)",
   "凭据表单里有未提交的私钥内容——再按一次 Esc 或 ✕ 确认丢弃": "The credentials form has uncommitted private key content — press Esc or ✕ again to confirm discarding",
   "表单里有未提交的凭据（密码/私钥/口令）——再按一次 Esc 或 ✕ 确认丢弃": "The form has uncommitted credentials (password/key/passphrase) — press Esc or ✕ again to confirm discarding",
 
@@ -797,10 +602,10 @@ const EN: Record<string, string> = {
   "⚠ 危险内容粘贴到 {0}？": "⚠ Paste dangerous content into {0}?",
   "重跑多行命令到 {0}？": "Re-run multi-line command on {0}?",
   "粘贴多行内容到 {0}？": "Paste multi-line content into {0}?",
-  "重跑命令命中危险形态（与 Agent 审批同一张内置规则表）——确认后重新执行，取消则不发送任何字节。":
-    "The command hits a dangerous pattern (same built-in rule table as agent approvals) — confirm to re-run, cancel sends nothing.",
-  "粘贴内容命中危险形态（与 Agent 审批同一张内置规则表）——确认后才会发送，取消则不发送任何字节。":
-    "The content hits a dangerous pattern (same built-in rule table as agent approvals) — confirm to send, cancel sends nothing.",
+  "重跑命令命中内置危险命令形态——确认后重新执行，取消则不发送任何字节。":
+    "The command hits a built-in dangerous pattern — confirm to re-run, cancel sends nothing.",
+  "粘贴内容命中内置危险命令形态——确认后才会发送，取消则不发送任何字节。":
+    "The content hits a built-in dangerous pattern — confirm to send, cancel sends nothing.",
   "命令含多行——重跑会按行依次执行。请确认；取消则不发送任何字节。":
     "The command has multiple lines — re-run executes them one by one. Please confirm; cancel sends nothing.",
   "目标终端未开启 bracketed paste——换行会被远端立即执行。请确认内容；取消则不发送任何字节。":
@@ -1762,7 +1567,7 @@ const EN: Record<string, string> = {
   "重试失败：{0}": "Retry failed: {0}",
   "未接入会话——先连接并聚焦一台主机再拖入文件": "No session — connect to and focus a host before dropping files",
   "没有活动会话——先连接主机，再拖文件上传": "No active session — connect to a host first, then drop files to upload",
-  "无法确定远程目录（现场简报未就绪），未上传": "Remote directory unknown (brief not ready); not uploaded",
+  "无法确定远程目录（shell 集成未上报 cwd），未上传": "Remote directory unknown (shell integration did not report cwd); not uploaded",
   "{0} 个目录": "{0} directories",
   "{0} 个特殊文件": "{0} special files",
   "已开始下载 {0} 个文件；{1}不支持直接下载": "Started downloading {0} files; {1} cannot be downloaded directly",

@@ -1,12 +1,12 @@
-//! 会话简报、命令块、触发器与会话目标。
+//! 会话当前目录、命令块与输出触发器。
 
 use super::*;
 
 #[tauri::command]
-pub(crate) async fn session_brief(state: ApiState<'_>, sid: String) -> CmdResult<SessionBrief> {
+pub(crate) async fn session_cwd(state: ApiState<'_>, sid: String) -> CmdResult<Option<String>> {
     state
         .api
-        .get_session_brief(&human(), sid)
+        .session_cwd(&human(), sid)
         .await
         .map_err(WireError::from)
 }
@@ -44,19 +44,6 @@ pub(crate) async fn save_triggers(
     state
         .api
         .save_triggers(&human(), rules)
-        .await
-        .map_err(WireError::from)
-}
-
-#[tauri::command]
-pub(crate) async fn set_session_goal(
-    state: ApiState<'_>,
-    sid: String,
-    goal: Option<String>,
-) -> CmdResult<()> {
-    state
-        .api
-        .set_session_goal(&human(), sid, goal)
         .await
         .map_err(WireError::from)
 }

@@ -289,3 +289,68 @@ pub(crate) async fn sftp_mkdir(
         .await
         .map_err(WireError::from)
 }
+
+/// 上传入口：原生文件选择器（多选）。取消返回空数组。
+#[tauri::command]
+pub(crate) async fn pick_upload_files(
+    app: tauri::AppHandle,
+) -> std::result::Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = tauri_plugin_dialog::DialogExt::dialog(&app).file();
+        if !cfg!(target_os = "macos") {
+            dialog = dialog.add_filter("所有文件", &["*"]);
+        }
+        let picked = dialog.blocking_pick_files();
+        Ok(picked
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.to_string())
+            .collect())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 下载「另存为」：原生保存对话框（默认文件名/目录可给）；取消返回 None。
+#[tauri::command]
+pub(crate) async fn pick_save_file(
+    app: tauri::AppHandle,
+    default_name: String,
+    default_dir: Option<String>,
+) -> std::result::Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut b = tauri_plugin_dialog::DialogExt::dialog(&app).file();
+        b = b.set_file_name(&default_name);
+        if let Some(d) = default_dir {
+            b = b.set_directory(d);
+        }
+        Ok(b.blocking_save_file().map(|p| p.to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 批量下载选择目标目录：原生目录选择器；取消返回 None。
+#[tauri::command]
+pub(crate) async fn pick_save_dir(
+    app: tauri::AppHandle,
+    default_dir: Option<String>,
+) -> std::result::Result<Option<String>, String> {
+    #[cfg(mobile)]
+    {
+        let _ = (app, default_dir);
+        return Err("移动端暂不支持选择目录".into());
+    }
+    #[cfg(desktop)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut b = tauri_plugin_dialog::DialogExt::dialog(&app).file();
+            if let Some(d) = default_dir {
+                b = b.set_directory(d);
+            }
+            Ok(b.blocking_pick_folder().map(|p| p.to_string()))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+}

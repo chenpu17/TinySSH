@@ -78,7 +78,6 @@ module.exports = {
       };
       return {
         connect: box(connect), tmux: box(tmux), tmuxLabel: !!tmux?.querySelector(".tmux-quick-label"),
-        collabText: [...document.querySelectorAll(".tabbar-row button")].some((b) => (b.textContent ?? "").trim().startsWith("协作")),
       };
     });
     ck.check("#50 连接入口是 24×24 纯图标钮",
@@ -89,21 +88,16 @@ module.exports = {
       compact.tmux?.icon === true && compact.tmux.text === "" && !compact.tmuxLabel
       && Math.round(compact.tmux.width) === 24 && Math.round(compact.tmux.height) === 24
       && compact.tmux.padding === "0px", JSON.stringify(compact.tmux));
-    ck.check("#50 专注态不再显示「协作」文字按钮", !compact.collabText, JSON.stringify(compact));
     ck.check("tmux 快接使用带 T 的专用窗格图标", await page.evaluate(() =>
       !!document.querySelector('[data-testid="tmux-quick"] .tmux-quick-btn svg.icon-tmux')), "");
-    ck.check("专注标签条不直接显示接管/停止/协助文字按钮", await page.evaluate(() =>
-      ![...document.querySelectorAll(".tabbar-row button")]
-        .filter((b) => b.getClientRects().length > 0)
-        .some((b) => /^(接管|停止|协助)/.test((b.textContent ?? "").trim()))), "");
-    // 收起常驻文字钮不等于失去应急路径：既有命令面板在专注态仍列出同一组动作。
+    // 既有命令面板在专注态仍可用。
     await page.click('[data-testid="palette-open"]');
     await page.waitForSelector('[data-testid="palette-input"]');
-    const safetyTitles = await page.evaluate(() =>
+    const paletteTitles = await page.evaluate(() =>
       [...document.querySelectorAll(".palette-item .palette-title")].map((el) => el.textContent ?? ""));
-    ck.check("命令面板保留接管与接管并停止安全动作",
-      safetyTitles.some((x) => x.startsWith("接管（冻结 Agent"))
-      && safetyTitles.some((x) => x.startsWith("接管并停止任务")), JSON.stringify(safetyTitles.filter((x) => x.includes("接管"))));
+    ck.check("命令面板在专注态可打开并列出应用命令",
+      paletteTitles.some((x) => x.includes("专注模式")) && paletteTitles.some((x) => x.includes("打开设置")),
+      JSON.stringify(paletteTitles.slice(0, 8)));
     await page.keyboard.press("Escape");
     // 下一组是静态细框断言；指针从命令面板钮移开，避免通用 hover 规则参与测量。
     await page.mouse.move(20, 320);
@@ -133,28 +127,6 @@ module.exports = {
         && b.color !== "transparent" && b.color !== "rgba(0, 0, 0, 0)"), JSON.stringify(uniform));
     ck.check("#57 激活态只留 accent 单圈，不叠中性外框与内阴影",
       uniform.at(-1)?.shadow === "none", JSON.stringify(uniform.at(-1)));
-    const initialFocusCollab = await page.evaluate(() => ({
-      pendingSeen: document.querySelector('[data-testid="collab-entry"]')?.textContent?.includes("待审批") ?? false,
-      alert: !!document.querySelector('[data-testid="focus-collab-alert"]'),
-    }));
-    ck.check("有待审批时专注标签条也不渲染协作入口",
-      initialFocusCollab.pendingSeen && !initialFocusCollab.alert, JSON.stringify(initialFocusCollab));
-    const cleared = await page.evaluate(async () => {
-      const items = await window.__demoInvoke("list_approvals", { pendingOnly: true });
-      for (const item of items) await window.__demoInvoke("decide_approval", { id: item.id, decision: "deny" });
-      return items.length;
-    });
-    const clearSeen = await page.waitForFunction(() =>
-      !document.querySelector('[data-testid="collab-entry"]')?.textContent?.includes("待审批"), undefined, { timeout: 5000 })
-      .then(() => true).catch(() => false);
-    ck.check("清理待审批后仍无协作入口", cleared > 0 && clearSeen
-      && !(await visible(page, '[data-testid="focus-collab-alert"]')), `清理 ${cleared} 条`);
-    await page.evaluate(() => window.__demoInvoke("demo_inject_approval", { sid: "s-demo-0001", command: "systemctl restart nginx" }));
-    const pendingSeen = await page.waitForFunction(() =>
-      document.querySelector('[data-testid="collab-entry"]')?.textContent?.includes("待审批"), undefined, { timeout: 5000 })
-      .then(() => true).catch(() => false);
-    ck.check("新待审批已进入 React 状态后专注标签条仍无协作入口", pendingSeen
-      && !(await visible(page, '[data-testid="focus-collab-alert"]')), "");
     // macOS Overlay 红绿灯是系统悬浮钮，专注态藏掉标题区后若窗口没真正全屏，
     // 三个圆钮会压住标签条。focus-windowed 必须给标签行留出与标题栏同宽的 84px
     // 安全区（demo 域手动补 native 类模拟；正常路径由 isFullscreen 跟踪收回 chrome）。

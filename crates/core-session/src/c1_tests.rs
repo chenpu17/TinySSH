@@ -4,7 +4,7 @@
 
 use super::*;
 use session_api::{
-    Actor, AttemptPhase, AuditFilter, AuthDraft, BeginConnectionOpts, CancelOutcome, Charset,
+    Actor, AttemptPhase, AuthDraft, BeginConnectionOpts, CancelOutcome, Charset,
     CreateSessionReq, HostDraft, HostId,
 };
 use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
@@ -198,59 +198,8 @@ async fn cancel_while_connecting_leaves_no_session_and_second_cancel_is_not_foun
     assert!(matches!(out2, CancelOutcome::NotFound));
 }
 
-/// 契约序列 5：跨 Actor 域取消 → NotFound 不泄露存在性 + 审计留痕。
-#[tokio::test(flavor = "multi_thread")]
-async fn cross_actor_cancel_denied() {
-    let m = mgr();
-    let hid = seed_unreachable(&m);
-    let info = m
-        .begin_connection(&Actor::Human, hid, BeginConnectionOpts::default())
-        .await
-        .unwrap();
-    let agent = Actor::Agent {
-        client_id: "c1-agent".into(),
-    };
-    let out = m
-        .cancel_connection(&agent, info.attempt_id.clone())
-        .await
-        .unwrap();
-    assert!(
-        matches!(out, CancelOutcome::NotFound),
-        "跨域取消应 NotFound，得 {out:?}"
-    );
-    // attempt 不受影响（仍在建连）
-    assert!(!status(&m, &info.attempt_id).await.phase.is_terminal());
-    // M2（DC1.5 互不可见）：跨域 status 同样不可见，不泄露 phase/session/error
-    let x = m.connection_status(&agent, info.attempt_id.clone()).await;
-    assert!(
-        matches!(x, Err(session_api::Error::SessionNotFound)),
-        "跨域 status 应不可见，得 {x:?}"
-    );
-    // 审计留痕
-    let evs = m
-        .center
-        .audit
-        .query(&AuditFilter {
-            limit: 50,
-            ..Default::default()
-        })
-        .map(|p| p.events)
-        .unwrap_or_default();
-    assert!(
-        evs.iter().any(|e| e.action == "cross_actor_cancel_denied"),
-        "跨域拒绝须审计留痕"
-    );
-    assert!(matches!(
-        m.cancel_connection(&Actor::Human, info.attempt_id.clone())
-            .await
-            .unwrap(),
-        CancelOutcome::Cancelled
-    ));
-    wait_phase(&m, &info.attempt_id, |p| *p == AttemptPhase::Cancelled, 200).await;
-}
-
 /// 契约序列 2：已提交未投递窗口取消 → AlreadyReady{sid} + 核心立即关闭 +
-/// 终态 Cancelled（session 清空）+ 审计 connection_cancelled_closed + 事件 Cancelled。
+/// 终态 Cancelled（session 清空）+ 事件 Cancelled。
 #[tokio::test(flavor = "multi_thread")]
 async fn window_cancel_already_ready_closes_session() {
     let m = mgr();
@@ -306,20 +255,6 @@ async fn window_cancel_already_ready_closes_session() {
         "窗口取消不得投递 Ready，事件序列 {phases:?}"
     );
     assert!(phases.contains(&AttemptPhase::Cancelled));
-    let evs = m
-        .center
-        .audit
-        .query(&AuditFilter {
-            limit: 50,
-            ..Default::default()
-        })
-        .map(|p| p.events)
-        .unwrap_or_default();
-    assert!(
-        evs.iter()
-            .any(|e| e.action == "connection_cancelled_closed"),
-        "窗口关闭成功须审计"
-    );
 }
 
 /// 契约序列 3：窗口取消 + 关闭失败 → 终态 CancelCloseFailed{sid}、会话保留、重复 cancel NotFound。
@@ -569,20 +504,6 @@ async fn cancel_ghost_sweep_closes_never_delivered_session() {
         !sess.iter().any(|x| x.id == sid),
         "幽灵会话必须被清扫（H2）"
     );
-    let evs = m
-        .center
-        .audit
-        .query(&AuditFilter {
-            limit: 50,
-            ..Default::default()
-        })
-        .map(|p| p.events)
-        .unwrap_or_default();
-    assert!(
-        evs.iter()
-            .any(|e| e.action == "connection_cancelled_closed"),
-        "幽灵关闭须审计"
-    );
     // 关闭失败分支：sid 不存在 → close 必败 → helper 结算 CCF 并返回 true（跳过常规结算）
     let sid2 = "s-ghost-missing".to_string();
     let entry2 = fabricate_entry(&m, "local", Some(sid2.clone()));
@@ -657,67 +578,9 @@ async fn concurrent_cancel_never_reports_cancel_close_failed() {
     wait_phase(&m, &info.attempt_id, |p| *p == AttemptPhase::Cancelled, 200).await;
 }
 
-/// DC1.4（建连审批卡作废）：取消受理作废 Pending 审批卡——Voided 留痕 + 决策通道 Voided。
+/// Failed 终态：连接快速被拒（127.0.0.1:1）→ Failed + error 载荷。
 #[tokio::test(flavor = "multi_thread")]
-async fn cancel_voids_pending_approval_card() {
-    let m = mgr();
-    let entry = fabricate_entry(&m, "h-ssh-y", None);
-    let aid = entry.info.attempt_id.clone();
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let item = session_api::ApprovalItem {
-        id: "ap-t1".into(),
-        session_id: "s-none".into(),
-        agent_id: "agent-t".into(),
-        command: "ls /tmp".into(),
-        edited_command: None,
-        target_summary: String::new(),
-        segment_report: vec![],
-        session_busy: false,
-        editable: false,
-        created_at: chrono::Utc::now(),
-        status: ApprovalStatus::Pending,
-        attempt_id: Some(aid.clone()),
-        purpose: None,
-    };
-    m.center.items.lock().unwrap().insert("ap-t1".into(), item);
-    m.center
-        .decisions
-        .lock()
-        .unwrap()
-        .insert("ap-t1".into(), tx);
-    let out = m
-        .cancel_connection(&Actor::Human, aid.clone())
-        .await
-        .unwrap();
-    assert!(matches!(out, CancelOutcome::Cancelled));
-    let st_item = m.center.items.lock().unwrap().get("ap-t1").cloned();
-    assert_eq!(
-        st_item.map(|i| i.status),
-        Some(ApprovalStatus::Voided),
-        "审批卡必须作废（DC1.4）"
-    );
-    assert!(
-        matches!(rx.await, Ok(DecisionMsg::Voided)),
-        "决策通道以 Voided 结算"
-    );
-    let evs = m
-        .center
-        .audit
-        .query(&AuditFilter {
-            limit: 50,
-            ..Default::default()
-        })
-        .map(|p| p.events)
-        .unwrap_or_default();
-    assert!(
-        evs.iter().any(|e| e.action == "approval_voided"),
-        "作废须审计留痕"
-    );
-}
-
-/// Failed 终态与审计：连接快速被拒（127.0.0.1:1）→ Failed + error 载荷 + connection_failed 审计。
-#[tokio::test(flavor = "multi_thread")]
-async fn failed_attempt_carries_error_and_audit() {
+async fn failed_attempt_carries_error() {
     let m = mgr();
     let hid = m
         .center
@@ -745,19 +608,6 @@ async fn failed_attempt_carries_error_and_audit() {
     let fin = wait_phase(&m, &info.attempt_id, |p| *p == AttemptPhase::Failed, 200).await;
     assert!(fin.session_id.is_none(), "Failed 不得携带会话");
     assert!(fin.error.is_some(), "Failed 须携带错误载荷");
-    let evs = m
-        .center
-        .audit
-        .query(&AuditFilter {
-            limit: 50,
-            ..Default::default()
-        })
-        .map(|p| p.events)
-        .unwrap_or_default();
-    assert!(
-        evs.iter().any(|e| e.action == "connection_failed"),
-        "失败须审计"
-    );
 }
 
 // ---- R23 前置清单（rev-r19 登记四条回归网缺口）----
@@ -904,19 +754,6 @@ async fn mid_connect_cancel_end_to_end_chain() {
         200,
     )
     .await;
-    let evs = m
-        .center
-        .audit
-        .query(&AuditFilter {
-            limit: 80,
-            ..Default::default()
-        })
-        .map(|p| p.events)
-        .unwrap_or_default();
-    assert!(
-        evs.iter().any(|e| e.action == "connection_cancelled"),
-        "取消须审计"
-    );
 }
 
 /// 窗口态并发双 cancel：两路 cancel 同时打向暂停中的 attempt——恰一次 AlreadyReady、

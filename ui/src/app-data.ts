@@ -2,12 +2,12 @@
 // 终端键入辅助、搜索/分屏/字号/色板常量与主题预设、tauri 订阅兜底与弹窗焦点
 // 陷阱 hook。纯函数/常量为主（唯一带 React 的是 useDialogFocus）；不含组件。
 // 新增标签必须与后端审计动作同步（见 AUDIT_LABELS 注）。
-import { IconPalette, IconKeyboard, IconTerminal, IconZap, IconKeyRound, IconPlug, IconHistory, IconInfo } from "./icons"; // settingsCatIcon 图标映射用（值引用，无 JSX）
+import { IconPalette, IconKeyboard, IconTerminal, IconZap, IconKeyRound, IconInfo } from "./icons"; // settingsCatIcon 图标映射用（值引用，无 JSX）
 import { useEffect, type RefObject } from "react";
 import { invoke, MkChannel } from "./adapter/bridge";
 import { errMsg, parseWireError } from "./adapter/errors";
 import { t, localeNow } from "./i18n";
-import type { ApprovalItem, AuditEvent, Host } from "./adapter/wire";
+import type { Host } from "./adapter/wire";
 // 应用版本（关于卡）：构建期从 package.json 内联（Vite JSON 具名导出 → 纯字符串），
 // 真机由 tauri getVersion() 同源覆盖；此常量仅供演示模式回退，不另立第四份拷贝。
 import { version as pkgVersion } from "../package.json";
@@ -37,53 +37,23 @@ export type TransferCard = {
   // R35：所属会话（上传「定位」只在目标会话=当前会话时可导航）
   sid?: string;
 };
-export function stopOutcomeText(v: unknown): { text: string; bad: boolean } {
-  if (v && typeof v === "object" && "Exited" in (v as Record<string, unknown>))
-    return { text: t("已停止（exit {0}）", (v as { Exited: number }).Exited), bad: false };
-  if (v === "Unresponsive") return { text: t("升级后仍未停止"), bad: true };
-  if (v === "Escalated") return { text: t("升级后停止"), bad: false };
-  return { text: String(v), bad: false };
-}
-// 审批状态契约：后端 ApprovalStatus 是 PascalCase（session-api v1 冻结契约，serde 无
-// rename_all——"Pending"/"ApprovedEdited"…）；UI 统一在入库时归一为 snake_case 再比较。
-// demo shim 直接给小写，归一后两者一致。（此前 UI 按小写过滤，真实 app 的审批面板
-// 从未匹配过任何状态——文案 sweep 实锤的契约断点。）
-export const normApprovalStatus = (s: string): string =>
-  s.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
-// 审批行入库后 status 已归一为小写——状态集合用 string（wire 的 ApprovalStatus 仅在桥边界）
-export type ApprovalRow = Omit<ApprovalItem, "status"> & { status: string };
 // R42（§6.6/S11）：设置对话框的分类（单实例，左分类 + 右内容）
 // 二十一轮：分类加导航描述（大气化——图标 + 标签 + 一句话定位）
-// ④ 记录审计：Agent 动作的时间线/导出入口（数据在核心加密记录库）
-export type SettingsCat = "appearance" | "keys" | "terminal" | "triggers" | "credentials" | "agent" | "records" | "about";
+export type SettingsCat = "appearance" | "keys" | "terminal" | "triggers" | "credentials" | "about";
 export const SETTINGS_CATS: [SettingsCat, string, string][] = [
   ["appearance", "外观", "色板 · 字号 · 缩放"],
   ["keys", "快捷键", "新建 · 关签 · 分屏 · 面板"],
   ["terminal", "终端", "粘贴 · 复制 · 通知"],
-  ["triggers", "输出触发器", "输出正则 → 通知 / 键序"],
+  ["triggers", "输出触发器", "输出正则 → 通知"],
   ["credentials", "凭据", "密钥与口令"],
-  ["agent", "Agent 接入", "MCP 协作"],
-  ["records", "记录审计", "时间线 · 导出"],
   ["about", "关于", "版本与数据"],
 ];
 export const settingsCatLabel = (c: SettingsCat): string => t(SETTINGS_CATS.find(([id]) => id === c)?.[1] ?? c);
 export const settingsCatDesc = (c: SettingsCat): string => SETTINGS_CATS.find(([id]) => id === c)?.[2] ?? "";
 export const settingsCatIcon: Record<SettingsCat, typeof IconPalette> = {
   appearance: IconPalette, keys: IconKeyboard, terminal: IconTerminal, triggers: IconZap,
-  credentials: IconKeyRound, agent: IconPlug, records: IconHistory, about: IconInfo,
+  credentials: IconKeyRound, about: IconInfo,
 };
-// 最近处理（已决审批）六态标签：编辑后批准/超时/作废此前都被误显示成「✕ 拒绝」。
-export const approvalResolvedLabel: Record<string, { text: string; cls: string }> = {
-  approved: { text: "✓ 批准", cls: "ok" },
-  approved_edited: { text: "✓ 批准（编辑后）", cls: "ok" },
-  denied: { text: "✕ 拒绝", cls: "err" },
-  timeout: { text: "⏱ 超时未审", cls: "err" },
-  voided: { text: "⊘ 已作废（接管/会话关闭）", cls: "dim" },
-};
-
-// 认知状态 → 用户能看懂的标签
-export const epistemicLabel = (s: string) =>
-  t(s === "Confirmed" ? "已核实" : s === "NeedsRecheck" ? "需复核" : "未观测");
 
 // 退出码 → 人话
 export const exitText = (code: string): string =>
@@ -98,94 +68,7 @@ export const fmtBytes = (n: number): string =>
 // 当文件名拼进 remote（2026-10-23 实锤：远端落盘文件名是 Windows 全路径）
 export const pathBasename = (p: string): string => p.split(/[\\/]+/).filter(Boolean).pop() ?? "file";
 
-// 审计动作 → 中文描述（未知动作原样显示）。全仓 29 个动作对齐清点过
-// （五人走查·阿紫：「我 forward_start」裸英文漏出）——新动作必须两边同步补。
-// 单独导出成常量：活动记录的「事件类型」筛选项要枚举它（函数体的字面量取不到 keys）。
-export const AUDIT_LABELS: Record<string, string> = {
-    session_created: "连接主机",
-    session_closed: "断开会话",
-    session_reconnect: "重连会话",
-    shell_integration_inject: "注入 Shell 集成",
-    host_upsert: "保存主机",
-    host_delete: "删除主机",
-    identity_create: "添加凭据",
-    identity_delete: "删除凭据",
-    exec: "执行命令",
-    exec_cancel: "中断命令",
-    exec_denied: "拦截危险命令",
-    send_keys: "发送按键",
-    approval_requested: "请求审批",
-    approval_decision: "审批决定",
-    approval_denied: "拒绝审批",
-    approval_voided: "作废审批",
-    takeover: "接管会话",
-    handback: "交还会话",
-    transfer_done: "传输完成",
-    transfer_voided: "传输作废",
-    transfer_failed: "传输失败",
-    forward_start: "启动端口转发",
-    forward_stop: "停止端口转发",
-    auth_prompt_requested: "请求认证输入",
-    auth_prompt_answered: "应答认证输入",
-    host_key_confirm_requested: "请求指纹确认",
-    host_key_decision: "指纹确认决定",
-    host_key_trusted: "信任主机指纹",
-    host_key_rejected: "拒绝主机指纹",
-    // 审计 F8：以下与后端真实动作集对账补齐（此前 ~19 个动作在活动记录里裸英文、
-    // 且「事件类型」筛选永远选不到）
-    session_delegated: "委托会话",
-    session_reconnect_stop: "停止重连",
-    approval_timeout: "审批超时",
-    collab_enabled: "启用协作",
-    collab_disabled: "停用协作",
-    collab_disable_failed: "停用协作失败",
-    connection_failed: "连接失败",
-    connection_cancelled: "取消连接",
-    connection_cancelled_closed: "取消连接（会话已闭）",
-    connection_cancel_close_failed: "取消连接收尾失败",
-    forward_listen_failed: "转发监听失败",
-    host_favorite: "收藏主机",
-    auth_failed: "认证失败",
-    upload: "上传文件",
-    download: "下载文件",
-    sftp_stat: "查看文件信息",
-    transfer_cancel: "取消传输",
-    transfer_retry: "重试传输",
-    transfer_interrupted: "传输中断",
-    transfer_list: "查看传输列表",
-    transfer_decision: "传输冲突决定",
-    transfer_decision_rejected: "冲突决定被拒",
-    transfer_outcome_unknown: "传输结果未知",
-    transfer_outcome_verified: "传输结果已核实",
-    transfer_outcome_reverify: "传输结果复检",
-    transfer_recovered_succeeded: "重启恢复传输完成",
-    transfer_publish_blocked: "传输发布被阻",
-    transfer_temp_clean_failed: "临时文件清理失败",
-};
-export const auditLabel = (a: string): string => t(AUDIT_LABELS[a] ?? a);
-
-// 审批决定行：payload.decision 区分批准/编辑后批准/拒绝（旧库存量是 Debug 串
-// "ApproveEdited(\"…\")"，按小写前缀兼容），命令本身由后端 audit 直接给实际放行文（PV R1）。
-// goal_set/approval_voided 同样读 payload 细分（五人走查：清除≠更新；作废要给原因）。
-export const decisionLabel = (ev: AuditEvent): string => {
-  if (ev.action === "goal_set") return t(ev.payload_json?.cleared ? "清除任务目标" : "更新任务目标");
-  if (ev.action === "approval_voided") {
-    const r = ev.payload_json?.reason;
-    return t(r === "takeover" ? "作废审批（接管）" : r === "session_closed" ? "作废审批（会话关闭）" : "作废审批");
-  }
-  if (ev.action !== "approval_decision") return auditLabel(ev.action);
-  const d = (ev.payload_json?.decision ?? "").toLowerCase();
-  if (d.startsWith("approve_edited") || d.startsWith("approveedited")) return t("批准（编辑后）");
-  if (d.startsWith("deny")) return t("拒绝");
-  if (d.startsWith("approve")) return t("批准");
-  return auditLabel(ev.action);
-};
-
-// （原 `HIDDEN_AUDIT_ACTIONS` 客户端隐藏 `shell_integration_inject` 的常量随 R41 的
-//  `timeline` 一并删除——活动记录是完整留痕视图，隐藏与后端分页 total 口径不可调和。
-//  见本目录 README「取向登记」。）
-
-// R41（§6.6）活动记录时间戳：含**日期**，与现场简报/后端审计口径一致（详情/记录要能跨天定位）
+// R41（§6.6）连接详情时间戳：含**日期**
 export const stampLocal = (ts: string): string => {
   const d = new Date(ts);
   if (isNaN(d.getTime())) return "";
@@ -204,17 +87,6 @@ export const TZ_NOTE = (() => {
   const a = Math.abs(off);
   return `UTC${sign}${String(Math.floor(a / 60)).padStart(2, "0")}:${String(a % 60).padStart(2, "0")}`;
 })();
-
-// R41（§6.6）「可筛…事件类型」：固定候选（auditLabel 全集 + goal_set），按中文名排序。
-// 不从结果集反推——否则一加动作过滤，候选就跟着塌缩。
-// `goal_set` 不在 AUDIT_LABELS 里（它的中文名按 payload 细分，见 decisionLabel），
-// 不能走 auditLabel 回落成原始键名——否则下拉显示 `goal_set` 而列表显示「更新任务目标」，
-// 用户对不上自己筛的是哪一项（rev-r41 低-1）。此处给覆盖两种细分的合并名。
-// label 存**原中文键**、消费点渲染期 t()（activity-log-panel）——模块 import 期禁调
-// t()，否则启动语言被冻进下拉、语言切换后翻不回来（i18n 铁律唯一违例已清）。
-export const LOG_ACTION_OPTIONS: { v: string; label: string }[] = [...Object.keys(AUDIT_LABELS), "goal_set"]
-  .map((v) => ({ v, label: v === "goal_set" ? "更新/清除任务目标" : (AUDIT_LABELS[v] ?? v) }))
-  .sort((x, y) => x.label.localeCompare(y.label, "zh-CN"));
 
 // IME 组合期守卫（§7.3 与 resolveAction 同口径：isComposing 与 keyCode 229 双查）：
 // 中文输入法敲 Enter 是「确认候选词」，不是提交/导航。Enter 承载语义的输入框
@@ -263,12 +135,9 @@ export const stateLabel = (s: string): { text: string; cls: string } => {
 };
 
 /** §6.4 重确认说明句（进入时的一次性 toast 与工具栏状态胶囊的 title 共用）：
- *  连接已恢复、人类可继续操作；受限的是 Agent 的普通变更——Agent 掌控的会话
- *  点名「Agent 已暂停」。 */
-export const reconfirmNote = (agentOwned: boolean): string =>
-  t("已重连；旧现场待核实——你可以继续操作")
-  + (agentOwned ? t("；Agent 已暂停（普通变更仍受限）") : "")
-  + t("。");
+ *  连接已恢复、人类可继续操作。 */
+export const reconfirmNote = (): string =>
+  t("已重连；旧现场待核实——你可以继续操作") + t("。");
 
 // R26（§6.4「不缓冲输入」）：传输已断/重建中的会话一律拦截键入——
 // Disconnected=核心拒绝；Degraded/Reconnecting=通道死亡（写必错），不排队给未来连接

@@ -219,15 +219,6 @@ module.exports = {
     await page.click('.sftp-crumb:text-is("nginx")');
     await page.waitForTimeout(800);
     ck.eq("回到简报目录", (await names(page)).join(" / "), [...base.slice(0, 1), "renamed-dir", ...base.slice(1)].join(" / "));
-    const audit = await page.evaluate(async () => {
-      const r = await window.__demoInvoke("audit_query", { action: "sftp_mkdir", limit: 50 });
-      return (r?.events ?? []).map((e) => ({ actor: e.actor_kind, sid: e.session_id, path: e.payload_json?.path, ok: e.payload_json?.ok }));
-    });
-    ck.eq("每次创建入审计（人类、带会话、创建时的全路径、ok=true；最新在前）", JSON.stringify(audit), JSON.stringify([
-      { actor: "human", sid, path: "/var/log/nginx/renamed-dir", ok: true },
-      { actor: "human", sid, path: "/var/log/nginx/deploy-new/inner", ok: true },
-      { actor: "human", sid, path: "/var/log/nginx/deploy-new", ok: true },
-    ]));
 
     // ── G 目标目录以提交时为准：开着输入行去别处，建在提交那一刻所在的目录 ──
     await openRow(page);
@@ -265,10 +256,6 @@ module.exports = {
         try { await window.__demoInvoke("sftp_mkdir", { sid, dir, name }); return { ok: true }; }
         catch (e) { return { ok: false, kind: e?.kind ?? String(e), message: e?.message ?? String(e), detail: e?.detail ?? null }; }
       };
-      const newestPath = async () => {
-        const r = await window.__demoInvoke("audit_query", { action: "sftp_mkdir", limit: 1 });
-        return r?.events?.[0]?.payload_json?.path ?? null;
-      };
       const kind = async (p) => (await window.__demoInvoke("sftp_stat", { sid, path: p }))?.kind ?? null;
       return {
         priv: await call("/var/private", "x"),
@@ -286,10 +273,8 @@ module.exports = {
         winUnc: await call("\\\\server\\share\\dir", "x"),
         symlink: await call("/var/log/nginx", "latest"),
         trailing: await call("/var/log/nginx/", "trailing-slash"),
-        trailingPath: await newestPath(),
         trailingKind: await kind("/var/log/nginx/trailing-slash"),
         root: await call("/", "at-root"),
-        rootPath: await newestPath(),
         rootKind: await kind("/at-root"),
       };
     }, sid);
@@ -307,11 +292,11 @@ module.exports = {
     }
     ck.check("符号链接也算占位（lstat 语义，不跟随）", mirror.symlink.kind === "invalid_input" && (mirror.symlink.message ?? "").includes("目标已存在，未创建：/var/log/nginx/latest"), JSON.stringify(mirror.symlink));
     ck.check("目录带尾斜杠：拼出的全路径不出现双斜杠，建出来的是目录",
-      mirror.trailing.ok && mirror.trailingPath === "/var/log/nginx/trailing-slash" && mirror.trailingKind === "dir",
-      JSON.stringify([mirror.trailing, mirror.trailingPath, mirror.trailingKind]));
+      mirror.trailing.ok && mirror.trailingKind === "dir",
+      JSON.stringify([mirror.trailing, mirror.trailingKind]));
     ck.check("根目录下新建：路径拼成 /名称",
-      mirror.root.ok && mirror.rootPath === "/at-root" && mirror.rootKind === "dir",
-      JSON.stringify([mirror.root, mirror.rootPath, mirror.rootKind]));
+      mirror.root.ok && mirror.rootKind === "dir",
+      JSON.stringify([mirror.root, mirror.rootKind]));
 
     // ── J 英文界面：新增文案全部有译 ──
     const en = await browser.newPage();

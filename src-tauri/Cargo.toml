@@ -50,10 +50,7 @@ core-session = { workspace = true }
 # tinyssh-platform-android）
 tinyssh-platform-api = { workspace = true }
 tinyssh-platform-android = { workspace = true, optional = true }
-tinyssh-mcp-server = { workspace = true }
-tinyssh-agent-host = { workspace = true }
 tinyssh-vault = { workspace = true }
-tinyssh-records = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 # 应用内更新检查（check_update）：与 mcp-server 同一 workspace 依赖（rustls-tls）

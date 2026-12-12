@@ -953,24 +953,20 @@ module.exports = {
     }), { n: zoomName, sid: SID });
     ck.check("还原：格子回网格、主视图回归、钮换回最大化", z2.flexCount >= 1 && z2.mainBack && z2.title0.includes("最大化"), JSON.stringify(z2));
 
-    // ── O. 工具栏净化 + 新建 tmux 会话（协作/文件/委托钮下线走右缘 rail；
+    // ── O. 工具栏净化 + 新建 tmux 会话（文件钮下线走右缘 rail；
     //    快接钮 accent 显眼；菜单内作曲行：白名单/同名预检/Esc 取消/创建即接入）──
     const declutter = await page.evaluate(() => ({
-      noCollabBtn: !document.querySelector(".session-toolbar .st-collab"),
       noFileBtn: !document.querySelector(".session-toolbar .st-file"),
-      noDelegate: !document.querySelector('[data-testid="delegate-open"]'),
       railFiles: !!document.querySelector('[data-testid="rb-files"]'),
-      railCollab: !!document.querySelector('[data-testid="rb-collab"]'),
       quickAccent: document.querySelector('[data-testid="tmux-quick"] button')?.classList.contains("tmux-quick-btn") ?? false,
     }));
-    ck.check("工具栏净化：协作/文件/委托钮下线，右缘 rail 入口在位，快接钮 accent 换装",
-      declutter.noCollabBtn && declutter.noFileBtn && declutter.noDelegate
-        && declutter.railFiles && declutter.railCollab && declutter.quickAccent, JSON.stringify(declutter));
-    ck.check("右缘 rail 打开协作面板（rb-collab 是协作常驻入口；委托按钮在面板内，spec 08 已断言）",
+    ck.check("工具栏净化：文件钮下线，右缘 rail 入口在位，快接钮 accent 换装",
+      declutter.noFileBtn && declutter.railFiles && declutter.quickAccent, JSON.stringify(declutter));
+    ck.check("右缘 rail 打开文件面板（rb-files 是文件常驻入口）",
       await (async () => {
-        await page.click('[data-testid="rb-collab"]');
+        await page.click('[data-testid="rb-files"]');
         await page.waitForTimeout(600);
-        const ok = (await page.evaluate(() => document.querySelector('[data-testid="tp-title"]')?.textContent ?? "")) === "协作";
+        const ok = (await page.evaluate(() => document.querySelector('[data-testid="tp-title"]')?.textContent ?? "")) === "文件";
         await page.click('[data-testid="tp-close"]');
         await page.waitForTimeout(300);
         return ok;

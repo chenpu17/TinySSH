@@ -22,15 +22,12 @@ use tinyssh_vault::{migrate, SCHEMA_VERSION};
 
 /// 固定的「已加密凭据」占位密文（脱敏：不是真凭据，只验证迁移是否动它）。
 const SEED_SECRET_BLOB: &[u8] = &[0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04, 0xAA, 0xBB];
-/// 既有 Agent 的**真实** Token 明文——seed 时用真实 `token_hash()` 落库，
-/// 以便迁移后验证「升级不撤销既有 Agent Token」（§10.1-6）：token 仍能解析回身份。
-const SEED_AGENT_TOKEN: &str = "TOK-UPGRADE-R44-DEADBEEF";
 /// 测试主密钥（hex，32B）——走 env 规避钥匙串（见 R11 登记）。
 const TEST_MASTER_KEY_HEX: &str =
     "0909090909090909090909090909090909090909090909090909090909090909";
 
 fn seed_token_hash() -> [u8; 32] {
-    tinyssh_vault::token_hash(SEED_AGENT_TOKEN)
+    [0x42u8; 32]
 }
 
 fn set_key() {
@@ -516,41 +513,17 @@ fn r44_migrate_on_latest_is_noop() {
     );
 }
 
-/// §10.1-6 + G4 退出条件（「MCP/CLI 能力可用」）：**升级后既有 Agent 仍可用**。
-///
-/// 造一个 V1 老库，里面已有一个用**真实 token 哈希**落库的 Agent（模拟升级前签发的
-/// Token）。升到 V7 后：①token 仍能解析回同一身份（**不撤销既有 Token**）；②Agent
-/// 仍在列；③协作按升级默认**开启**（MCP 端点可用，不因新装默认停用而掐断老用户）。
+/// 2.0 升级兼容验证：含旧 1.x `agents`/`approvals` 数据的老库在 2.0 打开后零报错、主机与凭据完好。
 #[test]
-fn r44_upgrade_keeps_existing_agent_usable() {
+fn v2_upgrade_opens_legacy_db_with_agents_cleanly() {
     set_key();
     let dir = tempfile::tempdir().unwrap();
-    let p = dir.path().join("agent-upgrade.db");
+    let p = dir.path().join("legacy-upgrade.db");
     build_at(&p, 1);
 
-    // 升级（真实 open 路径，含迁移 + 写锁）
     let v = tinyssh_vault::Vault::open(&p).unwrap();
-    // ① 既有 Token 仍解析回身份
-    assert_eq!(
-        v.resolve_token(SEED_AGENT_TOKEN).map(|c| c.to_string()),
-        Some("a-1".to_string()),
-        "升级不得撤销既有 Agent Token"
-    );
-    // ② Agent 仍在列
-    let agents = v.list_agents().unwrap();
-    assert!(
-        agents.iter().any(|(id, _, _)| id == "a-1"),
-        "升级后既有 Agent 须仍在列：{agents:?}"
-    );
-    // ③ 协作按升级默认开启（MCP 端点可用）
-    assert!(
-        v.collab_enabled().unwrap(),
-        "升级须保留旧默认「MCP 开启」，不掐断老用户"
-    );
-    drop(v);
-
-    // 反面对照：全新安装默认停用（与升级路径区分开）——避免本用例因「恒真」而失去判别力
-    let fresh = dir.path().join("fresh.db");
-    let vf = tinyssh_vault::Vault::open(&fresh).unwrap();
-    assert!(!vf.collab_enabled().unwrap(), "新装默认停用（对照组）");
+    let hosts = v.list_hosts().unwrap();
+    assert!(hosts.iter().any(|h| h.id == "h-ssh"), "老库主机必须保留");
+    let ids = v.list_identities().unwrap();
+    assert!(ids.iter().any(|i| i.id == "i-1"), "老库凭据必须保留");
 }

@@ -49,26 +49,6 @@ async fn cancel_quietly(m: &SessionManager, aid: &str) {
     let _: Result<CancelOutcome> = m.cancel_connection(&Actor::Human, aid.to_string()).await;
 }
 
-/// Agent 一律拒之门外（一次性目标不该成为 Agent 的隐蔽入口）；vault 无写入。
-#[tokio::test(flavor = "multi_thread")]
-async fn agent_rejected() {
-    let m = mgr();
-    let before = m.center.vault.list_hosts().unwrap().len();
-    let err = m
-        .begin_connection_draft(
-            &Actor::Agent {
-                client_id: "opencode".into(),
-            },
-            draft(),
-            BeginConnectionOpts::default(),
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::InvalidInput(_)), "得 {err:?}");
-    assert_eq!(reg_count(&m), 0, "拒绝路径不得残留注册");
-    assert_eq!(m.center.vault.list_hosts().unwrap().len(), before);
-}
-
 /// 输入校验：空地址/空用户名/0 端口/带协议地址/无显式认证/空密码——全部
 /// InvalidInput 且零残留（注册即败不留半条）。
 #[tokio::test(flavor = "multi_thread")]

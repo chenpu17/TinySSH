@@ -5,7 +5,7 @@
 
 use super::*;
 use session_api::transport::{ChannelHandle, FreshOutcome, InteractiveChannel, TransportSignal};
-use session_api::{AuditFilter, AuthType, Charset, ControlOwner, Error, Host};
+use session_api::{AuthType, Charset, Error, Host};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -470,7 +470,6 @@ fn install(m: &SessionManager, kind: &str, conn: Arc<PaneConn>) -> Arc<SessionHa
         conn,
         screen,
         m.center.clone(),
-        ControlOwner::Human,
     );
     m.sessions.lock().unwrap().insert(h.id.clone(), h.clone());
     h
@@ -499,19 +498,6 @@ where
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("等待超时：{what}");
-}
-
-fn audit_has(m: &SessionManager, action: &str) -> bool {
-    m.center
-        .audit
-        .query(&AuditFilter {
-            limit: 500,
-            ..Default::default()
-        })
-        .unwrap()
-        .events
-        .iter()
-        .any(|e| e.action == action)
 }
 
 #[tokio::test]
@@ -548,7 +534,6 @@ async fn pane_open_snapshot_backlog_and_split_output() {
     // 输出分流：格子字节绝不进主屏
     let main = h.screen.lock().await.snapshot_text();
     assert!(!main.contains("BOOT-FRAME") && !main.contains("LIVE"));
-    assert!(audit_has(&m, "tmux_pane_open"));
 }
 
 #[tokio::test]
@@ -611,7 +596,6 @@ async fn pane_input_resize_and_close_detach() {
     assert!(conn.pane(0).closed.load(Ordering::SeqCst));
     assert!(panes_of(&m, &h.id).await.is_empty());
     assert!(h.pane_wishlist.lock().unwrap().is_empty());
-    assert!(audit_has(&m, "tmux_pane_close"));
     // 关闭后的旧泵迟到死亡不得触发重建（未在册即静默退出）
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert_eq!(conn.opened(), 1, "关格后不得被重建");
@@ -638,7 +622,6 @@ async fn pane_user_exit_removes_without_rebuild() {
     assert!(h.pane_wishlist.lock().unwrap().is_empty(), "清单同步摘除");
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(conn.opened(), 1, "用户结束不得被强行拉回");
-    assert!(audit_has(&m, "tmux_pane_ended"));
 }
 
 #[tokio::test]
@@ -1455,7 +1438,6 @@ async fn tmux_detach_clears_attach_and_targets_client() {
             .any(|c| c == "tmux detach-client -t '/dev/pts/7'"),
         "{cmds:?}"
     );
-    assert!(audit_has(&m, "tmux_detach"));
 }
 
 // ---- tmux 视图模型（Stage B）：客户端身份 / 记录跟随事实 / 绑定属于视图 ----
@@ -1545,7 +1527,6 @@ async fn tmux_attach_injects_into_own_pty_and_confirms_from_server() {
     assert!(conn
         .clients_text()
         .contains("client:|pts/3|/dev/pts/3|$2|new"));
-    assert!(audit_has(&m, "tmux_attach"));
 }
 
 /// 核验窗口内服务器没登记本视图的客户端（前台有程序占着提示符，注入没被执行）：
@@ -2101,7 +2082,6 @@ async fn tmux_detach_only_my_client() {
         "别处终端的客户端不动"
     );
     assert_eq!(snap(&h), nothing(), "显式分离：记录与绑定一并清");
-    assert!(audit_has(&m, "tmux_detach"));
 
     // 视图在 shell 里（没有记录）时显式分离：绑定与待恢复标记照样清
     {

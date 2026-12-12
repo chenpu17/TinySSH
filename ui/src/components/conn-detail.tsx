@@ -26,7 +26,6 @@ export function ConnDetail({ detail, detailErr, closeDetail, detailPanelRef, pus
         <div className="cd-head">
           <b>{t("连接详情")}</b>
           {detail && <span className={"chip " + stateLabel(detail.state).cls}>{stateLabel(detail.state).text}</span>}
-          {detail?.control_owner === "Agent" && <span className="badge agent">{t("Agent 控制")}</span>}
           <span style={{ flex: 1 }} />
           <button className="ghost icon-btn" aria-label={t("关闭连接详情")} data-testid="cd-close"
             onClick={closeDetail}><IconX size={14} /></button>

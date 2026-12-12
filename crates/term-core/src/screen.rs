@@ -594,54 +594,6 @@ impl Screen {
         self.block_tap = None;
     }
 
-    /// Fresh 镜像回放：把结构化结果组装为带 Agent 标注的块写入屏幕（L1 §3.1 不可省略）。
-    /// 返回实际 feed 的原始字节——调用方（core-session）据此推进 seq/重放环/订阅广播，
-    /// 保证回放与传输字节同一线性化机制（C10 断言 1）。
-    pub fn replay_fresh(
-        &mut self,
-        command: &str,
-        client_id: Option<&str>,
-        stdout: &str,
-        stderr: &str,
-        exit_code: i32,
-        exec_id: &str,
-    ) -> Vec<u8> {
-        let who = match client_id {
-            Some(c) => format!("agent:{c}"),
-            None => "agent".to_string(),
-        };
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"\x1b]133;A\x07");
-        let head = format!("[{who}] $ {command}\r\n");
-        bytes.extend_from_slice(head.as_bytes());
-        // 打开受管块（command 文本 = 回放首行，带标注）
-        self.open_managed_block(
-            &head,
-            BlockSource::Replay {
-                client_id: client_id.map(|s| s.to_string()),
-            },
-            exec_id,
-        );
-        bytes.extend_from_slice(b"\x1b]133;C\x07");
-        if !stdout.is_empty() {
-            bytes.extend_from_slice(stdout.as_bytes());
-            if !stdout.ends_with('\n') {
-                bytes.push(b'\n');
-            }
-        }
-        if !stderr.is_empty() {
-            bytes.extend_from_slice(b"[stderr] ");
-            bytes.extend_from_slice(stderr.as_bytes());
-            if !stderr.ends_with('\n') {
-                bytes.push(b'\n');
-            }
-        }
-        let tail = format!("\x1b]133;D;{exit_code}\x07");
-        bytes.extend_from_slice(tail.as_bytes());
-        self.feed(&bytes);
-        bytes
-    }
-
     pub fn snapshot_text(&self) -> String {
         render_text(&self.term)
     }
@@ -1062,13 +1014,7 @@ mod tests {
         let mut s = screen();
         s.arm_capture("e1");
         // 模拟注入 shell：A/B → 命令 → C → 输出 → D →（tail）→ 下一提示符 B 收口
-        s.open_managed_block(
-            "echo hi",
-            BlockSource::Agent {
-                client_id: "cc".into(),
-            },
-            "e1",
-        );
+        s.open_managed_block("echo hi", BlockSource::Human, "e1");
         s.feed(b"\x1b]133;C\x07hi\r\n\x1b]133;D;0\x07");
         // C 到达时块已在 Output 态，捕获激活；D 转 tail（不终结），B 收口
         assert!(s.capture_tail_busy(), "D 后 tail 应开启");
@@ -1085,13 +1031,7 @@ mod tests {
     fn capture_closes_on_same_chunk_prompt_start() {
         let mut s = screen();
         s.arm_capture("e1");
-        s.open_managed_block(
-            "echo hi",
-            BlockSource::Agent {
-                client_id: "cc".into(),
-            },
-            "e1",
-        );
+        s.open_managed_block("echo hi", BlockSource::Human, "e1");
         s.feed(b"\x1b]133;C\x07hi\r\n\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07$ ");
         assert!(!s.capture_tail_busy(), "同 chunk 的 B 必须就地收口尾窗");
         let out = s.take_capture("e1").expect("capture 应已收口");
@@ -1124,22 +1064,6 @@ mod tests {
         assert!(!s.capture_tail_busy());
         let raw = s.take_capture("e1").expect("capture should complete");
         assert!(strip_ansi(&raw).trim().is_empty());
-    }
-
-    #[test]
-    fn replay_fresh_block() {
-        let mut s = screen();
-        s.replay_fresh("docker ps", Some("cc"), "CONTAINER…", "", 0, "e2");
-        let blocks = s.blocks.last_blocks(1);
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(
-            blocks[0].source,
-            BlockSource::Replay {
-                client_id: Some("cc".into())
-            }
-        );
-        assert_eq!(blocks[0].exit_code, Some(0));
-        assert!(s.snapshot_text().contains("[agent:cc] $ docker ps"));
     }
 
     // ---- C10 检查点导出 ----
@@ -1456,21 +1380,6 @@ mod tests {
         assert_eq!(b.command, "cd /tmp");
         assert_eq!(b.output, "");
         assert!(!b.output_truncated);
-    }
-
-    /// 回放块（Fresh 镜像）：stdout/stderr 在 C→D 窗内照实采集，回放头不混入。
-    #[test]
-    fn replay_block_captures_output() {
-        let mut s = screen();
-        s.replay_fresh("docker ps", Some("cc"), "CONTAINER-1\n", "warn…", 0, "e2");
-        let b = s.blocks.last_blocks(1)[0].clone();
-        assert!(b.output.contains("CONTAINER-1"), "{:?}", b.output);
-        assert!(b.output.contains("[stderr] warn…"), "{:?}", b.output);
-        assert!(
-            !b.output.contains("[agent:cc] $ docker ps"),
-            "回放头不混入输出：{:?}",
-            b.output
-        );
     }
 
     /// 稳定轮（P0-1）：畸形大行号 CUP 不得产出 LF 炸弹——u32::MAX 行曾逐字节

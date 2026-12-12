@@ -40,13 +40,12 @@ import {
 } from "./terminal/pane-grid.mjs";
 import { imePunctToAscii } from "./terminal/ime-punct.mjs";
 import type {
-  Host, HostDraft, HostMeta, RecentHost, SshConfigPreview, SshImportOutcome, SessionInfo, ApprovalItem, AuthDraft,
-  PendingHostKey, PendingAuthPrompt, SessionBrief as Brief, AuditEvent,
-  IdentityMeta, TakeoverReport, TransferHandle, DirEntryS, ForwardSpec, ForwardInfo,
+  Host, HostDraft, HostMeta, RecentHost, SshConfigPreview, SshImportOutcome, SessionInfo, AuthDraft,
+  PendingHostKey, PendingAuthPrompt,
+  IdentityMeta, TransferHandle, DirEntryS, ForwardSpec, ForwardInfo,
   AttemptPhase, AttemptInfo, ErrorPayload, ConnectionEvent, CancelOutcome, SessionStateEvent,
   BeginConnectionOpts,
-  TransferTask, CollisionDecision, SessionDetail, ShellCapability, CollabStatus, DisableImpact,
-  McpStatus, AutonomyGrant, ActionRecord, RecordsQuery, RecordsRange, PasteHit, BlockInfo, TriggerRule,
+  TransferTask, CollisionDecision, SessionDetail, PasteHit, BlockInfo, TriggerRule,
   RestoreEntry, LocalShell, UpdateCheck, UpdaterInfo,
   PaneLayoutNode, WorkspaceTabs,
   TmuxStatus,
@@ -56,14 +55,13 @@ import type {
   TmuxWallFitResult,
   TmuxWallRestoreItem,
   TmuxWallTarget,} from "./adapter/wire";
-import { recordsRangeSince } from "./components/records-pane";
 import { MonitorView, type MonitorCardHost } from "./components/monitor-view";
 import { isMonitorPaused, setMonitorPaused as setStoreMonitorPaused, setMonEnabled, syncMonitorTargets } from "./monitor-store";
 import {
   IconSliders, IconPlus, IconX, IconChevronUp, IconChevronDown,
   IconDownload, IconFolder, IconMaximize, IconMinimize,
-  IconServer, IconBot, IconUsers, IconBlocks, IconGauge,
-  IconCommand, IconLink, IconNetwork, IconRoute, IconHistory,
+  IconServer, IconBlocks, IconGauge,
+  IconCommand, IconLink, IconRoute,
 } from "./icons";
 
 // macOS 标题栏融合（T33/R12）：Overlay 红绿灯悬浮在 38px 标题区上，.titlebar 留安全区。
@@ -96,16 +94,16 @@ import type { DragDropEvent } from "@tauri-apps/api/webview";
 import "@xterm/xterm/css/xterm.css";
 // 拆分①抽出的共享层：数据/工具/hooks（app-data）与自包含组件（components/*）
 import {
-  altMetaSequence, ApprovalRow, APPEARANCES, APP_VERSION, auditLabel, AUDIT_LABELS,
+  altMetaSequence, APPEARANCES, APP_VERSION,
   byName, hostMatches, phaseText,
-  ChromePalette, ctrlCharOf, dateLocale, epistemicLabel, exitText,
+  ChromePalette, ctrlCharOf, dateLocale, exitText,
   FONT_DEFAULT, FONT_MAX, FONT_MIN, friendlyError, inputBlockedState,
-  normApprovalStatus, PALETTES, PALETTE_DEFAULT, pathBasename,
+  PALETTES, PALETTE_DEFAULT, pathBasename,
   runBench, searchOptions, SETTING_AUTO_LOCAL, SETTING_FONT, SETTING_FONT_LEGACY, SETTING_LOCAL_SHELL, SETTING_PALETTE,
   SETTING_TERM_CURSOR_BLINK, SETTING_TERM_CURSOR_STYLE, SETTING_TERM_FONT_FAMILY,
   SETTING_TERM_LETTER_SPACING, SETTING_TERM_LIGATURES, SETTING_TERM_LINE_HEIGHT,
   SETTING_TERM_SCROLLBACK, SETTING_TERM_WHEEL_RATE,
-  stateLabel, reconfirmNote, stampLocal, stopOutcomeText, isImeComposing,
+  stateLabel, reconfirmNote, stampLocal, isImeComposing,
   SPLIT_DEGRADE_BELOW, SPLIT_DEGRADE_BELOW_H, SPLIT_FRAC_MAX, SPLIT_FRAC_MIN,
   SPLIT_RECOVER_AT, SPLIT_RECOVER_AT_H, tauriListen, THEMES, ThemePreset,
   TransferCard, themeById, TZ_NOTE, useDialogFocus,
@@ -133,17 +131,11 @@ import { AddHostForm, addHostCredDirty } from "./components/add-host";
 import { SshConfigImportPanel } from "./components/ssh-import";
 import { SettingsPanel } from "./components/settings-panel";
 import { ConfirmDialogs } from "./components/confirm-dialogs";
-import { ActivityLogPanel } from "./components/activity-log-panel";
 import { BlocksPanel } from "./components/blocks-panel";
 import { Welcome } from "./components/welcome";
 import { CtxMenus } from "./components/ctx-menus";
-import { CollabApprovals, CollabDelegate } from "./components/collab-panel";
 import { ConnDetail } from "./components/conn-detail";
 import { Hostbar } from "./components/hostbar";
-import {
-  AgentView, EMBEDDED_AGENT_ID,
-  AGENT_WIDTH_MIN, AGENT_WIDTH_DEFAULT, AGENT_WIDTH_MAX,
-} from "./components/agent-view";
 import { SessionToolbar } from "./components/session-toolbar";
 import { MobileKeyBar } from "./components/mobile-keys";
 import { AssistBall, ASSIST_BALL_SIZES, type AssistBallSize } from "./components/assist-ball";
@@ -836,16 +828,7 @@ export default function App() {
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [detailErr, setDetailErr] = useState<string | null>(null);
   const [detailSid, setDetailSid] = useState<string | null>(null);
-  // R41（§6.6）活动记录：独立工作区视图，**自带**过滤/翻页状态（不再寄生协作面板）
-  const [logScope, setLogScope] = useState<"current" | "all">("current");
-  const [logActor, setLogActor] = useState<"" | "human" | "agent">("");
-  const [logAction, setLogAction] = useState<string>("");
-  const [logEvents, setLogEvents] = useState<AuditEvent[]>([]);
-  const [logTotal, setLogTotal] = useState(0);
-  const [logBusy, setLogBusy] = useState(false);
-  const [logErr, setLogErr] = useState<string | null>(null);
-  // R41（§6.6「保留主机/会话身份」）：会话关闭后即从 sessions 消失，但记录里仍要显示
-  // 它**连接时**的身份——故累积 sid→主机名 的留痕表，只增不删；查不到时如实显示短 id。
+  // R41（§6.6「保留主机/会话身份」）：累积 sid→主机名，供已关会话清理判别
   const [sessionIdent, setSessionIdent] = useState<Map<string, string>>(() => new Map());
   // R41（§6.6/S11）设置：左侧分类 + 右侧内容单对话框；凭据类目下的新建/删除**显式提交**
   const [settingsCat, setSettingsCat] = useState<SettingsCat>("appearance");
@@ -1168,7 +1151,6 @@ export default function App() {
   // R41（§6.6/S09）：连接详情对话框（独立可关闭，焦点陷阱同其它对话框）
   const detailPanelRef = useRef<HTMLDivElement | null>(null);
   const closeConfirmRef = useRef<HTMLDivElement | null>(null);
-  const delegateDlgRef = useRef<HTMLDivElement | null>(null);
   const quitConfirmRef = useRef<HTMLDivElement | null>(null);
   const delHostRef = useRef<HTMLDivElement | null>(null);
   const delIdentRef = useRef<HTMLDivElement | null>(null);
@@ -1492,52 +1474,11 @@ export default function App() {
     }
   };
   const [tagFilter, setTagFilter] = useState<string | null>(null);
-  const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
-  // ② 自主模式授权表（横幅）：非空即有 Agent 正在免逐条审批运行
-  const [autonomy, setAutonomy] = useState<AutonomyGrant[]>([]);
-  // ④ 记录审计时间线：打开设置「记录审计」分区或筛选变化时拉取（不进 3s 轮询——
-  // 记录只在动作发生时增长，手动刷新 + 分区打开即拉已够）
-  const [recordsRows, setRecordsRows] = useState<ActionRecord[] | null>(null);
-  const [recordsFilter, setRecordsFilter] = useState<RecordsQuery>({ agentId: null, kind: null, limit: 200, range: "all", sessionId: null });
-  const [recordsBusy, setRecordsBusy] = useState(false);
-  const [recordsExportBusy, setRecordsExportBusy] = useState(false);
-  // ⑥ 翻页：complete=true 表示最近一页不满页（已到底）；保留期（0=永久，启动读 vault）
-  const [recordsComplete, setRecordsComplete] = useState(true);
-  const [recordsMoreBusy, setRecordsMoreBusy] = useState(false);
-  const [recordsRetention, setRecordsRetention] = useState(30);
-  // ⑤ 自主模式传输免审 opt-in（vault 设置 collab.autonomy.transfers；默认关=逐条审批）
-  const [transferAutonomy, setTransferAutonomy] = useState(false);
-  // ⑧ 自主模式到期即时提示：轮询差分——上一轮在场、这一轮消失且非人工收回 → toast。
-  // 人工收回在 toggle/kill 时登记进 KILLED，避免「点了急停还弹到期提示」的误报。
-  const autonomyKnownRef = useRef<Set<string>>(new Set());
-  const autonomyKilledRef = useRef<Set<string>>(new Set());
-  const [brief, setBrief] = useState<Brief | null>(null);
-  // 任务目标（R9：人类→Agent 委托留言）：draft 编辑中不被简报轮询覆盖，
-  // 保存/清除后落盘（goalDirty 复位）再随简报同步；
-  // T38-PV：未保存草稿按 sid 暂存（goalDrafts），切标签再切回不丢
-  const [goalDraft, setGoalDraft] = useState("");
-  const goalDirty = useRef(false);
-  const goalDrafts = useRef<Map<string, string>>(new Map());
-  const goalRef = useRef<HTMLTextAreaElement | null>(null);
-  // 上一次渲染所对应的会话：必须用 state 而非 ref 参与「渲染期同步」比较。
-  // ref 在渲染中写入后，若这次渲染被并发更新打断丢弃，goalDraft 的 setState 也
-  // 一起丢，但 ref 已推进——下一次提交就成了「新 sid + 旧草稿」，H1 泄漏窗重现
-  // （满载全量回归时 15-goal 逐帧采样偶发闪 1 帧）。state 比较在弃渲染后仍成立，
-  // 会重新走一遍暂存/恢复。
-  const [goalSid, setGoalSid] = useState<string | null>(null);
-  // 简报 ref：拖拽上传回调里读当前 cwd（不进依赖数组，避免监听器随简报反复重订阅）
-  const briefRef = useRef<Brief | null>(null);
-  useEffect(() => { briefRef.current = brief; }, [brief]);
-  // 控制权默认 Human（安全侧）：sessions 尚未加载/切到新会话时，不能沿用
-  // 上一个会话的 Agent 状态去跳过「交给 Agent」确认条。
-  const [owner, setOwner] = useState<"Human" | "Agent">("Human");
-  const [mcp, setMcp] = useState<McpStatus>({ endpoint: "", agents: [] });
-  // C9（R43）：协作启用生命周期（人类专属）。state=Enabled 才开放 Agent admission；
-  // 新装默认 Disabled（无自动 MCP 监听），旧版升级保留 Enabled。generation 供停用封口对账。
-  const [collab, setCollab] = useState<CollabStatus>({ state: "Disabled", generation: 0, configured_agents: 0, active_requests: 0, endpoint: "" });
-  // 停用影响预览对话框（非空 = 已拉取影响并等待用户确认）
-  const [disableImpact, setDisableImpact] = useState<DisableImpact | null>(null);
-  const [collabBusy, setCollabBusy] = useState(false);
+  // 当前会话工作目录（session_cwd，shell 集成上报）：按 { sid, cwd } 存放，供 SFTP
+  // 首载链、定位到终端目录与拖拽上传预填目录使用。
+  const [sessionCwd, setSessionCwd] = useState<{ sid: string; cwd: string | null } | null>(null);
+  const sessionCwdRef = useRef<string | null>(null);
+  useEffect(() => { sessionCwdRef.current = sessionCwd?.sid === sid ? sessionCwd.cwd : null; }, [sessionCwd, sid]);
   // 连接状态机：null=空闲；连接中显示主机名；失败显示错误
   // R23（C1 消费）：attempt 真值表——begin_connection 返回 attempt_id，
   // 相位经 connection-event（真实）/connection_status 轮询（demo）推进；
@@ -1612,7 +1553,6 @@ export default function App() {
   // 十九轮：命令面板（⌘K / Ctrl+K / 工具栏按钮）
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [showImport, setShowImport] = useState(false);
-  const [showAgentHelp, setShowAgentHelp] = useState(false);
   const [editingHost, setEditingHost] = useState<Host | null>(null);
   // C7（DF7.4 转手工表单）：导入面板把不可直接导入的条目预填进连接表单（upsert_host，零新命令）
   const [prefillEntry, setPrefillEntry] = useState<SshConfigPreview | null>(null);
@@ -1628,25 +1568,9 @@ export default function App() {
       return Number.isFinite(v) ? Math.min(300, Math.max(200, v)) : 224;
     } catch { return 224; }
   });
-  // 活动栏轮：左侧栏第二个视图「Agent 对话」。与主机栏互斥（开一个关另一个，双写
-  // localStorage），默认关（首次须从活动栏显式打开——演练外壳，别抢首屏）。终端优先：
-  // Agent 与 Fleet 共用 300–440 窄栏、默认 340；只走 localStorage（主机栏的 blob 域
-  // 不带它，避免动 workspace schema；刷新恢复同效），旧持久值按新边界钳制。
-  const [agentOpen, setAgentOpen] = useState(() => {
-    // 移动端 v1 不暴露 Agent：桌面留下的持久态不在这里复活
-    if (isMobilePlatform()) return false;
-    try { return localStorage.getItem("ui.agentbar") === "1"; } catch { return false; }
-  });
-  // 编排者视图（Fleet 轮）：活动栏第三入口，跨会话派发任务。与主机栏/Agent 视图
-  // 三向互斥（同一左栏），持久键 ui.fleetbar；对话键固定 "fleet"（与 Rust 侧
-  // FLEET_KEY 对应），不随激活标签页切换。
-  const [fleetOpen, setFleetOpen] = useState(() => {
-    if (isMobilePlatform()) return false;
-    try { return localStorage.getItem("ui.fleetbar") === "1"; } catch { return false; }
-  });
-  // 监控大屏（大屏轮）：活动栏第四入口，多服务器资源监控（CPU/内存/网络 +
-  // Ascend NPU）。同左栏互斥族（现四向），持久键 ui.monitorbar。呈现为盖住
-  // 主区的整幅大屏（绝对定位覆盖层，终端不卸载），不再有侧栏宽度态。
+  // 监控大屏（大屏轮）：活动栏入口，多服务器资源监控（CPU/内存/网络 +
+  // Ascend NPU）。与主机栏互斥，持久键 ui.monitorbar。呈现为盖住
+  // 主区的整幅大屏（绝对定位覆盖层，终端不卸载）。
   const [monitorOpen, setMonitorOpen] = useState(() => {
     if (isMobilePlatform()) return false;
     try { return localStorage.getItem("ui.monitorbar") === "1"; } catch { return false; }
@@ -1663,14 +1587,6 @@ export default function App() {
   const [monNpu, setMonNpu] = useState(() => {
     try { return localStorage.getItem("tinyssh.monNpu") === "1"; } catch { return false; }
   });
-  const [agentWidth, setAgentWidth] = useState(() => {
-    try {
-      const v = Number.parseInt(localStorage.getItem("ui.agentbar_w") ?? "", 10);
-      return Number.isFinite(v)
-        ? Math.min(AGENT_WIDTH_MAX, Math.max(AGENT_WIDTH_MIN, v))
-        : AGENT_WIDTH_DEFAULT;
-    } catch { return AGENT_WIDTH_DEFAULT; }
-  });
   const [hostQuery, setHostQuery] = useState("");
   // 五轮架构（逐键全树重渲染根治）：主机搜索改非受控 + 150ms 防抖——此前每键
   // setHostQuery 都触发整棵 App 树 reconcile。键入即时上屏（原生 DOM），过滤值
@@ -1678,8 +1594,8 @@ export default function App() {
   const hostSearchRef = useRef<HTMLInputElement | null>(null);
   const hostDebounceRef = useRef(0);
   useEffect(() => () => { if (hostDebounceRef.current) window.clearTimeout(hostDebounceRef.current); }, []);
-  // 右侧任务面板：一次只呈现文件 / 协作 / 转发 / 活动记录之一（§4.3/§6.6），缺省关闭
-  const [rightPanel, setRightPanel] = useState<null | "files" | "collab" | "forwards" | "log" | "blocks">(null);
+  // 右侧任务面板：一次只呈现文件 / 转发 / 命令块之一，缺省关闭
+  const [rightPanel, setRightPanel] = useState<null | "files" | "forwards" | "blocks">(null);
   // 面板宽度（用户反馈固定 384 读文件/日志太窄）：左缘抓手拖动，320–560 档；
   // 落 localStorage（同 hostbar/agentbar 宽度的做法，workspace blob 只管开合）。
   const [taskPanelW, setTaskPanelW] = useState(() => {
@@ -1805,10 +1721,6 @@ export default function App() {
   hostbarOpenRef.current = hostbarOpen;
   const hostbarWidthRef = useRef(hostbarWidth);
   hostbarWidthRef.current = hostbarWidth;
-  const agentOpenRef = useRef(agentOpen);
-  agentOpenRef.current = agentOpen;
-  const agentWidthRef = useRef(agentWidth);
-  agentWidthRef.current = agentWidth;
 
   // 专注模式切换（F11 / 标签条按钮 / 命令面板同一入口）：chrome 态同步落 localStorage；
   // 系统全屏走 Tauri setFullscreen（capability core:window:allow-set-fullscreen）。
@@ -1960,17 +1872,12 @@ export default function App() {
       // 七轮：六个查询原本串行 await（每 3s 六趟往返），彼此无依赖——并成一批，
       // 空闲空转从「六趟之和」压到「最慢一趟」；任一失败仍整体抛出（行为不变）
       const snapAt = performance.now();
-      // 每个查询独立降级：审批/自主模式不能因为 list_sessions/list_hosts 的
-      // 一次瞬时失败而整批不刷新——否则审批超时/已决后内联卡会长期停留。
-      const [sessionsRaw, nextHosts, nextMeta, nextRecents, approvalsRaw, nextAutonomy] = await Promise.all([
+      const [sessionsRaw, nextHosts, nextMeta, nextRecents] = await Promise.all([
         (invoke("list_sessions") as Promise<SessionInfo[]>).catch(() => null),
         (invoke("list_hosts") as Promise<Host[]>).catch(() => null),
         // R20：收藏/最近元数据（失败不阻断列表——空 meta 即全部视为未收藏）
         invoke("list_host_metadata").then((v) => v as HostMeta[]).catch(() => null),
         invoke("list_recent_hosts").then((v) => v as RecentHost[]).catch(() => null),
-        (invoke("list_approvals", { pendingOnly: false }) as Promise<ApprovalItem[]>).catch(() => null),
-        // ② 自主模式横幅数据（跟随 3s 轮询；到期由核心惰性清除，前端只显示剩余）
-        (invoke("autonomy_list") as Promise<AutonomyGrant[]>).catch(() => null),
       ]);
       if (sessionsRaw) {
         const nextSessions = applyTabOrder(sessionsRaw);
@@ -1989,32 +1896,12 @@ export default function App() {
       if (nextMeta) setHostMeta((prev) => sameShape(prev, nextMeta));
       if (nextRecents) setRecents((prev) => sameShape(prev, nextRecents));
       setHostsLoaded(true); // §5.6：首载完成后 skeleton 才撤
-      if (approvalsRaw) {
-        const nextApprovals = approvalsRaw.map((a): ApprovalRow => ({ ...a, status: normApprovalStatus(a.status) }));
-        setApprovals((prev) => sameShape(prev, nextApprovals));
-      }
-      if (nextAutonomy) {
-        // ⑧ 到期差分：消失且非人工收回 → 即时提示（横幅本身随 setAutonomy 3s 内消隐）
-        for (const a of autonomyKnownRef.current) {
-          if (!nextAutonomy.some((g) => g.agent_id === a) && !autonomyKilledRef.current.has(a)) {
-            pushToast("info", t("{0} 的自主模式已到期，恢复逐条审批", a));
-          }
-        }
-        for (const a of [...autonomyKilledRef.current]) {
-          if (!nextAutonomy.some((g) => g.agent_id === a)) autonomyKilledRef.current.delete(a);
-        }
-        autonomyKnownRef.current = new Set(nextAutonomy.map((g) => g.agent_id));
-        // 同款 bailout（找茬四轮 B4）：此前唯一漏网——autonomy_list 每 3s 反序列化
-        // 新数组，引用恒变 → App 全树每 3s 必 diff（上方注释自述的「数据没变整树
-        // 静默」被架空，墙开着时空闲态也持续烧 CPU）
-        setAutonomy((prev) => sameShape(prev, nextAutonomy));
-      }
     } catch {
       // 审核低-5：首载失败也必须撤骨架给出空态出口（否则永久骨架 + 未处理 rejection）；
       // 3s 轮询自愈，错误不逐条打扰（连接类失败另有常驻横幅）
       setHostsLoaded(true);
     }
-  }, [pushToast]);
+  }, []);
   const refreshListsRef = useRef(refreshLists);
   refreshListsRef.current = refreshLists;
 
@@ -2048,51 +1935,6 @@ export default function App() {
       setDetailErr(friendlyError(e));
     }
   }, []);
-
-  // R41（§6.6）活动记录：本视图**自带**查询（不寄生协作面板）。默认当前会话，
-  // 可切全部；可筛人类/Agent 与事件类型；翻页走 seq 游标（连续，不重不漏）。
-  const LOG_PAGE = 40;
-  // 请求代次：切范围/筛选/会话会连发多条查询，响应可能乱序到达（原生 IPC 并发执行命令）。
-  // 只认最后一次发出的那一代——否则先发后到的旧筛选结果会盖掉新筛选结果（rev-r41 低-4）。
-  const logGenRef = useRef(0);
-  const loadLog = useCallback(async (more: boolean) => {
-    const gen = ++logGenRef.current;
-    setLogBusy(true); setLogErr(null);
-    try {
-      const beforeSeq = more && logEvents.length > 0 ? logEvents[logEvents.length - 1].seq : null;
-      const page = await invoke("audit_query", {
-        sid: logScope === "current" ? (sidRef.current || null) : null,
-        limit: LOG_PAGE,
-        actorKind: logActor || null,
-        action: logAction || null,
-        beforeSeq,
-      });
-      if (gen !== logGenRef.current) return; // 过期响应丢弃（不 setState）
-      setLogTotal(page.total);
-      setLogEvents((prev) => (more ? [...prev, ...page.events] : page.events));
-    } catch (e) {
-      if (gen !== logGenRef.current) return;
-      setLogErr(friendlyError(e));
-      if (!more) { setLogEvents([]); setLogTotal(0); }
-    } finally {
-      if (gen === logGenRef.current) setLogBusy(false);
-    }
-  }, [logScope, logActor, logAction, logEvents]);
-
-  // 面板打开 / 范围 / 筛选 / 当前会话变化 → 重取首页（切范围不叠加旧页，避免串台）。
-  // 「当前会话」但无会话时不查：`sidRef.current` 为 null 时照常下发会**退化成全局查询**，
-  // 而正文已渲染「未接入会话」空态——标题却按全局总数宣称「共 N 条」，两处自相矛盾
-  // （rev-r41 低-2）。此处直接落空态并作废在途响应。
-  useEffect(() => {
-    if (rightPanel !== "log") return;
-    if (logScope === "current" && !sid) {
-      logGenRef.current++;
-      setLogEvents([]); setLogTotal(0); setLogErr(null); setLogBusy(false);
-      return;
-    }
-    void loadLog(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rightPanel, logScope, logActor, logAction, sid]);
 
   // ---- P1-b：命令块面板（FR-10 V2）。数据=read_blocks 最近 50 条（旧→新），
   // 打开/切会话取一次 + OSC 133 推送即时刷新（makeTerm parser handler →
@@ -2238,24 +2080,10 @@ export default function App() {
   // 凭据守卫（六轮 D6-4 同族）：Esc/✕ 对未提交的私钥草稿做双击确认——第一次
   // 只提示，第二次才真清（设置凭据分区拦截卡的轻量版；纯浏览不拦）。
   const settingsCredGuardRef = useRef(false);
-  // 一次性 Agent Token 与凭据草稿同族：Token 只在面板本地展示一次，关掉设置就再也
-  // 拿不到（只能吊销重签）。面板上报「仍开着」，关闭路径先拦一次再放行。
-  const settingsTokenPendingRef = useRef(false);
-  const settingsTokenGuardRef = useRef(false);
-  const noteIssuedTokenPending = useCallback((pending: boolean) => {
-    settingsTokenPendingRef.current = pending;
-  }, []);
   const closeSettings = useCallback(() => {
-    // 设置里发起的录键/停用确认不随面板关闭而消失：录键监听是全局 capture，
+    // 设置里发起的录键不随面板关闭而消失：录键监听是全局 capture，
     // 设置一关就再没有「正在录键」的提示，后续键盘输入会被静默吞掉。先清干净。
     if (keyCaptureRef.current) setKeyCapture(null);
-    setDisableImpact(null);
-    if (settingsTokenPendingRef.current && !settingsTokenGuardRef.current) {
-      settingsTokenGuardRef.current = true;
-      escKeepFocusRef.current = true; // Esc 只提示不关：焦点留在对话框
-      pushToast("info", t("Agent Token 仍只展示这一次——关闭设置后就无法再查看（可吊销重签）。再按一次 Esc 或 ✕ 确认放弃"));
-      return;
-    }
     if ((credPem.trim() !== "" || credPass.trim() !== "") && !settingsCredGuardRef.current) {
       settingsCredGuardRef.current = true;
       escKeepFocusRef.current = true;
@@ -2263,7 +2091,6 @@ export default function App() {
       return;
     }
     settingsCredGuardRef.current = false;
-    settingsTokenGuardRef.current = false;
     setCredPem(""); setCredPass(""); setCredLabel("");
     setCredNewErr(null); setCredNewOk(null); setCredNewOpen(false); setCredDraftTo(null);
     setShowSettings(false);
@@ -2300,14 +2127,11 @@ export default function App() {
     if (!showAddHost) addHostGuardRef.current = false;
   }, [showAddHost]);
 
-  // 简报归属标记：brief 本身不带 sid，SFTP 首载链凭它判「brief 是不是当前会话的」——
-  // 切会话后 refreshBrief 在途的窗口里 brief 还是上一个会话的，直接用会拿旧 cwd 起载
-  const briefSidRef = useRef<string | null>(null);
-  const refreshBrief = useCallback(async (s: string) => {
+  const refreshCwd = useCallback(async (s: string) => {
     try {
-      const b = await invoke("session_brief", { sid: s });      if (sidRef.current !== s) return; // 审核H1：已切走会话的过期简报直接丢弃，防简报/任务目标跨会话串台
-      briefSidRef.current = s; // 归属标记：SFTP 首载链凭它认简报是不是本会话的（brief 无 sid 字段）
-      setBrief((prev) => sameJson(prev, b));
+      const cwd = await invoke("session_cwd", { sid: s });
+      if (sidRef.current !== s) return;
+      setSessionCwd((prev) => (prev && prev.sid === s && prev.cwd === cwd ? prev : { sid: s, cwd }));
     } catch { /* 会话已关 */ }
   }, []);
 
@@ -2327,58 +2151,8 @@ export default function App() {
     }
   }, [refreshLists]);
 
-  // 简报到达即同步目标输入框（编辑中不覆盖）
-  useEffect(() => { if (!goalDirty.current) setGoalDraft(brief?.goal ?? ""); }, [brief]);
-  // 切会话：把上一会话的未保存草稿按 sid 暂存；目标会话有暂存草稿则恢复，
-  // 否则清空待本会话简报回填——绝不显示上一会话的目标（审核H1：A 的委托
-  // 短暂出现在 B 的输入框里，被随手一存就把 A 的任务写进 B）
-  // 草稿换装必须**渲染期同步**（官方 adjust-state-on-prop-change 模式）：effect 版
-  // 先提交「新 sid + 旧草稿」再在 effect 里清——两拍之间必有一帧已画出的泄漏窗
-  // 口，16ms 逐帧采样器（15-goal H1 断言）撞上就闪 1 帧；渲染期 setState 让同一
-  // 次提交就带上正确草稿，窗口归零。比较基准用 goalSid（state），不用 ref：
-  // 并发渲染被丢弃时 state 更新与比较基准同生共死，不会留下「sid 已换、草稿未换」
-  // 的提交。
-  {
-    if (goalSid !== sid) {
-      if (goalSid && goalDirty.current) goalDrafts.current.set(goalSid, goalDraft);
-      const stashed = sid ? goalDrafts.current.get(sid) : undefined;
-      if (stashed !== undefined) { goalDirty.current = true; setGoalDraft(stashed); }
-      else { goalDirty.current = false; setGoalDraft(""); }
-      setGoalSid(sid);
-    }
-  }
-  // 目标输入框随内容自动增高（上限 150px ≈ 7 行半，超出转内部滚动）
-  useEffect(() => {
-    const el = goalRef.current;
-    if (el) { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 150) + "px"; }
-  }, [goalDraft, sid]);
-  // 会话关闭即清其暂存草稿（审核低-1：防 goalDrafts 无界滞留）
-  useEffect(() => {
-    const live = new Set(sessions.map((s) => s.id));
-    for (const k of [...goalDrafts.current.keys()]) if (!live.has(k)) goalDrafts.current.delete(k);
-  }, [sessions]);
-
-  const saveGoal = useCallback(async (clear = false) => {
-    const target = sidRef.current;
-    if (!target) return;
-    const gv = clear ? "" : goalDraft.trim();
-    try {
-      await invoke("set_session_goal", { sid: target, goal: gv ? gv : null });
-      goalDirty.current = false;
-      goalDrafts.current.delete(target); // 已落盘，清掉该会话的暂存草稿
-      if (clear) setGoalDraft("");
-      pushToast("ok", gv ? t("任务目标已更新，Agent 读简报可见") : t("任务目标已清除，Agent 简报同步移除"));
-      void refreshBrief(target);
-      void refreshLists(); // goal_set 审计事件即时反映到列表/简报（活动记录面板自带刷新）
-    } catch (e) {
-      pushToast("err", friendlyError(e));
-    }
-  }, [goalDraft, refreshBrief, refreshLists, pushToast]);
-
   useEffect(() => {
     refreshLists();
-    invoke("mcp_status").then(setMcp);
-    invoke("collab_status").then((v) => setCollab((prev) => sameJson(prev, v))).catch(() => {});
     // 本地终端一等公民轮：探测清单 + 已选默认 shell（失败静默——下拉空、建连走默认解析）
     invoke("list_local_shells").then((v) => setLocalShells(v)).catch(() => {});
     invoke("get_setting", { key: SETTING_LOCAL_SHELL }).then((v) => setLocalShellId(v ?? "")).catch(() => {});
@@ -2494,14 +2268,11 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hostsLoaded, hosts, hostsError]);
 
-  // 列表轮询：会话状态（断线/重连/重确认）与审计时间线自动刷新
+  // 列表轮询：会话状态（断线/重连/重确认）与工作目录自动刷新
   useEffect(() => {
     const t = setInterval(() => {
       refreshLists();
-      if (sidRef.current) refreshBrief(sidRef.current);
-      // C9（R43）：协作状态与活动请求数随轮询对账（停用封口/重新启用由核心推进，
-      // 多窗口或外部触发时 UI 须收敛）
-      invoke("collab_status").then((v) => setCollab((prev) => sameJson(prev, v))).catch(() => {});
+      if (sidRef.current) refreshCwd(sidRef.current);
       // 终端尺寸对账：docker ps 等按 PTY 宽度排版，PTY 与 xterm 失配时表格折行错乱。
       // xterm（用户所见）为权威单向校正后端——任何一环丢掉的 resize 在 3s 内自动收敛。
       // 分屏（T19）时左右两个 pane 各自对账。
@@ -2522,46 +2293,9 @@ export default function App() {
       }
     }, 3000);
     return () => clearInterval(t);
-  }, [refreshLists, refreshBrief]);
+  }, [refreshLists, refreshCwd]);
 
-  // 审批事件推送（仅 Tauri 环境；纯浏览器 demo 模式无事件通道）。新审批到达的
-  // 主动通知（找茬四轮 D1）：此前只刷列表——Agent 卡在等审批时用户可能长时间
-  // 无感（标题栏 pill/rail 徽标在全屏终端打字时太小）。与 trigger-event 同待遇：
-  // toast（带「去审批」动作）+ 标签铃；ApprovalEvent 线格式 = {"New"|"Updated": item}。
-  useEffect(() => {
-    if (!inTauri) return;
-    return tauriListen(
-      listen<{
-        New?: { session_id: string; command: string };
-        Updated?: { status?: string; command?: string };
-      }>(
-        "approval-event",
-        (e) => {
-          void refreshLists();
-          const updated = e.payload?.Updated;
-          if (updated && ["Timeout", "timeout"].includes(String(updated.status ?? ""))) {
-            pushToast("info", t("审批已超时，命令未执行"));
-          }
-          const item = e.payload?.New;
-          if (!item) return; // Updated=批准/拒绝/超时收尾；超时已单独提示
-          pushToast("info", t("新的待审批：{0}", (item.command || "").slice(0, 60)), {
-            label: t("去审批"),
-            title: t("打开协作面板处理审批"),
-            run: () => setRightPanel("collab"),
-          });
-          setBellSids((cur) => {
-            if (cur.has(item.session_id)) return cur;
-            const n = new Set(cur);
-            n.add(item.session_id);
-            return n;
-          });
-        },
-      ),
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refreshLists]);
-
-  // P2-b 输出触发器命中：toast + 标签铃（send 动作的审批卡走 approval-event 既有链）。
+  // P2-b 输出触发器命中：toast + 标签铃。
   // demo 域无事件通道——命中路径由 Rust triggers_tests 钉住，UI 侧只管呈现。
   useEffect(() => {
     if (!inTauri) return;
@@ -4586,13 +4320,6 @@ export default function App() {
   // 状态供 UI 渲染；ref 供 makeTerm 闭包与快捷键读取（避开 stale closure）
   const [fontSize, setFontSize] = useState(FONT_DEFAULT);
   const [showSettings, setShowSettings] = useState(false);
-  // 面板卸载即 Token 随本地态消失：守卫复位，下次打开不继承「已提示过一次」。
-  useEffect(() => {
-    if (!showSettings) {
-      settingsTokenPendingRef.current = false;
-      settingsTokenGuardRef.current = false;
-    }
-  }, [showSettings]);
   // T34：原生菜单「设置…⌘,」→ 打开显示设置面板；应用版本号（关于面板同源）
   const [appVersion, setAppVersion] = useState<string | null>(null);
   // 版本号轮：编译时间（build.rs 注入的编译期常量；演示域 demo 镜像回 null，
@@ -5282,11 +5009,6 @@ export default function App() {
       // 键位表（键位配置轮）：demo 走 localStorage，坏串/缺省回落默认表
       const kmRaw = safeGet(KEYMAP_SETTING);
       if (kmRaw) loadKeymap(kmRaw);
-      // ⑤ 传输免审 opt-in：demo 与 persistSetting 同走 localStorage
-      setTransferAutonomy(safeGet("collab.autonomy.transfers") === "1");
-      // ⑦ 记录保留期：demo 同走 localStorage（坏值回落 30 天）
-      const rr = Number(safeGet("collab.records.retention_days") ?? "30");
-      setRecordsRetention(Number.isFinite(rr) && rr >= 0 ? rr : 30);
       // P0 终端品质：同源 localStorage（persistSetting 的 demo 分支写入）
       applyTermQuality((k) => { try { return localStorage.getItem(k); } catch { return null; } });
       invoke("get_workspace")
@@ -5334,17 +5056,6 @@ export default function App() {
       const m = new Map(pairs);
       applyTermQuality((k) => m.get(k) ?? null);
     });
-    // ⑤ 传输免审 opt-in 开关回读（vault 设置，默认关=传输逐条审批）
-    invoke("get_setting", { key: "collab.autonomy.transfers" })
-      .then((v) => setTransferAutonomy(v === "1"))
-      .catch(() => {});
-    // ⑦ 记录保留期回读（vault 设置，坏值回落 30 天；0=永久）
-    invoke("get_setting", { key: "collab.records.retention_days" })
-      .then((v) => {
-        const n = Number(v ?? "30");
-        setRecordsRetention(Number.isFinite(n) && n >= 0 ? n : 30);
-      })
-      .catch(() => {});
     // 字号/色板/外观三路都落定后派生一次（applyAppearance/loadPalette 内部亦有派生，
     // 这里兜底「全部缺省」的首次启动路径）
     void Promise.all([fontP, paletteP, wsP]).then(() => {
@@ -5683,12 +5394,8 @@ export default function App() {
     if (open && focusSearch) {
       window.setTimeout(() => hostSearchRef.current?.focus(), 0);
     }
-    // 活动栏轮：左栏视图互斥——展开主机栏即收起 Agent/编排/监控（双写各自持久键）
+    // 活动栏轮：左栏视图互斥——展开主机栏即收起监控（双写各自持久键）
     if (open) {
-      setAgentOpen(false);
-      try { localStorage.setItem("ui.agentbar", "0"); } catch { /* 隐私模式忽略 */ }
-      setFleetOpen(false);
-      try { localStorage.setItem("ui.fleetbar", "0"); } catch { /* 隐私模式忽略 */ }
       setMonitorOpen(false);
       try { localStorage.setItem("ui.monitorbar", "0"); } catch { /* 隐私模式忽略 */ }
     }
@@ -5713,41 +5420,11 @@ export default function App() {
     w.__tinysshBack = () => backHandlerRef.current();
     return () => { delete w.__tinysshBack; };
   }, []);
-  // Agent 视图开关（活动栏 rail-agent / 命令面板同一入口）：与主机栏/编排/监控互斥。
-  // 关闭也落盘——刷新后保持「上次关了」的意图。
-  const toggleAgent = useCallback((open: boolean) => {
-    setAgentOpen(open);
-    try { localStorage.setItem("ui.agentbar", open ? "1" : "0"); } catch { /* 隐私模式忽略 */ }
-    if (open) {
-      setFleetOpen(false);
-      try { localStorage.setItem("ui.fleetbar", "0"); } catch { /* 隐私模式忽略 */ }
-      setMonitorOpen(false);
-      try { localStorage.setItem("ui.monitorbar", "0"); } catch { /* 隐私模式忽略 */ }
-      if (hostbarOpenRef.current) toggleHostbar(false);
-    }
-  }, [toggleHostbar]);
-  // 编排者视图开关（Fleet 轮）：同款互斥族。
-  const toggleFleet = useCallback((open: boolean) => {
-    setFleetOpen(open);
-    try { localStorage.setItem("ui.fleetbar", open ? "1" : "0"); } catch { /* 隐私模式忽略 */ }
-    if (open) {
-      setAgentOpen(false);
-      try { localStorage.setItem("ui.agentbar", "0"); } catch { /* 隐私模式忽略 */ }
-      setMonitorOpen(false);
-      try { localStorage.setItem("ui.monitorbar", "0"); } catch { /* 隐私模式忽略 */ }
-      if (hostbarOpenRef.current) toggleHostbar(false);
-    }
-  }, [toggleHostbar]);
-  // 监控大屏开关（大屏轮）：同左栏互斥族（现四向）——开一个关其余，关闭
-  // 也落盘（刷新后保持「上次关了」的意图，与 Agent/Fleet 一致）。
+  // 监控大屏开关（大屏轮）：与主机栏互斥——开一个关另一个，关闭也落盘。
   const toggleMonitor = useCallback((open: boolean) => {
     setMonitorOpen(open);
     try { localStorage.setItem("ui.monitorbar", open ? "1" : "0"); } catch { /* 隐私模式忽略 */ }
     if (open) {
-      setAgentOpen(false);
-      try { localStorage.setItem("ui.agentbar", "0"); } catch { /* 隐私模式忽略 */ }
-      setFleetOpen(false);
-      try { localStorage.setItem("ui.fleetbar", "0"); } catch { /* 隐私模式忽略 */ }
       if (hostbarOpenRef.current) toggleHostbar(false);
     }
   }, [toggleHostbar]);
@@ -5798,34 +5475,6 @@ export default function App() {
     try { localStorage.setItem("ui.hostbar_w", String(w)); } catch { /* 隐私模式忽略 */ }
     persistHostbarPrefs(hostbarOpenRef.current, w);
   };
-  // Agent 视图宽度抓手（活动栏轮）：同 hostbar 抓手的 rAF 合帧模式，宽度档 300–440。
-  // x 起算点含活动栏 44px——抓手事件坐标直接对「抓手左缘 = 期望宽」自洽（与 hostbar
-  // 不同：那边无活动栏时抓手 x 即宽）。此处 agentbar 在活动栏右侧，宽 = x - 44。
-  const agGripDrag = useRef(false);
-  const agGripRaf = useRef(0);
-  const agGripDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
-    agGripDrag.current = true;
-  };
-  const agGripMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!agGripDrag.current || e.buttons === 0) return;
-    if (agGripRaf.current) return;
-    const x = e.clientX;
-    agGripRaf.current = requestAnimationFrame(() => {
-      agGripRaf.current = 0;
-      const w = Math.min(AGENT_WIDTH_MAX, Math.max(AGENT_WIDTH_MIN, Math.round(x) - 44));
-      setAgentWidth((cur) => (cur === w ? cur : w));
-    });
-  };
-  const agGripUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!agGripDrag.current) return;
-    agGripDrag.current = false;
-    if (agGripRaf.current) { cancelAnimationFrame(agGripRaf.current); agGripRaf.current = 0; }
-    e.currentTarget.releasePointerCapture(e.pointerId);
-    const w = Math.min(AGENT_WIDTH_MAX, Math.max(AGENT_WIDTH_MIN, Math.round(e.clientX) - 44));
-    setAgentWidth(w);
-    try { localStorage.setItem("ui.agentbar_w", String(w)); } catch { /* 隐私模式忽略 */ }
-  };
   const hostQueryN = hostQuery.trim().toLowerCase();
   // R20（§4.2 主机栏）：收藏置顶分组（有收藏→「收藏/其他主机」两组；无收藏→「全部主机」）、
   // 组内名称排序（byName 见 app-data）、标签 chip 筛选
@@ -5864,7 +5513,7 @@ export default function App() {
   const panelNeed = taskPanelW;
   // 活动栏轮：availW 扣当前打开的左栏视图（主机栏或 Agent 视图，互斥不同时开）。
   // 大屏轮：监控改主区覆盖层（不挤占终端宽度），不再参与 availW 计算
-  const availW = winW - (hostbarOpen ? hostbarWidth : agentOpen || fleetOpen ? agentWidth : 0);
+  const availW = winW - (hostbarOpen ? hostbarWidth : 0);
   // 右侧活动栏 44px 常驻：终端可用宽 = availW - 面板 - 44，故拖宽上限随之收
   const tpMaxW = Math.max(320, Math.min(560, availW - 560 - 44));
   const tpGripDrag = useRef(false);
@@ -6336,7 +5985,6 @@ export default function App() {
     // 它此前不在这条链里：移动端返回会先关掉整个文件面板，菜单孤零零留在终端上。
     if (sftpMenu) { setSftpMenu(null); return true; }
     if (quitSummary) { void cancelQuit(); return true; }
-    if (delegateDlg) { closeDelegate(); return true; }
     const ap = authPromptQueue[0];
     if (ap) { void answerAuthPrompt(ap.id, ""); return true; }
     const hk = hostKeyQueue[0];
@@ -6351,9 +5999,6 @@ export default function App() {
     if (pendingDrop) { setPendingDrop(null); return true; }
     // 命令面板是带遮罩模态、可叠开在非模态浮层之上——Esc 先关视觉顶层（R3-B-8）
     if (paletteOpen) { setPaletteOpen(false); return true; }
-    // 「停用协作」影响确认是独立 confirm-mask（z90），层级高于设置：先关它，
-    // 否则 Esc/返回会把底下的设置关掉、把这张卡留在屏幕上。
-    if (disableImpact) { setDisableImpact(null); return true; }
     // 触屏选区/链接浮条（z66）压在设置遮罩（z56/57）之上：先关浮条并清选区；
     // 「更多」页里返回只回第一页（与页内「返回」同义），不一步收掉整个浮条
     if (touchBar) { if (touchMore) setTouchMore(false); else closeTouchBar(); return true; }
@@ -6366,10 +6011,6 @@ export default function App() {
     // 大屏覆盖层/广播输入/传输抽屉：非模态但同属浮层链——纯键盘用户要有 Esc 出口
     if (tmuxWallSid) { setTmuxWallSid(null); return true; }
     if (monitorOpen) { toggleMonitor(false); return true; }
-    // Agent/编排是全屏侧栏（手机上是整屏覆盖）：移动端命令面板仍能打开它们，
-    // 但链里没有分支——返回键会直接退 App。桌面顺带获得 Esc 出口。
-    if (agentOpen) { toggleAgent(false); return true; }
-    if (fleetOpen) { toggleFleet(false); return true; }
     if (broadcastOpen) { setBroadcastOpen(false); return true; }
     if (queueOpen) { setQueueOpen(false); return true; }
     if (detail || detailErr) { closeDetail(); return true; }
@@ -6389,7 +6030,6 @@ export default function App() {
     if (showAddHost || editingHost) { closeAddHost(); return true; }
     if (showQuickConnect) { closeQuickConnect(); return true; } // UX2 走查：快速连接对话框的键盘出口（FE7 同族漏网）
     if (showImport) { setShowImport(false); return true; }
-    if (showAgentHelp) { setShowAgentHelp(false); return true; }
     return false;
   };
   // 移动端返回键（Android 系统返回）：复用上面的「栈顶」链——远程触发的询问卡
@@ -6773,7 +6413,7 @@ export default function App() {
       setSid(target);
       sidRef.current = target;
       xtermRef.current = entry.term;
-      refreshBrief(target);
+      refreshCwd(target);
       // 先按目标组的方向重估退化态（上一组的退化态不能带过来），再同步显示类
       checkSplitWidthRef.current();
       applyPanes();
@@ -6781,7 +6421,7 @@ export default function App() {
     // 恢复该标签上次落焦的子窗口（用户反馈：切走再切回总是回第一个/主视图）。
     const restored = focusTermFor(target);
     void invoke("note_terminal", { sid: target, focused: true, paneId: restored?.paneId ?? null }).catch(() => {});
-  }, [applyPanes, refreshBrief, focusTermFor, groupOf, patchGroup]);
+  }, [applyPanes, refreshCwd, focusTermFor, groupOf, patchGroup]);
 
   // 焦点提升（#22）：激活会话变化时优先保「正在看」的主终端用 WebGL。新建超预算的
   // 主终端先落 DOM，切到它时若预算已满，从一个后台主终端收回名额让给它——后台退
@@ -6995,7 +6635,7 @@ export default function App() {
     setSid(null);
     sidRef.current = null;
     xtermRef.current = null;
-    setBrief(null);
+    setSessionCwd(null);
     void invoke("note_terminal", { sid: null, focused: false }).catch(() => {});
     for (const [, e] of termsRef.current) {
       e.el.classList.remove("active", "pane-left", "pane-right", "pane-top", "pane-bottom",
@@ -7395,9 +7035,6 @@ export default function App() {
   }, [confirm]);
   // R23（§6.4 退出应用）：主窗口关闭=请求退出 → 汇总确认；「结束会话并退出」关全部会话后退出
   const [quitSummary, setQuitSummary] = useState<{ sessions: SessionInfo[]; forwards: number } | null>(null);
-  // R42（§6.7）首次委托/交还对话框的开合（其余状态与处理函数见委托段；此处仅为
-  // 让下方 useDialogFocus 的 hook 序先于其处理函数声明而恒定）
-  const [delegateDlg, setDelegateDlg] = useState(false);
   // §7.4 弹窗 focus trap（调用须在全部相关 state 声明之后；hook 序恒定）
   useDialogFocus(showSettings, settingsPanelRef);
   // R41 视觉复验 M2：草稿确认框消解时（「留下继续编辑」/「丢弃草稿并切换」）被点的按钮
@@ -7414,7 +7051,6 @@ export default function App() {
   }, [credDraftTo, showSettings]);
   useDialogFocus(!!detail || !!detailErr, detailPanelRef);
   useDialogFocus(confirm?.kind === "closeSession", closeConfirmRef);
-  useDialogFocus(delegateDlg, delegateDlgRef);
   useDialogFocus(!!quitSummary, quitConfirmRef);
   useDialogFocus(confirm?.kind === "deleteHost", delHostRef);
   useDialogFocus(confirm?.kind === "deleteIdentity", delIdentRef);
@@ -7600,21 +7236,6 @@ export default function App() {
   useEffect(() => {
     if (showSettings) { setCredErr(null); void refreshIdentities(); } // rev-r21 L1：开沿清残留错误
   }, [showSettings, refreshIdentities]);
-  // Agent 接入状态在设置页开着时要跟着外部变化走：CLI 新签发的 Agent（帮助文案
-  // 推荐 `tinyssh agent create`）此前要重启或手动关/开协作才出现在列表里，
-  // 「已配置 1」与「暂无 Agent 接入」同屏打架、委托被误判未接入。
-  useEffect(() => {
-    if (!showSettings) return;
-    let dead = false;
-    const pull = () => {
-      invoke("mcp_status")
-        .then((v) => { if (!dead) setMcp(v); })
-        .catch(() => { /* 面板继续用上一次投影 */ });
-    };
-    pull();
-    const iv = window.setInterval(pull, 5000);
-    return () => { dead = true; window.clearInterval(iv); };
-  }, [showSettings]);
 
   // ⌘1–9 / ⌘W / ⌘⇧[] / Esc 已并入上方统一 action 分发（R13）
 
@@ -7974,7 +7595,7 @@ export default function App() {
   }, [pushToast]);
   const startUploads = useCallback(async (paths: string[], destDir?: string, sid?: string) => {
     const s = sid ?? sidRef.current;
-    const cwd = destDir ?? (s ? briefRef.current?.cwd : undefined);
+    const cwd = destDir ?? (s ? sessionCwdRef.current : undefined);
     for (const p of paths) {
       const name = pathBasename(p);
       const tempId = `pending-${Date.now()}-${++pendingSeqRef.current}-${name}`;
@@ -7983,7 +7604,7 @@ export default function App() {
         continue;
       }
       if (!cwd) {
-        upsertTransfer({ id: tempId, kind: "Upload", name, remote: "—", local: p, status: "failed", error: t("无法确定远程目录（现场简报未就绪），未上传") });
+        upsertTransfer({ id: tempId, kind: "Upload", name, remote: "—", local: p, status: "failed", error: t("无法确定远程目录（shell 集成未上报 cwd），未上传") });
         continue;
       }
       const remote = joinPath(cwd, name);
@@ -8195,10 +7816,7 @@ export default function App() {
       sftpAnchorRef.current = null;
       // rev-r31 低-5：无快照的新会话同样清路径——面包屑短暂显示上一会话路径是残留
       setSftpPath(""); setSftpPathInput("");
-      // R3-B-3：新会话不持旧会话的 brief——否则新会话 brief 与旧会话字节级全等
-      // 时 sameJson 返回旧引用、无重渲染，SFTP 首载链的 brief 门永不打开（列表
-      // 静默空白）。置 null 后新 brief 到达必发生 null→对象引用变化，首载必跑。
-      setBrief(null);
+      setSessionCwd(null);
     }
     setSftpCursor(-1);
     sftpFirstSidRef.current = saved ? sid : null;
@@ -8212,16 +7830,16 @@ export default function App() {
     for (const k of [...sftpSavedRef.current.keys()]) if (!alive.has(k)) sftpSavedRef.current.delete(k);
   }, [sftpAliveKey]);
   // §348 首次打开链：本次连接可信 cwd → SFTP 初始目录（resolve null）→ 手动输入。
-  // brief 到达（cwd 可用性已知）才起链；每会话一次（有快照恢复的会话不再首载——
+  // session_cwd 到达（cwd 可用性已知）才起链；每会话一次（有快照恢复的会话不再首载——
   // 恢复的位置优先），后续浏览位置不回跳。
   useEffect(() => {
-    if (!sid || sftpFirstSidRef.current === sid || brief === null || briefSidRef.current !== sid) return;
+    if (!sid || sftpFirstSidRef.current === sid || !sessionCwd || sessionCwd.sid !== sid) return;
     sftpFirstSidRef.current = sid;
     void (async () => {
-      if (brief.cwd) {
+      if (sessionCwd.cwd) {
         // 首载也走 resolve，避免把未经后端确认的 shell cwd 直接当成 SFTP 浏览面。
         // Windows 本机会话会在这里得到 `\\?\C:\…` 的规范路径。
-        const ok = await navigateTo(brief.cwd);
+        const ok = await navigateTo(sessionCwd.cwd);
         if (ok || sidRef.current !== sid) return;
       }
       try {
@@ -8232,7 +7850,7 @@ export default function App() {
         if (sidRef.current === sid) setSftpErr(friendlyError(e));
       }
     })();
-  }, [sid, brief, loadDir, navigateTo]);
+  }, [sid, sessionCwd, loadDir, navigateTo]);
 
   // R31 §350 显示列表：隐藏项过滤 + 名称筛选 + 排序（目录恒在前；
   // 未知大小/时间恒排后且不参与方向翻转——不以 0 冒充，§352）
@@ -8553,7 +8171,7 @@ export default function App() {
   // 面板开合/浏览路径经 ref 读取（探针实证 300ms 窗内 hook 重注册竞态——闭包捕获
   // 旧 rightPanel 会借到已关闭面板的路径，违 §354）——同源判别用 ref 不用闭包
   const taskPanelRef = useRef<HTMLElement | null>(null);
-  const rightPanelRef = useRef<null | "files" | "collab" | "forwards" | "log" | "blocks">(null);
+  const rightPanelRef = useRef<null | "files" | "forwards" | "blocks">(null);
   useEffect(() => { rightPanelRef.current = rightPanel; }, [rightPanel]);
   const beginDropUploads = useCallback((paths: string[], pos?: { x: number; y: number }) => {
     if (!paths.length) return;
@@ -8571,10 +8189,10 @@ export default function App() {
       if (r && pos.x >= r.left && pos.x <= r.right && pos.y >= r.top && pos.y <= r.bottom) zone = "panel";
     }
     if (zone === "panel") { void startUploads(paths, sftpPathRef.current || undefined, s); return; }
-    // 可信目标=该会话 brief.cwd（shell 集成上报，与定位钮同源）；不可信而面板可见
+    // 可信目标=该会话 session_cwd（shell 集成上报，与定位钮同源）；不可信而面板可见
     // 且正在浏览 → 以浏览目录预填；不可见面板旧路径一律不借用（§354）——面板关闭时
     // 即使曾浏览过也不预填，留空必填
-    const prefill = briefRef.current?.cwd || (rp === "files" ? sftpPathRef.current : "") || "";
+    const prefill = sessionCwdRef.current || (rp === "files" ? sftpPathRef.current : "") || "";
     setPendingDropDir(prefill);
     setPendingDropErr(null);
     setPendingDrop({ paths, sid: s });
@@ -9808,331 +9426,8 @@ export default function App() {
   );
   const wallClose = useCallback(() => setTmuxWallSid(null), []);
 
-  const takeover = async () => {
-    if (!sid) return;
-    try {
-      await invoke("set_control", { sid, owner: "Human", stopRunning: false });
-      // 冻结后模型若还在流式生成，面板看起来「Agent 还在干活」也白烧 token：
-      // 只停模型生成（工具已被冻结）；在跑的命令仍按「接管」承诺不中断。
-      if (embeddedReady) void invoke("agent_cancel_model", { sid }).catch(() => {});
-      await refreshLists();
-      pushToast("info", t("已接管——Agent 冻结，终端归你"));
-    } catch (e) { pushToast("err", friendlyError(e)); } // 审核低-7：会话刚死等失败不再静默
-  };
-  // 「接管并停止任务」逐条披露停止结果（PRD FR-6：不谎报——升级后仍未停止要标红）
-  const [stopResult, setStopResult] = useState<{ hostName: string; report: TakeoverReport } | null>(null);
-  const takeoverStop = async () => {
-    if (!sid) return;
-    try {
-      const r = await invoke("set_control", { sid, owner: "Human", stopRunning: true });
-      setStopResult({ hostName: sessions.find((x) => x.id === sid)?.host_name ?? "", report: r });
-      await refreshLists();
-    } catch (e) { pushToast("err", friendlyError(e)); }
-  };
-  // 内嵌 Agent 的轻量委托：Agent 视图发送门用（不走 MCP 协作对话框——控制权交托
-  // 同一个核心 delegate_session，目标留空；返回 true=已交托，调用方继续发送）。
-  const delegateEmbedded = async (): Promise<boolean> => {
-    if (!sid) return false;
-    try {
-      await invoke("delegate_session", { sid, goal: null });
-      await refreshLists();
-      pushToast("info", t("已把会话交给内置 Agent——工具栏「接管」随时收回"));
-      return true;
-    } catch (e) {
-      pushToast("err", friendlyError(e));
-      return false;
-    }
-  };
-  // 内嵌 agent 自主模式（人类授权，按 client_id 记账）：免逐条审批，deny 名单
-  // 仍硬拦、传输仍逐条、审计 outcome=Autonomous 可辨；急停行（autonomy_list 变化）
-  // 与此处同源——刷新后状态一致。ttl 传 null = 手动关闭才失效。
-  const toggleEmbeddedAutonomy = async (enable: boolean) => {
-    try {
-      await invoke("set_autonomy", { agentId: EMBEDDED_AGENT_ID, enable, ttlMinutes: null });
-      if (!enable) autonomyKilledRef.current.add(EMBEDDED_AGENT_ID);
-      await refreshLists();
-      enable
-        ? pushToast("ok", t("已开启自主模式：命令免逐条审批（危险名单仍拦截、传输仍逐条、全量记录，急停条可撤回）"))
-        : pushToast("info", t("已关闭自主模式：恢复逐条审批"));
-    } catch (e) {
-      pushToast("err", t("自主模式切换失败：{0}", errMsg(e)));
-    }
-  };
-  // R42（§6.7）首次委托 / 交还：**显式提交**的同一个受控转换（核心 delegate_session）。
-  // 取消对话框不改动控制权；核心成功返回才切 Agent-owned；任务目标可选（留空**不清除**
-  // 既有目标——与「任务目标」栏的清除语义不同）。服务未启用时先引导设置接入，返回后
-  // 仍须在此单独确认转交（不自动提交）。
-  const [delegateGoal, setDelegateGoal] = useState("");
-  const [delegateCap, setDelegateCap] = useState<ShellCapability | null>(null);
-  const [delegateBusy, setDelegateBusy] = useState(false);
-  const [delegateErr, setDelegateErr] = useState<string | null>(null);
-  const openDelegate = () => {
-    setDelegateGoal(brief?.goal ?? "");
-    setDelegateErr(null);
-    setDelegateCap(null);
-    setDelegateDlg(true);
-    if (sid) invoke("shell_capability", { sid }).then(setDelegateCap).catch(() => setDelegateCap(null));
-  };
-  const closeDelegate = () => {
-    setDelegateDlg(false); setDelegateGoal(""); setDelegateErr(null); setDelegateBusy(false);
-  };
-  const submitDelegate = async () => {
-    if (!sid || delegateBusy || (!collabConfigured && !embeddedReady)) return;
-    setDelegateBusy(true); setDelegateErr(null);
-    try {
-      const g = delegateGoal.trim();
-      await invoke("delegate_session", { sid, goal: g ? g : null });
-      const wasAgent = !!current?.ever_agent_owned;
-      closeDelegate();
-      await refreshLists();
-      void refreshBrief(sid);
-      pushToast("info", wasAgent ? t("已交还 Agent——后续操作请求走审批") : t("已交给 Agent——后续操作请求走审批"));
-    } catch (e) {
-      setDelegateErr(friendlyError(e));
-      setDelegateBusy(false);
-    }
-  };
-
-  // C9（R43）协作启用生命周期（人类专属）。停用：先预览影响 → 用户确认 → 核心**原子**
-  // 封 admission（立即拒绝新 Agent 请求，不等待逐个接管）并作废存量；重新启用须**显式**
-  // 且核心确认旧停用已收敛（先前作废请求不复活）。失败保持封闭，UI 提供重试/查询。
-  const openDisableDialog = async () => {
-    if (collabBusy) return;
-    setCollabBusy(true);
-    try {
-      setDisableImpact(await invoke("collab_disable_preview"));
-    } catch (e) { pushToast("err", friendlyError(e)); }
-    finally { setCollabBusy(false); }
-  };
-  const confirmDisable = async () => {
-    if (collabBusy) return;
-    setCollabBusy(true);
-    try {
-      const r = await invoke("collab_disable");
-      setDisableImpact(null);
-      setCollab(await invoke("collab_status"));
-      setMcp(await invoke("mcp_status"));
-      await refreshLists();
-      pushToast("info", t("协作已停用——作废 {0} 个待审批、{1} 个 Agent 会话转回你控制", r.voided_approvals, r.converted_sessions));
-    } catch (e) { pushToast("err", friendlyError(e)); }
-    finally { setCollabBusy(false); }
-  };
-  const enableCollab = async () => {
-    if (collabBusy) return;
-    setCollabBusy(true);
-    try {
-      const st = await invoke("collab_enable");
-      setCollab(st);
-      setMcp(await invoke("mcp_status"));
-      if (st && st.endpoint) pushToast("ok", t("协作已启用——MCP 端点运行中，可签发 Token 接入 Agent"));
-      else pushToast("err", t("协作已启用，但 MCP 端点未运行——Agent 无法接入（请检查端口占用）"));
-    } catch (e) { pushToast("err", friendlyError(e)); }
-    finally { setCollabBusy(false); }
-  };
-  // C9（R43）：DisableFailed = 停用未收敛（admission 仍封闭）。重试 = 再跑一次停用收敛
-  // （核心 collab_disable 从 DisableFailed 重新封口并收敛），收敛为 Disabled 后再启用。
-  const retryDisableConvergence = async () => {
-    if (collabBusy) return;
-    setCollabBusy(true);
-    try {
-      const r = await invoke("collab_disable");
-      setCollab(await invoke("collab_status"));
-      setMcp(await invoke("mcp_status"));
-      await refreshLists();
-      pushToast("info", t("停用已收敛——作废 {0} 个待审批、{1} 个 Agent 会话转回你控制", r.voided_approvals, r.converted_sessions));
-    } catch (e) { pushToast("err", friendlyError(e)); }
-    finally { setCollabBusy(false); }
-  };
-
-  // rev-r47：Agent 生命周期（GUI 内签发/吊销，不再强制去 CLI）。签发返回 token
-  //（仅此一次展示，由设置页弹层呈现）；成功后刷新 mcp_status 投影。
-  const issueAgent = async (id: string, label: string, expiresDays: number | null): Promise<string> => {
-    const token = await invoke("issue_agent", { id, label, expires_days: expiresDays });
-    setMcp(await invoke("mcp_status"));
-    return token;
-  };
-  const revokeAgent = async (id: string): Promise<void> => {
-    await invoke("revoke_agent", { id });
-    setMcp(await invoke("mcp_status"));
-  };
-
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editedCmd, setEditedCmd] = useState("");
-  const [confirmId, setConfirmId] = useState<string | null>(null);
-  const [persistId, setPersistId] = useState<string | null>(null);
-  const [persistPattern, setPersistPattern] = useState("");
-  const approvalErrText = (err: unknown): string => {
-    const msg = errMsg(err);
-    // 双击批准/超时竞态：核心的错误原文是 "no pending approval with this id"，
-    // 对用户没有意义——明确告知该审批已处理，并让列表刷新收卡。
-    return /no pending approval|pending approval with this id/i.test(msg)
-      ? t("该审批已处理或已超时——列表即将刷新")
-      : msg;
-  };
-  const decide = async (id: string, decision: "approve" | "deny" | "edit", edited: string | null) => {
-    // 并发作废（接管/关会话）会拒绝决定（审计 F3）：无 catch 时 unhandled
-    // rejection + 编辑态卡死到下次轮询。失败如实上报、编辑态保留（卡片随轮询刷新）
-    try {
-      await invoke("decide_approval", { id, decision, edited });
-    } catch (err) {
-      pushToast("err", approvalErrText(err));
-      void refreshLists();
-      return;
-    }
-    setEditingId(null);
-    setConfirmId(null);
-    setPersistId(null);
-    await refreshLists();
-  };
-  // 「批准并记住」（审批减摩擦①）：先写策略再批准。记忆失败不阻断批准——
-  // 批准是人类显式意图，记忆只是增益；错误如实上报（如实降级为普通批准）。
-  const rememberThenDecide = async (
-    id: string,
-    scope: { ttlMinutes: number } | { pattern: string },
-  ) => {
-    try {
-      const patterns = await invoke("remember_approval", {
-        id,
-        ttlMinutes: "ttlMinutes" in scope ? scope.ttlMinutes : null,
-        pattern: "pattern" in scope ? scope.pattern : null,
-      });
-      pushToast("ok", t("已记住：{0}", patterns.join("；")));
-    } catch (err) {
-      pushToast("err", t("记忆规则未写入：{0}", errMsg(err)));
-    }
-    await decide(id, "approve", null);
-  };
-  // ② 自主模式急停（横幅按钮）：立即收回该 Agent 的免审批授权
-  const killAutonomy = useCallback(async (agentId: string) => {
-    autonomyKilledRef.current.add(agentId); // ⑧ 人工收回：差分提示不再报「到期」
-    try {
-      await invoke("set_autonomy", { agentId, enable: false });
-      pushToast("ok", t("已收回 {0} 的自主模式", agentId));
-    } catch (err) {
-      // 关闭失败：授权仍在，不能把「人工收回」记账留下（否则真正到期时
-      // 差分提示会被误抑制）。
-      autonomyKilledRef.current.delete(agentId);
-      pushToast("err", errMsg(err));
-    }
-    await refreshLists();
-  }, [pushToast, refreshLists]);
-  // ② 自主模式开关（设置页）：enable + 可选 TTL（分钟）
-  const toggleAutonomy = useCallback(async (agentId: string, enable: boolean, ttlMinutes: number | null) => {
-    if (!enable) autonomyKilledRef.current.add(agentId); // ⑧ 人工关闭：不报「到期」
-    try {
-      await invoke("set_autonomy", { agentId, enable, ttlMinutes });
-      pushToast("ok", enable ? t("已开启 {0} 自主模式", agentId) : t("已关闭 {0} 自主模式", agentId));
-    } catch (err) {
-      if (!enable) autonomyKilledRef.current.delete(agentId);
-      pushToast("err", errMsg(err));
-      return;
-    }
-    await refreshLists();
-  }, [pushToast, refreshLists]);
-
-  // ---- ④ 记录审计时间线（数据面；呈现见 components/records-pane.tsx）----
-  // ⑨ range 只存档位，since 在拉取时刻换算（久置页面的「今天」边界不漂移）
-  const recordsFilterPayload = useCallback(
-    (f: RecordsQuery, until?: string | null) => ({ ...f, since: recordsRangeSince(f.range), until: until ?? null }),
-    [],
-  );
-  const refreshRecords = useCallback(async (f: RecordsQuery) => {
-    setRecordsBusy(true);
-    try {
-      const rows = (await invoke("query_records", { filter: recordsFilterPayload(f) })) as ActionRecord[];
-      setRecordsRows(rows);
-      setRecordsComplete(rows.length < f.limit);
-    } catch {
-      // 记录库读不出来（目录异常等）给空态而非报错弹窗——时间线是回看面，不阻塞设置
-      setRecordsRows([]);
-      setRecordsComplete(true);
-    } finally {
-      setRecordsBusy(false);
-    }
-  }, [recordsFilterPayload]);
-
-  // ⑥ 「加载更早」：游标 = 已载最旧 ts − 1ms（核心 until 为 <= 含端点，同毫秒多条
-  // 随游标一起翻走）；追加前按 seq 去重只是双击竞态兜底
-  const loadMoreRecords = useCallback(async () => {
-    const rows = recordsRows;
-    if (!rows || rows.length === 0 || recordsMoreBusy) return;
-    setRecordsMoreBusy(true);
-    try {
-      const until = new Date(new Date(rows[rows.length - 1].ts).getTime() - 1).toISOString();
-      const batch = (await invoke("query_records", { filter: recordsFilterPayload(recordsFilter, until) })) as ActionRecord[];
-      const seen = new Set(rows.map((r) => r.seq));
-      setRecordsRows([...rows, ...batch.filter((r) => !seen.has(r.seq))]);
-      setRecordsComplete(batch.length < recordsFilter.limit);
-    } catch (err) {
-      pushToast("err", t("加载更早失败：{0}", errMsg(err)));
-    } finally {
-      setRecordsMoreBusy(false);
-    }
-  }, [recordsRows, recordsFilter, recordsMoreBusy, recordsFilterPayload, pushToast]);
-
-  // 打开「记录审计」分区或筛选变化即拉取；手动「刷新」按钮走同一入口
-  useEffect(() => {
-    if (settingsCat === "records") void refreshRecords(recordsFilter);
-  }, [settingsCat, recordsFilter, refreshRecords]);
-
-  const exportRecords = useCallback(async () => {
-    setRecordsExportBusy(true);
-    try {
-      const r = (await invoke("export_records", { filter: recordsFilter })) as { count: number; path: string };
-      pushToast("ok", t("已导出 {0} 条 → {1}", r.count, r.path));
-    } catch (err) {
-      pushToast("err", t("导出失败：{0}", errMsg(err)));
-    } finally {
-      setRecordsExportBusy(false);
-    }
-  }, [recordsFilter, pushToast]);
-
-  // ---- ⑤ 自主模式传输免审 opt-in（vault 设置持久；重启保留，随时刻关）----
-  const changeTransferAutonomy = useCallback((v: boolean) => {
-    setTransferAutonomy(v);
-    persistSetting("collab.autonomy.transfers", v ? "1" : "");
-  }, [persistSetting]);
-
-  // ---- ⑦ 记录保留期（vault 设置持久；超期清理发生在启动 open，重启后生效）----
-  const changeRecordsRetention = useCallback((days: number) => {
-    setRecordsRetention(days);
-    persistSetting("collab.records.retention_days", String(days));
-    pushToast("ok", t("记录保留期已保存，重启后生效"));
-  }, [persistSetting, pushToast]);
-
-  // 审批卡风险分级 approvalRisk 已随审批卡出仓 components/collab-panel.tsx（拆分⑤）
-
-  // 控制权徽标
-  useEffect(() => {
-    const s = sessions.find((x) => x.id === sid);
-    setOwner(s ? s.control_owner : "Human");
-  }, [sessions, sid]);
-
-  // 内嵌 Agent 就绪（已配模型服务）：委托/接管入口的第二把钥匙——此前这些入口
-  // 全部门控 MCP 协作，内嵌 agent 无 MCP 配置时无法进入委托态（exec 一律
-  // ControlTakenByHuman），第一公里断裂。demo（非 inTauri）恒 false，界面零变化。
-  const [agentModelReady, setAgentModelReady] = useState(false);
-  useEffect(() => {
-    if (!inTauri) return;
-    const load = () =>
-      invoke("agent_model_get", {})
-        .then((v) => setAgentModelReady(!!v))
-        .catch(() => setAgentModelReady(false));
-    load();
-    window.addEventListener("agent-model-saved", load);
-    return () => window.removeEventListener("agent-model-saved", load);
-  }, []);
-  const embeddedReady = inTauri && agentModelReady;
-
-  // C9（R43）：admission 门只在 Enabled 开放——停用/停用中/停用失败一律按「未启用」对待
-  //（失败保持封闭，不得回退为可用）。Disabling/DisableFailed 时主界面不出现空审批区。
-  const collabEnabled = collab.state === "Enabled";
-  const collabStateText = collab.state === "Enabled" ? t("协作已启用")
-    : collab.state === "Disabling" ? t("停用中")
-    : collab.state === "DisableFailed" ? t("停用失败（保持封闭）")
-    : t("协作已停用");
-  const hasAgents = collabEnabled && mcp.agents.length > 0;
   const current = sessions.find((x) => x.id === sid);
+  const currentCwd = sessionCwd?.sid === sid ? sessionCwd.cwd : null;
   // 后台会话断线必须出声：盯着 A 标签时 B 掉线此前无任何提示（重连横幅只属于
   // 当前会话），切过去才发现命令没跑。只在进入 Disconnected 的那一拍提示一次；
   // Degraded/Reconnecting 是自动重连的中间态，不打扰。
@@ -10152,48 +9447,17 @@ export default function App() {
     if (lost.length) pushToast("err", t("后台会话已断开：{0}", lost.join(t("、"))));
   }, [sessions, pushToast]);
   // 重确认提示（KI-137，§6.4）：当前会话进入「已重连 · 待核实」的那一拍弹一次
-  // toast 说明语义（人类可继续操作；受限的是 Agent 变更）。此前是常驻整行横幅，
-  // 把标签条和终端整体压矮 27px，直到用户提交第一条命令才让位——用户反馈「重连
-  // 好了也一直在显示，占用显示空间」。状态本身仍全程可见：标签琥珀点 + 工具栏
-  // 状态胶囊（title 带同一句说明）。只认状态迁移的那一拍：页面刚载入时已是
-  // 重确认态的会话不补弹（没有「刚发生」可报）。
+  // toast 说明语义。状态本身仍全程可见：标签琥珀点 + 工具栏状态胶囊（title 带同一句说明）。
+  // 只认状态迁移的那一拍：页面刚载入时已是重确认态的会话不补弹。
   const prevReconfirmRef = useRef(new Map<string, string>());
   useEffect(() => {
     const prev = prevReconfirmRef.current;
     prevReconfirmRef.current = new Map(sessions.map((s) => [s.id, s.state] as const));
     const cur = sessions.find((s) => s.id === sidRef.current);
     if (cur && cur.state === "Reconfirming" && prev.has(cur.id) && prev.get(cur.id) !== "Reconfirming") {
-      pushToast("info", reconfirmNote(cur.control_owner === "Agent"), undefined, 6000);
+      pushToast("info", reconfirmNote(), undefined, 6000);
     }
   }, [sessions, pushToast]);
-  const pendingApprovals = approvals.filter((a) => a.status === "pending");
-  const pendingCount = pendingApprovals.length;
-  // 已处理的审批不再整卡展示，折叠为最近几条一行记录
-  const resolvedApprovals = approvals.filter((a) => a.status !== "pending").slice(-3).reverse();
-  // R42（§3.2/§6.7）：协作入口的两种触发——「有协作配置」常显入口；
-  // 「有实际待审批或 Agent 控制活动」必须显示提醒（不因面板开关/入口偏好而隐藏）。
-  // C9（R43）：停用后不再显示协作入口——重新启用走「设置 → Agent 接入」。
-  const collabConfigured = collabEnabled && mcp.agents.length > 0;
-  // 协作面可用性：内置 Agent（模型已接入）同样能走委托/审批，不能因为没登记
-  // MCP Agent 就把整个协作面当成「未接入」藏起来——否则内置 Agent 的第一公里
-  // 断裂（委托入口/审批区都不出现）。
-  const agentSurfaceReady = collabConfigured || embeddedReady;
-  // 控制权徽标：Agent 面可用才算「Agent 可接管」，否则按手动控制显示（不能让内置
-  // Agent 就绪时仍显示「手动控制」）。
-  const ownerCls = owner === "Human" ? "human" : agentSurfaceReady ? "agent" : "dim";
-  const collabActive = collabEnabled && (pendingCount > 0 || sessions.some((s) => s.control_owner === "Agent"));
-  // §3.2：跨会话审批按「主机 + 会话」明确分组——绝不只展示「当前主机」而误批其他会话。
-  const approvalGroups = useMemo(() => {
-    const bySid = new Map<string, { sess?: SessionInfo; items: ApprovalRow[] }>();
-    for (const a of pendingApprovals) {
-      let g = bySid.get(a.session_id);
-      if (!g) { g = { sess: sessions.find((x) => x.id === a.session_id), items: [] }; bySid.set(a.session_id, g); }
-      g.items.push(a);
-    }
-    return [...bySid.entries()]
-      .map(([sidKey, g]) => ({ sid: sidKey, sess: g.sess, items: g.items }))
-      .sort((x, y) => (x.sess?.host_name ?? "￿").localeCompare(y.sess?.host_name ?? "￿", "zh") || x.sid.localeCompare(y.sid));
-  }, [pendingApprovals, sessions]);
 
   const currentHost = current ? hosts.find((h) => h.id === current.host_id) : undefined;
   // UX 五轮：默认编码 UTF-8 不再上状态条（没有 ssh client 关心默认编码；GBK 例外
@@ -10209,15 +9473,6 @@ export default function App() {
   // 会话不再由所在面板隐含，故按 sid 回查主机名；会话已不在时回退短 id（如实不虚构）。
   const hostLabel = (sid?: string): string =>
     !sid ? "—" : sessions.find((s) => s.id === sid)?.host_name ?? sid.slice(0, 8);
-  // tmux 联动二（Agent 分窗）：活动会话已 attach tmux 时给 agent 面板一行说明
-  //（命令自动落远端专属窗口 tinyssh-agent——切过去可旁观、当前窗口不受打扰）。
-  // fleet 编排者跨主机不落专窗，不显示。
-  const activeTmuxAttached = sid
-    ? sessions.find((s) => s.id === sid)?.tmux_attached ?? null
-    : null;
-  const tmuxAgentNote = !fleetOpen && activeTmuxAttached
-    ? t("Agent 的命令会自动进远端专属 tmux 窗口（tinyssh-agent）执行——切过去即可旁观，当前窗口不受打扰。")
-    : null;
   // 分屏组命名：自动名=两成员显示名相连，渲染期从成员实时推导（成员替换/
   // 交换自动名跟随）；组 name 非空=用户改过名，钉住不跟随。散伙即随组丢弃。
   const memberLabel = (id: string) =>
@@ -10394,26 +9649,6 @@ export default function App() {
         keywords: "broadcast 多会话 同步键入 同发",
         run: () => setBroadcastOpen(true),
       });
-      if ((hasAgents || embeddedReady) && owner === "Agent") {
-        items.push({
-          id: "takeover", group: t("当前会话"), title: t("接管（冻结 Agent，待审批作废）"),
-          keywords: "控制权 takeover",
-          run: () => { void takeover(); },
-        });
-        items.push({
-          id: "takeover-stop", group: t("当前会话"), title: t("接管并停止任务（尝试停止正在运行的命令）"),
-          danger: true, keywords: "控制权 停止 takeover",
-          run: () => { void takeoverStop(); },
-        });
-      }
-      if ((collabConfigured || embeddedReady) && owner === "Human") {
-        items.push({
-          id: "delegate", group: t("当前会话"),
-          title: active.ever_agent_owned ? t("交还 Agent…") : t("交给 Agent…"),
-          keywords: "委托 控制权 delegate",
-          run: () => openDelegate(),
-        });
-      }
       items.push({
         id: "close-session", group: t("当前会话"), title: t("关闭会话（{0}）", tabNames[active.id] ?? active.host_name),
         danger: true, keywords: "关闭 断开",
@@ -10439,21 +9674,7 @@ export default function App() {
       title: hostbarOpen ? t("隐藏主机栏") : t("显示主机栏"), hint: formatBinding(keymap.hostbar, isMacPlatform()),
       run: () => toggleHostbar(!hostbarOpen),
     });
-    // 移动端 v1 只保 SSH + tmux：Agent / 编排 / 监控三项不从命令面板露出
-    // （活动栏按钮已由 CSS 隐藏；命令面板是另一条入口，不能只靠样式）。
     if (!isMobilePlatform()) {
-      items.push({
-        id: "toggle-agent", group: t("应用"),
-        title: agentOpen ? t("关闭 Agent 对话") : t("打开 Agent 对话（演练）"),
-        hint: t("活动栏"), keywords: "agent ai 助手 对话 演练 内置",
-        run: () => toggleAgent(!agentOpen),
-      });
-      items.push({
-        id: "toggle-fleet", group: t("应用"),
-        title: fleetOpen ? t("关闭跨主机编排") : t("打开跨主机编排（Fleet）"),
-        hint: t("活动栏"), keywords: "fleet 编排 跨主机 批量 多机 派发",
-        run: () => toggleFleet(!fleetOpen),
-      });
       items.push({
         id: "toggle-monitor", group: t("应用"),
         title: monitorOpen ? t("关闭资源监控大屏") : t("打开资源监控大屏（多服务器 + Ascend NPU）"),
@@ -10495,12 +9716,10 @@ export default function App() {
   // 自主模式横幅与「接管停止结果」也钉：两者都排在工作区顶部，静林把自动隐藏条
   // 改成不透明 --bg 后，悬停展开会整块盖住它们（GitHub #73 审核发现）。
   const zenPin = sessions.length === 0 || searchOpen || !!renaming || tabsMenuOpen || focusHostMenu || !!tabMenu || !!splitMenu || !!connError
-    || autonomy.length > 0 || !!stopResult
-    || pendingCount > 0 || bellSids.size > 0
+    || bellSids.size > 0
     || (current != null && (
       current.state === "Degraded" || current.state === "Reconnecting"
       || current.state === "Disconnected" || current.state === "Reconfirming"
-      || (hasAgents && owner === "Agent")
     ));
 
   // 监控大屏卡片数据（大屏轮）：按**服务器**去重——同一台机器的多条 SSH 连接
@@ -10623,18 +9842,6 @@ export default function App() {
           </span>
           {/* 自身开销读数（监控条「本机」段迁此）：标题栏常显不依赖会话；纯读数留在拖拽链上 */}
           <SelfMeterTitlebar />
-          {/* 主机栏收展只在左活动栏顶部的 rail-hosts 一处（用户反馈：标题栏收起钮 +
-              折叠态浮动展开钮两处重复且占位），标题栏不再放收起钮 */}
-          {(agentSurfaceReady || collabActive) && (
-            <button className={"collab-badge" + (rightPanel === "collab" ? " ts-open" : "") + (collabActive ? " hot" : "")}
-              data-testid="collab-entry"
-              title={collabActive
-                ? t("{0}——跨会话操作请逐条核对目标主机", pendingCount > 0 ? t("有 {0} 个待审批请求", pendingCount) : t("Agent 正在控制会话"))
-                : t("协作：审批、任务目标与现场简报")}
-              onClick={() => setRightPanel(rightPanel === "collab" ? null : "collab")}>
-              {t("协作")}{pendingCount > 0 ? t(" · {0} 待审批", pendingCount) : collabActive ? t(" · Agent 活动中") : ""}
-            </button>
-          )}
         </div>
         <span style={{ flex: 1 }} data-tauri-drag-region />
         <div className="tb-right">
@@ -10655,43 +9862,12 @@ export default function App() {
               <span>v{updateInfo.latest}</span>
             </button>
           )}
-          {sid && (
-            <span className={"ctl-badge " + ownerCls}
-              title={t("「Agent 控制中」= Agent 可发起命令、经你审批执行；「我控制中」= 终端归你，Agent 冻结")}
-            ><span className="ctl-dot" />{owner === "Human" ? t("我控制中") : agentSurfaceReady ? t("Agent 控制中") : t("手动控制")}</span>
-          )}
         </div>
         {inTauri && isWindowsPlatform() && <WinControls />}
       </header>
       <div className="workspace">
-        {autonomy.length > 0 && (
-          /* ② 自主模式常驻横幅：醒目、随 3s 轮询刷新剩余时间、一键急停 */
-          <div className="autonomy-banner" data-testid="autonomy-banner" role="alert"
-            style={{ display: "flex", alignItems: "center", gap: 10, padding: "5px 12px",
-              background: "var(--warn-bg, #4a3208)", color: "var(--warn, #ffb454)",
-              borderBottom: "1px solid var(--warn, #ffb454)", fontSize: "calc(12px * var(--ui-font-scale))" }}>
-            <b>{t("⚡ 自主模式运行中")}</b>
-            {autonomy.map((g) => (
-              <span key={g.agent_id} className="mono" data-testid={`autonomy-${g.agent_id}`}>
-                {g.agent_id}
-                {g.expires_at
-                  ? t(" · 剩余 {0} 分", Math.max(0, Math.round((new Date(g.expires_at).getTime() - Date.now()) / 60000)))
-                  : t(" · 手动关闭前有效")}
-              </span>
-            ))}
-            <span className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }}>{t("危险命令仍被拦截；传输仍需审批；全部动作有记录。")}</span>
-            {autonomy.map((g) => (
-              <button key={`k-${g.agent_id}`} className="danger" data-testid={`autonomy-kill-${g.agent_id}`}
-                style={{ padding: "1px 10px", fontSize: "calc(11px * var(--ui-font-scale))" }}
-                onClick={() => void killAutonomy(g.agent_id)}>{t("急停 {0}", g.agent_id)}</button>
-            ))}
-          </div>
-        )}
-        {/* 活动栏（活动栏轮）：左缘图标栏 = 侧栏视图入口。连接/Agent/编排三视图互斥
-            （开一个关另一个），全关 = 纯终端；专注模式整体隐藏（.focus-mode CSS）。
-            设置常驻第四图标（不占互斥位、钉栏底 = VSCode 惯例：视图入口在上、
-            应用级动作在下）——设置钮原住主机栏，侧栏互斥+持久化后会有
-            「找不到设置」的时刻；它不开任何侧栏，直开设置面板 */}
+        {/* 活动栏（活动栏轮）：左缘图标栏 = 侧栏视图入口。连接/监控互斥，全关 = 纯终端；
+            专注模式整体隐藏（.focus-mode CSS）。设置常驻底部（不占互斥位）。 */}
         <nav className="actrail" data-testid="actrail" aria-label={t("侧栏视图")}>
           {/* 主机栏收/展的唯一入口（用户反馈合并两处收展钮）：动态标题说明当前动作，
               开合态沿用 ts-open 点亮，与其余视图互斥位同一套语义 */}
@@ -10699,15 +9875,6 @@ export default function App() {
             title={hostbarOpen ? t("收起主机栏（{0}）", formatBinding(keymap.hostbar, isMacPlatform())) : t("展开主机栏（{0}）", formatBinding(keymap.hostbar, isMacPlatform()))}
             aria-label={hostbarOpen ? t("收起主机栏") : t("展开主机栏")} aria-pressed={hostbarOpen} onClick={() => toggleHostbar(!hostbarOpen)}>
             <IconServer size={17} />
-          </button>
-          <button className={"rail-btn" + (agentOpen ? " ts-open" : "")} data-testid="rail-agent"
-            title={t("Agent 对话（演练）")} aria-label={t("Agent 对话")} aria-pressed={agentOpen} onClick={() => toggleAgent(!agentOpen)}>
-            <IconBot size={17} />
-          </button>
-          <button className={"rail-btn" + (fleetOpen ? " ts-open" : "")} data-testid="rail-fleet"
-            title={t("跨主机编排（Fleet）：派发任务给各会话的执行 agent 并汇总")} aria-label={t("跨主机编排")} aria-pressed={fleetOpen}
-            onClick={() => toggleFleet(!fleetOpen)}>
-            <IconNetwork size={17} />
           </button>
           <button className={"rail-btn" + (monitorOpen ? " ts-open" : "")} data-testid="rail-monitor"
             title={t("资源监控大屏：多服务器 CPU/内存/网络 与 Ascend NPU{0}", monGeneral || monNpu ? t("（后台采集中）") : "")} aria-label={t("资源监控大屏")} aria-pressed={monitorOpen}
@@ -10717,7 +9884,7 @@ export default function App() {
             {(monGeneral || monNpu) && <span className="rail-live" data-testid="rail-monitor-live" aria-hidden="true" />}
           </button>
           <button className={"rail-btn rail-tail" + (showSettings ? " ts-open" : "")} data-testid="rail-settings"
-            title={t("设置（外观 / 终端 / 凭据 / Agent）")} aria-label={t("设置")}
+            title={t("设置（外观 / 终端 / 凭据）")} aria-label={t("设置")}
             onClick={() => dispatchRef.current({ id: "settings" })}>
             <IconSliders size={17} />
           </button>
@@ -10744,25 +9911,6 @@ export default function App() {
             attachSession={attachSession} createSession={createSession}
             cancelConnect={cancelConnect}
             pushToast={pushToast} refreshLists={refreshLists}
-          />
-        )}
-        {(agentOpen || fleetOpen) && (
-          /* Agent 对话视图：双模式——真模型（inTauri + 已配置模型服务，Rust 侧
-             agent-host 驱动，审批卡对账 pendingApprovals 内联呈现）或演练外壳。
-             fleet 形态（Fleet 轮）：对话键固定 "fleet"（Rust FLEET_KEY），跨会话
-             编排者——无委托门/控制权徽标（它不直接操作机器），其余交互同款 */
-          <AgentView
-            width={agentWidth} fleet={fleetOpen}
-            sid={fleetOpen ? "fleet" : sid}
-            hostLabel={fleetOpen ? t("跨主机编排") : hostLabel(sid ?? undefined)}
-            tmuxNote={tmuxAgentNote}
-            pending={pendingApprovals} onDecide={decide}
-            owner={owner} onDelegate={delegateEmbedded}
-            autonomyOn={autonomy.some((g) => g.agent_id === EMBEDDED_AGENT_ID)}
-            onToggleAutonomy={toggleEmbeddedAutonomy}
-            onOpenApprovals={() => setRightPanel("collab")}
-            gripDrag={agGripDrag} gripDown={agGripDown} gripMove={agGripMove} gripUp={agGripUp}
-            onClose={() => (fleetOpen ? toggleFleet(false) : toggleAgent(false))} pushToast={pushToast}
           />
         )}
         <main className="main">
@@ -11348,34 +10496,8 @@ export default function App() {
             <button className="ghost" onClick={() => setConnError(null)}>{t("关闭")}</button>
           </div>
         )}
-        {stopResult && (
-          <div className="conn-error">
-            <div>
-              <b>⏸ {t("已接管 {0}——停止结果", stopResult.hostName)}</b>
-              <div className="dim" style={{ marginTop: 4 }}>
-                {stopResult.report.stopped.length === 0 && <div>· {t("正在运行的任务：无")}</div>}
-                {stopResult.report.stopped.map(([id, out]) => {
-                  const o = stopOutcomeText(out);
-                  return <div key={id} className={o.bad ? "err" : ""}>· {id.slice(0, 12)} → {o.text}</div>;
-                })}
-                <div>· {t("作废的排队请求：{0} 条", stopResult.report.paused_queue.length)}</div>
-                <div className={stopResult.report.frozen ? "" : "err"}>· {t("Agent 新请求")}{stopResult.report.frozen ? t("已冻结") : t("⚠ 未冻结")}</div>
-                <div className="dim">{t("现场简报已更新（右栏）；交还 Agent 前它会保持暂停。")}</div>
-              </div>
-            </div>
-            <button className="ghost" onClick={() => setStopResult(null)}>{t("知道了")}</button>
-          </div>
-        )}
-        {/* R42/R23/P1 危险确认·委托对话框群（拆分③出仓 components/confirm-dialogs.tsx，零语义变更） */}
+        {/* R23/P1 危险确认对话框群（拆分③出仓 components/confirm-dialogs.tsx） */}
         <ConfirmDialogs
-          delegateDlg={delegateDlg} current={current} closeDelegate={closeDelegate}
-          delegateDlgRef={delegateDlgRef} currentHost={currentHost} delegateCap={delegateCap}
-          collabConfigured={agentSurfaceReady} mcp={mcp}
-          delegateGoal={delegateGoal} setDelegateGoal={setDelegateGoal}
-          delegateErr={delegateErr} openSettingsAt={openSettingsAt}
-          delegateBusy={delegateBusy} submitDelegate={submitDelegate}
-          disableImpact={disableImpact} setDisableImpact={setDisableImpact}
-          collabBusy={collabBusy} confirmDisable={confirmDisable}
           confirm={confirm} setConfirm={setConfirm}
           closeConfirmRef={closeConfirmRef} confirmImpact={confirmImpact} confirmAction={confirmAction}
           confirmBusy={confirmBusy} quitBusy={quitBusy}
@@ -11402,15 +10524,12 @@ export default function App() {
         {current && (
           <SessionToolbar
             current={current} sid={sid} oscTitles={oscTitles}
-            hasAgents={hasAgents} owner={owner}
-            embeddedReady={embeddedReady}
             searchOpen={searchOpen} splitMenu={splitMenu} splitPanes={splitPanes}
             keyHint={(id) => formatBinding(keymap[id], isMacPlatform())}
             toolsOpen={toolsOpen} toolsRef={toolsRef}
             dispatchRef={dispatchRef} setSplitMenu={setSplitMenu}
             setToolsOpen={setToolsOpen} setRightPanel={setRightPanel}
             exitSplit={exitSplit}
-            takeover={takeover} takeoverStop={takeoverStop}
             openSessionDetail={openSessionDetail} toggleSessionLog={toggleSessionLog}
             requestCloseSession={requestCloseSession}
             broadcastArmed={broadcastTargets.length} openBroadcast={() => setBroadcastOpen(true)}
@@ -11846,7 +10965,7 @@ export default function App() {
                 {/* 落点跟着指针：悬在文件面板上时目标是面板正在浏览的目录，不是 cwd */}
                 <div>{t("松开上传到")} {dragZone === "panel"
                   ? (sftpPath || t("正在浏览的目录"))
-                  : (brief?.cwd ?? t("远程主机"))}</div>
+                  : (currentCwd ?? t("远程主机"))}</div>
                 <div className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))", marginTop: 4 }}>{t("拖到文件面板则直接传到正在浏览的目录")}</div>
               </div>
             </div>
@@ -11967,8 +11086,8 @@ export default function App() {
                 </div>
                 {pasteConfirm.risk.length ? (
                   <div>{pasteConfirm.kind === "rerun"
-                    ? t("重跑命令命中危险形态（与 Agent 审批同一张内置规则表）——确认后重新执行，取消则不发送任何字节。")
-                    : t("粘贴内容命中危险形态（与 Agent 审批同一张内置规则表）——确认后才会发送，取消则不发送任何字节。")}</div>
+                    ? t("重跑命令命中内置危险命令形态——确认后重新执行，取消则不发送任何字节。")
+                    : t("粘贴内容命中内置危险命令形态——确认后才会发送，取消则不发送任何字节。")}</div>
                 ) : (
                   <div>{pasteConfirm.kind === "wall"
                     ? t("tmux 墙按字面逐字送达（无 bracketed paste）——换行会被远端立即执行。请确认内容；取消则不发送任何字节。")
@@ -12089,7 +11208,7 @@ export default function App() {
                   {t("{0} 个文件：", pendingDrop.paths.length)}{pendingDrop.paths.slice(0, 3).map((p) => pathBasename(p)).join(t("、"))}
                   {pendingDrop.paths.length > 3 ? t(" 等 {0} 个", pendingDrop.paths.length) : ""}
                 </div>
-                {!briefRef.current?.cwd && (
+                {!sessionCwdRef.current && (
                   <div className="dim" style={{ marginTop: 4, fontSize: "calc(12px * var(--ui-font-scale))" }} data-testid="drop-no-cwd-hint">
                     {t("该会话无可信工作目录（shell 集成未上报 cwd）——请填写远端目录。")}
                   </div>
@@ -12131,8 +11250,6 @@ export default function App() {
               checkBusy={checkBusy}
               onCheckUpdate={checkUpdateNow}
               onOpenUrl={openExternal}
-              autonomy={autonomy}
-              onToggleAutonomy={toggleAutonomy}
               appearance={appearance}
               changeAppearance={changeAppearance}
               palette={palette}
@@ -12214,36 +11331,13 @@ export default function App() {
               discardCredDraft={discardCredDraft}
               submitNewIdentity={submitNewIdentity}
               setConfirm={setConfirm}
-              collab={collab}
-              mcp={mcp}
-              collabEnabled={collabEnabled}
-              collabStateText={collabStateText}
-              collabBusy={collabBusy}
-              showAgentHelp={showAgentHelp}
-              setShowAgentHelp={setShowAgentHelp}
-              openDisableDialog={openDisableDialog}
-              retryDisableConvergence={retryDisableConvergence}
-              enableCollab={enableCollab}
-              issueAgent={issueAgent}
-              onIssuedTokenPending={noteIssuedTokenPending}
-              revokeAgent={revokeAgent}
-              recordsRows={recordsRows} recordsFilter={recordsFilter}
-              recordsBusy={recordsBusy} recordsExportBusy={recordsExportBusy}
-              onRecordsFilter={setRecordsFilter}
-              onRecordsRefresh={() => void refreshRecords(recordsFilter)}
-              onRecordsExport={() => void exportRecords()}
-              recordsHasMore={!recordsComplete} recordsMoreBusy={recordsMoreBusy}
-              onRecordsMore={() => void loadMoreRecords()}
-              recordsSessionNames={sessionIdent}
-              recordsRetention={recordsRetention} onChangeRecordsRetention={changeRecordsRetention}
-              transferAutonomy={transferAutonomy} onChangeTransferAutonomy={changeTransferAutonomy}
               loadTriggers={loadTriggers} saveTriggers={saveTriggers}
             />
           )}
         </div>
         </div>{/* /term-col */}
 
-        {/* 右侧任务面板（§4.3/§6.6）：一次只呈现文件 / 转发 / 协作 / 活动记录之一；窄窗改中央完整视图 */}
+        {/* 右侧任务面板（§4.3/§6.6）：一次只呈现文件 / 转发 / 命令块之一；窄窗改中央完整视图 */}
         {rightPanel && (
           <aside className={"task-panel" + (tpFull ? " tp-full" : "") + (dragOver && dragZone === "panel" ? " drop-target" : "")} aria-label={t("任务面板")} ref={taskPanelRef}
             style={tpFull ? undefined : { width: taskPanelW }}>
@@ -12254,33 +11348,17 @@ export default function App() {
                 onPointerCancel={() => { tpGripDrag.current = false; }} />
             )}
             <div className="tp-head">
-              <b data-testid="tp-title">{rightPanel === "files" ? t("文件") : rightPanel === "forwards" ? t("端口转发") : rightPanel === "log" ? t("活动记录") : rightPanel === "blocks" ? t("命令块") : t("协作")}</b>
+              <b data-testid="tp-title">{rightPanel === "files" ? t("文件") : rightPanel === "forwards" ? t("端口转发") : t("命令块")}</b>
               {tpFull && <span className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }}>{t("空间不足——完整视图，终端仍在运行")}</span>}
-              {rightPanel === "collab" && pendingCount > 0 && <span className="badge agent">{t("{0} 待处理", pendingCount)}</span>}
               <span style={{ flex: 1 }} />
               <button className="ghost icon-btn" title={t("关闭面板（再次点「文件」/「工具」项亦可）")} aria-label={t("关闭任务面板")}
                 data-testid="tp-close"
                 onClick={() => setRightPanel(null)}><IconX size={14} /></button>
             </div>
             <div className="tp-scroll">
-          {rightPanel === "collab" && (
-            /* 审批区（拆分⑤出仓 components/collab-panel.tsx，零语义变更） */
-            <CollabApprovals
-              collabEnabled={collabEnabled || embeddedReady} collab={collab} collabStateText={collabStateText}
-              collabConfigured={agentSurfaceReady} collabActive={collabActive}
-              pendingCount={pendingCount} approvalGroups={approvalGroups}
-              pendingApprovals={pendingApprovals} resolvedApprovals={resolvedApprovals}
-              confirmId={confirmId} setConfirmId={setConfirmId}
-              editingId={editingId} setEditingId={setEditingId}
-              editedCmd={editedCmd} setEditedCmd={setEditedCmd}
-              persistId={persistId} setPersistId={setPersistId}
-              persistPattern={persistPattern} setPersistPattern={setPersistPattern}
-              decide={decide} rememberThenDecide={rememberThenDecide} openSettingsAt={openSettingsAt}
-            />
-          )}
           {rightPanel === "files" && (
             <FilesPanel
-              sid={sid} brief={brief}
+              sid={sid} cwd={currentCwd}
               connected={!current || current.state === "Connected" || current.state === "Reconfirming"}
               sftpWrapRef={sftpWrapRef} sftpCrumbsRef={sftpCrumbsRef}
               sftpListRef={sftpListRef} sftpAnchorRef={sftpAnchorRef} sftpPathRef={sftpPathRef} pushToast={pushToast}
@@ -12414,50 +11492,19 @@ export default function App() {
               locate={(cmd) => { if (sid) locateBlock(sid, cmd); }}
             />
           )}
-          {rightPanel === "log" && (
-            <ActivityLogPanel
-              logScope={logScope} setLogScope={setLogScope}
-              logActor={logActor} setLogActor={setLogActor}
-              logAction={logAction} setLogAction={setLogAction}
-              sid={sid} logEvents={logEvents} logTotal={logTotal}
-              logBusy={logBusy} logErr={logErr}
-              sessionIdent={sessionIdent} loadLog={loadLog}
-              openTimeline={() => openSettingsAt("records")}
-            />
-          )}
-          {rightPanel === "collab" && (
-            /* 委托/任务目标/现场简报（拆分⑤出仓 components/collab-panel.tsx，零语义变更） */
-            <CollabDelegate
-              sid={sid} current={current} owner={owner}
-              collabEnabled={collabEnabled} collabConfigured={agentSurfaceReady}
-              openDelegate={openDelegate} takeover={takeover} openSettingsAt={openSettingsAt}
-              goalRef={goalRef} goalDraft={goalDraft} setGoalDraft={setGoalDraft}
-              goalDirty={goalDirty} brief={brief} saveGoal={saveGoal}
-            />
-          )}
             </div>
           </aside>
         )}
-        {/* 右缘图标栏（活动栏轮）：任务面板五视图的常驻入口，与左活动栏同视觉语言。
-            只加入口不减：状态栏/工具栏既有开关原样保留（依赖它们的 spec 与肌肉记忆不动） */}
+        {/* 右缘图标栏（活动栏轮）：任务面板三视图的常驻入口，与左活动栏同视觉语言。 */}
         <div className="rb-rail" data-testid="rb-rail" aria-label={t("任务面板视图")}>
           <button className={"rail-btn" + (rightPanel === "files" ? " ts-open" : "")} data-testid="rb-files"
             title={t("文件")} aria-label={t("文件面板")} aria-pressed={rightPanel === "files"}
             onClick={() => setRightPanel(rightPanel === "files" ? null : "files")}><IconFolder size={17} /></button>
-          <button className={"rail-btn" + (rightPanel === "collab" ? " ts-open" : "")} data-testid="rb-collab"
-            title={t("协作")} aria-label={t("协作面板")} aria-pressed={rightPanel === "collab"}
-            onClick={() => setRightPanel(rightPanel === "collab" ? null : "collab")}>
-            <IconUsers size={17} />
-            {pendingCount > 0 && <span className="rail-badge">{pendingCount > 9 ? "9+" : pendingCount}</span>}
-          </button>
           {remoteOpen && (
             <button className={"rail-btn" + (rightPanel === "forwards" ? " ts-open" : "")} data-testid="rb-forwards"
               title={t("端口转发")} aria-label={t("端口转发面板")} aria-pressed={rightPanel === "forwards"}
               onClick={() => setRightPanel(rightPanel === "forwards" ? null : "forwards")}><IconRoute size={17} /></button>
           )}
-          <button className={"rail-btn" + (rightPanel === "log" ? " ts-open" : "")} data-testid="rb-log"
-            title={t("活动记录")} aria-label={t("活动记录面板")} aria-pressed={rightPanel === "log"}
-            onClick={() => setRightPanel(rightPanel === "log" ? null : "log")}><IconHistory size={17} /></button>
           <button className={"rail-btn" + (rightPanel === "blocks" ? " ts-open" : "")} data-testid="rb-blocks"
             title={t("命令块")} aria-label={t("命令块面板")} aria-pressed={rightPanel === "blocks"}
             onClick={() => setRightPanel(rightPanel === "blocks" ? null : "blocks")}><IconBlocks size={17} /></button>
@@ -12594,9 +11641,6 @@ export default function App() {
                     <input type="checkbox" data-testid="broadcast-check" checked={broadcastTargets.includes(s.id)}
                       onChange={() => toggleBroadcast(s.id)} />
                     <span className="bp-name">{tabNames[s.id] ?? s.host_name}{sid === s.id ? t("（当前）") : ""}</span>
-                    {s.control_owner === "Agent" && (
-                      <span className="bp-owner" title={t("该会话由 Agent 掌握——广播键入按人类输入记块，不会自动暂停 Agent")}>Agent</span>
-                    )}
                     <span className={"bp-state " + stl.cls}>{stl.text}</span>
                   </label>
                 );

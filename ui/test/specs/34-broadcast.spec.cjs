@@ -1,6 +1,6 @@
 // 34 广播输入轮（P2-a）：勾选目标会话后，当前会话的键入（onData 字符）同时发往
 // 勾选会话——每个目标走既有 send_keys Human 路径（demo 侧逐会话回显即断言面）。
-// 断言面：状态条/工具菜单/⌘K 三入口、浮层行（当前标记/Agent 在控徽标/离线态）、
+// 断言面：状态条/工具菜单/⌘K 三入口、浮层行（当前标记/在线态/离线态）、
 // 扇出正路径（在线目标回显）、离线目标跳过且终端内一次性告示、
 // 粘贴不广播（suppress 闸）、勾选集=「额外目标」（当前会话不在集合也接收）。
 
@@ -72,24 +72,23 @@ module.exports = {
         && (p.querySelector(".bp-note")?.textContent ?? "").includes("粘贴与块重跑只进当前会话");
     }), await page.evaluate(() => document.querySelector('[data-testid="broadcast-pop"]')?.textContent?.slice(0, 120) ?? "(无浮层)"));
 
-    // ── 目标行：三个会话、当前标记、Agent 徽标、离线态 ──
+    // ── 目标行：三个会话、当前标记、在线态、离线态 ──
     const rows = await page.evaluate(() =>
       [...document.querySelectorAll('[data-testid="broadcast-row"]')].map((r) => ({
         sid: r.dataset.sid, state: r.dataset.state,
         name: r.querySelector(".bp-name")?.textContent,
-        owner: !!r.querySelector(".bp-owner"),
       })));
     const localRow = rows.find((r) => r.name?.includes("本机"));
     ck.check("三行目标齐（prod-1/staging-1/本机）", rows.length === 3 && !!localRow, JSON.stringify(rows));
-    ck.check("prod-1 行：当前标记 + Agent 在控徽标", (() => {
+    ck.check("prod-1 行：当前标记且已连接", (() => {
       const r = rows.find((x) => x.sid === "s-demo-0001");
-      return !!r && r.state === "Connected" && r.owner && (r.name ?? "").includes("当前");
+      return !!r && r.state === "Connected" && (r.name ?? "").includes("当前");
     })(), JSON.stringify(rows.find((x) => x.sid === "s-demo-0001")));
     ck.check("staging-1 行：离线态可勾选（勾选后跳过+告示语义）", (() => {
       const r = rows.find((x) => x.sid === "s-demo-0002");
       return !!r && r.state === "Disconnected";
     })(), JSON.stringify(rows.find((x) => x.sid === "s-demo-0002")));
-    ck.check("本机行：Human 所有无 Agent 徽标", !!localRow && localRow.state === "Connected" && !localRow.owner,
+    ck.check("本机行：已连接可勾选", !!localRow && localRow.state === "Connected",
       JSON.stringify(localRow));
 
     // ── 勾选 staging-1（离线）+ 本机（在线）→ chip 计数 2 ──

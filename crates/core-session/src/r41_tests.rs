@@ -117,7 +117,6 @@ fn mk_handle(sid: &str, host: Host, center: Arc<ApprovalCenter>) -> Arc<SessionH
         Arc::new(R41Channel),
         screen,
         center,
-        ControlOwner::Human,
     )
 }
 
@@ -158,13 +157,6 @@ async fn seed_host(m: &SessionManager, name: &str, address: &str, charset: Chars
         .unwrap()
 }
 
-fn audit(m: &SessionManager, actor: &Actor, action: &str, sid: Option<&str>) {
-    m.center
-        .audit
-        .append(actor, action, sid, None, serde_json::json!({}), None)
-        .unwrap();
-}
-
 /// §6.1/§6.6：连接详情是**连接当时**的身份快照——主机此后被改名/改址都不漂。
 #[tokio::test]
 async fn r41_detail_is_connection_time_snapshot() {
@@ -181,7 +173,6 @@ async fn r41_detail_is_connection_time_snapshot() {
     assert_eq!(d.auth_type, AuthType::Password);
     assert_eq!(d.host_name, "生产机");
     assert_eq!(d.kind, "ssh");
-    assert_eq!(d.control_owner, ControlOwner::Human);
 
     // 主机被改名 + 改址 + 换编码（活动会话不受影响，见 §6.1）
     m.upsert_host(
@@ -243,169 +234,6 @@ async fn r41_detail_unknown_session() {
         m.session_detail(&human, "nope".into()).await,
         Err(Error::SessionNotFound)
     ));
-}
-
-/// §6.6「默认当前会话，可切全部；可筛人类/Agent 与事件类型」。
-#[tokio::test]
-async fn r41_audit_scope_and_actor_kind_filter() {
-    let m = mgr();
-    let human = Actor::Human;
-    let agent = Actor::Agent {
-        client_id: "mcp-1".into(),
-    };
-    audit(&m, &human, "exec", Some("s-1"));
-    audit(&m, &agent, "exec", Some("s-1"));
-    audit(&m, &human, "forward_start", Some("s-2"));
-
-    let q = |f: AuditFilter| async { m.query_audit(&human, f).await.unwrap() };
-
-    // 当前会话（sid 过滤）
-    let p = q(AuditFilter {
-        session_id: Some("s-1".into()),
-        limit: 50,
-        ..Default::default()
-    })
-    .await;
-    assert_eq!(p.total, 2);
-    // 全局 = 超集，记录不因切范围丢失
-    let all = q(AuditFilter {
-        limit: 50,
-        ..Default::default()
-    })
-    .await;
-    assert_eq!(all.total, 3);
-    // 人类 / Agent 两类过滤
-    let h = q(AuditFilter {
-        actor_kind: Some("human".into()),
-        limit: 50,
-        ..Default::default()
-    })
-    .await;
-    assert_eq!(h.total, 2);
-    assert!(h.events.iter().all(|e| e.actor_kind == "human"));
-    let a = q(AuditFilter {
-        actor_kind: Some("agent".into()),
-        limit: 50,
-        ..Default::default()
-    })
-    .await;
-    assert_eq!(a.total, 1);
-    assert_eq!(a.events[0].agent_id.as_deref(), Some("mcp-1"));
-    // 范围 + 人类 + 事件类型三者叠加
-    let combo = q(AuditFilter {
-        session_id: Some("s-1".into()),
-        actor_kind: Some("human".into()),
-        action: Some("exec".into()),
-        limit: 50,
-        ..Default::default()
-    })
-    .await;
-    assert_eq!(combo.total, 1);
-    // 未知 actor_kind 如实返回空，不静默降级为「不过滤」
-    let bogus = q(AuditFilter {
-        actor_kind: Some("robot".into()),
-        limit: 50,
-        ..Default::default()
-    })
-    .await;
-    assert_eq!(bogus.total, 0);
-}
-
-/// §6.6「记录连续」：按 seq 游标翻页不重不漏（offset 会在新事件入链后错位）。
-#[tokio::test]
-async fn r41_audit_seq_cursor_paging_is_continuous() {
-    let m = mgr();
-    let human = Actor::Human;
-    for i in 0..10 {
-        audit(
-            &m,
-            &human,
-            if i % 2 == 0 { "exec" } else { "send_keys" },
-            Some("s-1"),
-        );
-    }
-    let mut seen: Vec<i64> = Vec::new();
-    let mut cursor: Option<i64> = None;
-    loop {
-        let page = m
-            .query_audit(
-                &human,
-                AuditFilter {
-                    session_id: Some("s-1".into()),
-                    before_seq: cursor,
-                    limit: 4,
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(page.total, 10, "total 是过滤后的总数，不随页变化");
-        if page.events.is_empty() {
-            break;
-        }
-        // 页内严格递减
-        for w in page.events.windows(2) {
-            assert!(
-                w[0].seq > w[1].seq,
-                "页内 seq 必须严格递减：{:?}",
-                page.events.iter().map(|e| e.seq).collect::<Vec<_>>()
-            );
-        }
-        cursor = Some(page.events.last().unwrap().seq);
-        seen.extend(page.events.iter().map(|e| e.seq));
-    }
-    assert_eq!(seen.len(), 10, "翻页取回全部记录，不重不漏：{seen:?}");
-    let uniq: std::collections::HashSet<i64> = seen.iter().copied().collect();
-    assert_eq!(uniq.len(), 10, "无重复：{seen:?}");
-    // 全局同样连续（换范围不丢记录）
-    let all = m
-        .query_audit(
-            &human,
-            AuditFilter {
-                limit: 50,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(all.total, 10);
-}
-
-/// §6.6/§5「保留主机/会话身份」：会话关闭后其记录仍在（记录连续），不随会话一起消失。
-#[tokio::test]
-async fn r41_records_survive_session_close() {
-    let m = mgr();
-    let human = Actor::Human;
-    let host = seed_host(&m, "h", "10.0.0.5", Charset::Utf8).await;
-    register(&m, mk_handle("s-1", host, m.center.clone()));
-    audit(&m, &human, "exec", Some("s-1"));
-
-    m.close_session(&human, "s-1".into()).await.unwrap();
-    assert!(matches!(
-        m.session_detail(&human, "s-1".into()).await,
-        Err(Error::SessionNotFound)
-    ));
-
-    let page = m
-        .query_audit(
-            &human,
-            AuditFilter {
-                session_id: Some("s-1".into()),
-                limit: 50,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    assert!(
-        page.total >= 2,
-        "exec + session_closed 都应留痕：{}",
-        page.total
-    );
-    assert!(page
-        .events
-        .iter()
-        .all(|e| e.session_id.as_deref() == Some("s-1")));
 }
 
 /// §238/§267/DF8.4：凭据删除前检查引用——被主机引用即拒绝并列出主机名，认证不被破坏。

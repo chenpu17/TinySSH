@@ -56,8 +56,8 @@ module.exports = {
     ck.check("五块旧→新取回、最新在上", rows.length === 5
       && rows[0].cmd === "tail -n 50 /var/log/nginx/error.log"
       && rows[4].cmd === "shutdown -h now", JSON.stringify(rows));
-    ck.check("来源徽标：Agent 块与人类块归因正确", rows[0].src === "agent:claude-code"
-      && rows[1].src === "human" && rows[2].src === "agent:claude-code", JSON.stringify(rows.map((r) => r.src)));
+    ck.check("来源徽标：回放块与人类块归因正确", rows[0].src === "human"
+      && rows[1].src === "human" && rows[2].src === "replay", JSON.stringify(rows.map((r) => r.src)));
     ck.check("退出码：失败块红色 exit 1、成功块 ✓ 0", rows[1].exit === "1"
       && rows[0].exit === "0", JSON.stringify(rows.map((r) => r.exit)));
 

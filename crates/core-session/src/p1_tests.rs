@@ -116,7 +116,6 @@ async fn local_shell_mode_rejected_immediately_on_constructional_prior() {
         Arc::new(HintChannel(Some(false))),
         screen(),
         m.center.clone(),
-        ControlOwner::Human,
     );
     m.sessions.lock().unwrap().insert(h.id.clone(), h.clone());
 
@@ -150,7 +149,6 @@ async fn local_shell_mode_rejected_immediately_on_constructional_prior() {
         Arc::new(HintChannel(Some(true))),
         screen(),
         m.center.clone(),
-        ControlOwner::Human,
     );
     m.sessions.lock().unwrap().insert(h2.id.clone(), h2.clone());
     h2.feed_output(b"\x1b]133;A\x07\x1b]133;B\x07").await;
@@ -181,7 +179,6 @@ async fn read_blocks_projects_block_index() {
         Arc::new(HintChannel(None)),
         screen(),
         m.center.clone(),
-        ControlOwner::Human,
     );
     m.sessions.lock().unwrap().insert(h.id.clone(), h.clone());
 
@@ -192,22 +189,18 @@ async fn read_blocks_projects_block_index() {
         .await
         .register_outgoing(b"echo one\r", term_core::BlockSource::Human);
     h.feed_output(b"\x1b]133;C\x07out\x1b]133;D;0\x07").await;
-    // 块 2：Agent 键入
+    // 块 2：人类键入非零退出
     h.feed_output(b"\x1b]133;A\x07\x1b]133;B\x07").await;
-    h.screen.lock().await.register_outgoing(
-        b"ls\r",
-        term_core::BlockSource::Agent {
-            client_id: "cc".into(),
-        },
-    );
+    h.screen
+        .lock()
+        .await
+        .register_outgoing(b"ls\r", term_core::BlockSource::Human);
     h.feed_output(b"\x1b]133;C\x07\x1b]133;D;2\x07").await;
-    // 块 3：受管回放块（exec_id 关联）
+    // 块 3：受管块（exec_id 关联）
     h.feed_output(b"\x1b]133;A\x07").await;
     h.screen.lock().await.open_managed_block(
         "docker ps",
-        term_core::BlockSource::Replay {
-            client_id: Some("cc".into()),
-        },
+        term_core::BlockSource::Human,
         "e-1",
     );
     h.feed_output(b"\x1b]133;D;0\x07").await;
@@ -221,10 +214,10 @@ async fn read_blocks_projects_block_index() {
     assert_eq!(all[0].exit_code, Some(0));
     assert_eq!(all[0].source, "human");
     assert_eq!(all[0].exec_id, None);
-    assert_eq!(all[1].source, "agent:cc");
+    assert_eq!(all[1].source, "human");
     assert_eq!(all[1].exit_code, Some(2));
     assert_eq!(all[2].command, "docker ps");
-    assert_eq!(all[2].source, "replay:cc");
+    assert_eq!(all[2].source, "human");
     assert_eq!(all[2].exec_id.as_deref(), Some("e-1"));
 
     // last N：取最新
@@ -242,16 +235,11 @@ async fn read_blocks_projects_block_index() {
     assert_eq!(one.len(), 1);
     assert_eq!(one[0].command, "docker ps");
 
-    // 未知会话如实 NotFound；Agent 与人类同权只读
-    let agent = Actor::Agent {
-        client_id: "cc".into(),
-    };
+    // 未知会话如实 NotFound
     assert!(matches!(
-        m.read_blocks(&agent, "s-missing".into(), 10).await,
+        m.read_blocks(&Actor::Human, "s-missing".into(), 10).await,
         Err(Error::SessionNotFound)
     ));
-    let cap = m.read_blocks(&agent, "s-p1blk".into(), 3).await.unwrap();
-    assert_eq!(cap.len(), 3);
 }
 
 /// 「块输出文本」增量：read_blocks 投影三态——有输出（C→D 主窗）/ 超长截断保尾
@@ -273,7 +261,6 @@ async fn read_blocks_projects_output_text() {
         Arc::new(HintChannel(None)),
         screen(),
         m.center.clone(),
-        ControlOwner::Human,
     );
     m.sessions.lock().unwrap().insert(h.id.clone(), h.clone());
 
@@ -344,11 +331,4 @@ async fn read_blocks_projects_output_text() {
     let v = serde_json::to_value(&blocks[2]).unwrap();
     assert_eq!(v["output"], "");
     assert_eq!(v["output_truncated"], false);
-
-    // Agent 与人类同权只读（与简报同口径）
-    let agent = Actor::Agent {
-        client_id: "cc".into(),
-    };
-    let seen = m.read_blocks(&agent, "s-p1bout".into(), 10).await.unwrap();
-    assert_eq!(seen[0].output, "out-123");
 }

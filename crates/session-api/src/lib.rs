@@ -1,8 +1,6 @@
-//! # session-api — 核心门面契约（v1 冻结子集）
+//! # session-api — 核心门面契约（v2.0）
 //!
-//! 双前端（GUI/Tauri 与 MCP）唯一入口契约。本 crate 只含类型与 trait，
-//! 无实现、无重依赖（L1 §1 依赖规则）。审批契约类型（Policy/Decision/Actor）
-//! 定义于此；`tinyssh-approval` 只做实现。
+//! 本 crate 只含类型与 trait，无实现、无重依赖。
 
 pub mod transport;
 
@@ -25,74 +23,42 @@ use tokio::sync::broadcast;
 pub type HostId = String;
 pub type SessionId = String;
 pub type ExecId = String;
-pub type ApprovalId = String;
 pub type TransferId = String;
 pub type IdentityId = String;
-pub type AgentClientId = String;
 
 // ---------------------------------------------------------------------------
-// Actor 与审批契约（L1 §2 / §3.3）
+// Actor（v2.0 仅保留人类身份；后续 Phase 0.2 拆壳时可进一步简化签名）
 // ---------------------------------------------------------------------------
 
-/// 请求发起者。GUI 传 `Human`（短路审批）；MCP 层从 Bearer Token 解析出
-/// `Agent { client_id }` —— 身份仅来自 Token，协议参数不可指定（L1 §3.5）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Actor {
     Human,
-    Agent { client_id: AgentClientId },
 }
 
 impl Actor {
     pub fn is_human(&self) -> bool {
         matches!(self, Actor::Human)
     }
-    pub fn agent_id(&self) -> Option<&AgentClientId> {
-        match self {
-            Actor::Human => None,
-            Actor::Agent { client_id } => Some(client_id),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ExecMode {
-    /// 持久 shell 执行（V1 默认）：现场延续（cwd/env），边界由命令块判定。
+    /// 持久 shell 执行（默认）：现场延续（cwd/env），边界由命令块判定。
     #[default]
     Shell,
-    /// 独立通道执行：可靠退出码，不延续现场；结果镜像回放屏幕。
+    /// 独立通道执行：可靠退出码，不延续现场。
     Fresh,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ExecOpts {
     pub mode: ExecMode,
-    /// 超时；自审批放行起算（不含审批等待）。None = 使用默认 30s。
+    /// 超时；None = 使用默认 30s。
     pub timeout: Option<Duration>,
     /// stdout/stderr 返回上限（字节）。None = 128 KiB，超限截断并标 truncated。
     pub output_cap: Option<usize>,
     /// 仅 Fresh 模式生效。
     pub env: BTreeMap<String, String>,
-}
-
-/// 审批留痕（进 ExecResult 与审计）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ApprovalTrace {
-    pub approval_id: Option<ApprovalId>,
-    pub outcome: ApprovalOutcome,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ApprovalOutcome {
-    /// 人类身份短路审批。
-    HumanActor,
-    /// 命中 allow 规则 / TTL 窗口，逐段求值全通过。
-    Auto,
-    /// 人类批准。
-    Approved,
-    /// 人类批准并编辑了命令（实际执行 edited_command）。
-    ApprovedEdited,
-    /// ② 自主模式：人类按 Agent 显式授权期间跳过逐条审批（deny 名单仍硬拦）。
-    Autonomous,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,91 +71,7 @@ pub struct ExecResult {
     pub stderr: String,
     pub has_binary: bool,
     pub truncated: bool,
-    /// 自放行起算。
     pub duration: Duration,
-    pub approval: ApprovalTrace,
-}
-
-// ---------------------------------------------------------------------------
-// 控制权 / 接管契约（PRD FR-6 v0.5，L1 §3.1）
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ControlOwner {
-    Human,
-    Agent,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum StopPolicy {
-    /// 仅冻结：运行中任务继续跑完，结果照常呈现。
-    #[default]
-    None,
-    /// 尽力停止运行中任务：SIGINT→SIGTERM→SIGKILL 升级，逐条呈现真实结果。
-    BestEffort,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
-pub struct ControlOpts {
-    pub stop_running: StopPolicy,
-}
-
-/// 停止单个运行中任务的真实结果，不谎报成功（L1 §3.1）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum StopOutcome {
-    /// 收到退出（Shell 模式：命令块 D；Fresh：通道关闭前拿到 exit status）。
-    Exited(i32),
-    /// 需要升级（SIGTERM/SIGKILL 或强拆通道）后才停止。
-    Escalated,
-    /// 升级后仍未响应。
-    Unresponsive,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TakeoverReport {
-    pub frozen: bool,
-    /// 接管生效时被作废的排队（未开始）exec。
-    pub paused_queue: Vec<ExecId>,
-    pub stopped: Vec<(ExecId, StopOutcome)>,
-    /// 接管即附现场简报。
-    pub brief: SessionBrief,
-}
-
-// ---------------------------------------------------------------------------
-// 现场简报（交接核心工件，PRD FR-6；三层认知状态）
-// ---------------------------------------------------------------------------
-
-/// 三层认知状态：Confirmed=系统可直接观察；NeedsRecheck=发生过操作但结果需重读；
-/// Unobservable=屏幕之外、系统未追踪的状态——明确留空，不冒充已知。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Epistemic {
-    Confirmed,
-    NeedsRecheck,
-    Unobservable,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BriefFact {
-    pub subject: String,
-    pub detail: String,
-    pub status: Epistemic,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionBrief {
-    /// Confirmed（SSH 重连后降级 NeedsRecheck）。
-    pub cwd: Option<String>,
-    pub env_summary: String,
-    /// 命令块/操作/控制权变迁归并的事实清单，逐条带认知状态。
-    pub facts: Vec<BriefFact>,
-    /// 运行中任务。断线后置 Unobservable（状态未知：nohup/systemd 可能仍在跑，
-    /// 不得当作已结束、不得自动重试）——见 facts 中对应条目。
-    pub running: Vec<ExecId>,
-    pub pending_approvals: Vec<ApprovalId>,
-    pub screen_summary: String,
-    /// 人类给 Agent 的任务目标/交接留言（R9 委托入口；None=未设定）。
-    /// 随会话存亡（会话现场本就易失），Agent 在交还/操作前经本简报读取。
-    pub goal: Option<String>,
 }
 
 /// FR-10 V2（P1-b 命令块轮）：命令块查询行——term-core BlockIndex 的只读投影。
@@ -228,11 +110,10 @@ pub const TRIGGERS_KV_KEY: &str = "triggers.v1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum TriggerAction {
-    /// 命中即通知：UI toast + 标签铃 + 审计 `trigger_fired`。无副作用。
+    /// 命中即通知：UI toast + 标签铃。无副作用。
+    /// 兼容 1.x vault 中遗留的 `SendKeys` 规则：反序列化自动降级为 Notify，绝不静默发键。
+    #[serde(other)]
     Notify,
-    /// 命中后**请求**向会话发送键序——建审批卡等人类裁决（可编辑键序），批准才
-    /// 写通道。绝不静默自动执行；Agent 在控/停用协作不拦截（裁决权在人类）。
-    SendKeys,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -274,50 +155,8 @@ pub struct TriggerEvent {
 }
 
 // ---------------------------------------------------------------------------
-// 审批队列类型（读取路径契约）
+// 交互式认证门与转发事件（TOFU 主机密钥 / 2FA / 端口转发）
 // ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ApprovalItem {
-    pub id: ApprovalId,
-    pub session_id: SessionId,
-    pub agent_id: AgentClientId,
-    pub command: String,
-    /// ApproveEdited 后的实际执行文。
-    pub edited_command: Option<String>,
-    /// 命令本身的破坏性提示（如「删除 /tmp/x」），供卡片展示。
-    pub target_summary: String,
-    /// 逐段求值结果（人类可读），含每段命中/未命中情况。
-    pub segment_report: Vec<SegmentReport>,
-    /// 会话 busy 状态提示（该会话正在交互程序中）。
-    pub session_busy: bool,
-    /// 该卡是否支持「编辑后批准」（T44 复核中-2）：仅 exec 类可编辑——
-    /// 转发/传输参数无法从人类编辑后的中文描述回解，ApproveEdited 会被
-    /// 后端拒绝。UI 依此隐藏编辑钮（卡片可编辑性由后端声明，UI 不猜）。
-    /// serde default：旧持久化行/旧前端缺省视为不可编辑（保守侧）。
-    #[serde(default)]
-    pub editable: bool,
-    pub created_at: DateTime<Utc>,
-    pub status: ApprovalStatus,
-    /// C1：该卡所属建连 attempt（serde default——旧卡/非建连审批恒 None）。
-    #[serde(default)]
-    pub attempt_id: Option<AttemptId>,
-    /// R42（§6.7）**可用目的**：该会话当前的委托目标（人类写给 Agent 的任务留言），
-    /// 作为审批时的意图上下文。None = 无法获知目的，UI 须明确显示缺失而不是留白
-    /// （不得把未知解释成「无风险」）。读取时按会话**当前**目标投影，故目标后补也可见。
-    #[serde(default)]
-    pub purpose: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ApprovalStatus {
-    Pending,
-    Approved,
-    ApprovedEdited,
-    Denied,
-    Timeout,
-    Voided,
-}
 
 /// 主机指纹待决事项（路线图⑤ TOFU）：首连确认 / 变更告警。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,106 +214,15 @@ pub struct PendingAuthPrompt {
     pub jump_note: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SegmentReport {
-    pub segment: String,
-    /// deny 命中 / allow 命中 / 未命中需审批 / 无法解析。
-    pub verdict: String,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct ApprovalFilter {
-    pub session_id: Option<SessionId>,
-    pub agent_id: Option<AgentClientId>,
-    pub pending_only: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum ApprovalEvent {
-    /// 新的待审批条目（含会话 busy 提示）。
-    New(ApprovalItem),
-    /// 状态变化（批准/拒绝/超时/作废）。
-    Updated(ApprovalItem),
-}
-
 /// 转发状态变化回调（T44 真机冒烟补口）：transport 层各状态写口触发，
 /// 参数为 forward id；由装配层注入（core-session 把它桥到 ForwardEvent 广播）。
 pub type ForwardStateCb = std::sync::Arc<dyn Fn(&ForwardId) + Send + Sync>;
 
 /// 转发事件（subscribe_forwards 订阅）：粗粒度 Changed——UI 收到后全量拉
-/// 该会话转发列表（与轮询兜底同语义，事件驱动）。动机：真机冒烟实测
-/// WKWebView 会节流 JS timer，3s 盲轮询挂起时 Agent 建的转发对人工不可见
-/// （Degraded 数据面可见性缺口）。
+/// 该会话转发列表（与轮询兜底同语义，事件驱动）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ForwardEvent {
     Changed { session_id: SessionId },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum Decision {
-    Approve,
-    /// 批准编辑后的命令；只作用于被批准的那一条。
-    ApproveEdited(String),
-    Deny,
-}
-
-/// 「批准并记住」的记忆范围（审批减摩擦①）：TTL=按卡上命令逐段**精确**记忆
-/// （无通配，语义零漂移，到期自动失效）；Persistent=人类确认过的 pattern
-/// （UI 预填可编辑，写 allow 规则）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum RememberScope {
-    Ttl { minutes: u32 },
-    Persistent { pattern: String },
-}
-
-/// 自主模式授权视图（②）：expires_at=None=手动关闭前有效。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AutonomyGrant {
-    pub agent_id: AgentClientId,
-    pub expires_at: Option<DateTime<Utc>>,
-}
-
-// ---------------------------------------------------------------------------
-// 人类预配置策略（存 vault；ApprovalMode 由人类配置，MCP 不可指定）
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum ApprovalMode {
-    /// 每条命令需审批（默认）。
-    #[default]
-    PerCommand,
-    /// 完全信任该 client（仍保留危险模式拒绝）。V0 不在 UI 开放。
-    TrustClient,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AllowRule {
-    /// 命令模式：前缀（结尾 `*`）、正则（开头 `^`）、否则精确匹配。
-    pub pattern: String,
-    pub note: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TtlWindow {
-    pub pattern: String,
-    pub expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DenyRule {
-    /// 正则；命中即拒绝（内置项不可删除）。
-    pub pattern: String,
-    pub reason: String,
-    pub builtin: bool,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Policy {
-    pub allow_rules: Vec<AllowRule>,
-    pub ttl_windows: Vec<TtlWindow>,
-    /// 追加 deny 规则（内置项在引擎内，不出现在此）。
-    pub deny_rules: Vec<DenyRule>,
-    pub default_mode: ApprovalMode,
 }
 
 // ---------------------------------------------------------------------------
@@ -835,17 +583,10 @@ pub struct SessionInfo {
     /// local | ssh
     pub kind: String,
     pub state: SessionState,
-    pub control_owner: ControlOwner,
     pub created_at: DateTime<Utc>,
     /// C3（R24）：shell 集成态（serde default 防旧消费方——DC3.5 Ready≠集成就绪，此为独立字段）。
     #[serde(default)]
     pub integration: IntegrationState,
-    /// R42（§6.7）该会话是否**曾被 Agent 持有**过控制权：人类新建的会话恒 false，
-    /// 由 Agent 建立、或人类委托/交还过之后为 true。UI 依此区分「首次委托（交给
-    /// Agent）」与「曾被接管后交还（交还 Agent）」——两者是同一受控转换，仅入口措辞
-    /// 不同。serde default：旧消费方缺省 false（保守侧，按首次委托处理）。
-    #[serde(default)]
-    pub ever_agent_owned: bool,
     /// 十八轮：会话日志记录中（落盘 tap 在 pump；路径不随列表下发——本地路径
     /// 只经开关命令的返回值/toast 呈现）。serde default 防旧载荷。
     #[serde(default)]
@@ -911,7 +652,6 @@ pub struct SessionDetail {
     /// local | ssh
     pub kind: String,
     pub state: SessionState,
-    pub control_owner: ControlOwner,
     /// 会话**真实创建时刻**（非查询时刻；R41 修 SessionInfo.created_at 的同源缺陷）。
     pub created_at: DateTime<Utc>,
     /// C3（R24）：shell 集成态（独立字段，Ready≠集成就绪）。
@@ -1657,66 +1397,12 @@ pub struct ForwardInfo {
 }
 
 // ---------------------------------------------------------------------------
-// 审计
 // ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AuditEvent {
-    pub seq: i64,
-    pub ts: DateTime<Utc>,
-    pub actor_kind: String,
-    pub agent_id: Option<AgentClientId>,
-    pub action: String,
-    pub session_id: Option<SessionId>,
-    pub command: Option<String>,
-    /// 输出摘要（截断、无凭据）。
-    pub payload_json: serde_json::Value,
-    pub approval_id: Option<ApprovalId>,
-    pub prev_hash: Option<String>,
-    pub hash: Option<String>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct AuditFilter {
-    pub session_id: Option<SessionId>,
-    pub agent_id: Option<AgentClientId>,
-    /// R41（§6.6「可筛人类/Agent」）：按 `actor_kind` 过滤（"human" | "agent"）。
-    /// 与 `agent_id` 正交：后者定位**某个** Agent，前者只分「人类 / Agent」两类；
-    /// 未知值不匹配任何行（如实返回空，不静默降级为「不过滤」）。
-    pub actor_kind: Option<String>,
-    pub action: Option<String>,
-    /// R41（「记录连续」）：按 seq 游标翻页——只取 `seq < before_seq` 的记录。
-    /// 用 offset 分页会在新事件入链后错位/重复，seq 是主键自增，游标才连续。
-    pub before_seq: Option<i64>,
-    /// rev-r46：反方向游标——只取 `seq > after_seq` 的记录（跟随新事件，如等
-    /// 审批时轮询增量）。与 before_seq 同为翻页游标，不计入 total。
-    pub after_seq: Option<i64>,
-    pub since: Option<DateTime<Utc>>,
-    pub until: Option<DateTime<Utc>>,
-    pub offset: i64,
-    pub limit: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AuditPage {
-    pub total: i64,
-    pub events: Vec<AuditEvent>,
-}
-
-// ---------------------------------------------------------------------------
-// 错误模型（封闭枚举，新增走 ADR；MCP 层原样映射）
+// 错误模型（封闭枚举）
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize, thiserror::Error)]
 pub enum Error {
-    #[error("审批拒绝: {reason:?}")]
-    ApprovalDenied { reason: DeniedReason },
-    /// 会话控制权在人类（exec/send_keys/close 等被拒）。
-    #[error("控制权在人类（已接管）")]
-    ControlTakenByHuman,
-    /// 交接前未开始的请求因接管作废（不自动执行），附最新简报。
-    #[error("请求已作废（人工接管或会话关闭）——如需继续请重新发起")]
-    VoidedByHandback { brief: Box<SessionBrief> },
     /// 会话处于重确认态：仅允许内置只读核实命令白名单。
     #[error("重连后需重确认：当前仅允许内置只读核实命令")]
     ReconfirmingPending,
@@ -1731,7 +1417,7 @@ pub enum Error {
     /// 主机指纹门未放行（用户拒绝或确认超时；路线图⑤ TOFU）。
     #[error("主机指纹验证失败（{0}）")]
     HostKeyRejected(String),
-    /// 执行超时（与 ApprovalTimeout 区分）。
+    /// 执行超时。
     #[error("执行超时")]
     ExecTimeout,
     /// C3（R24）：无 shell 集成主机拒绝 Shell 模式执行（副作用前；禁止自动 Fresh 降级）。
@@ -1745,8 +1431,6 @@ pub enum Error {
     /// exec 串行队列积压（前端可提示排队位置）。
     #[error("执行队列繁忙，位于第 {position} 位")]
     QueueBusy { position: u32 },
-    #[error("调用者身份无效")]
-    InvalidActor,
     #[error("无效输入: {0}")]
     InvalidInput(String),
     /// 凭据仍被主机引用，不可删除（DF8.4）：附引用主机名列表。
@@ -1772,7 +1456,7 @@ pub enum Error {
     /// C4（R30）：远端路径权限不足（SFTP PERMISSION_DENIED）。
     #[error("权限不足: {path}")]
     SftpPermissionDenied { path: String },
-    /// C6/R34：预检发现同名目标（Agent 路径缺省 fail；含目标 stat 供结构化对账）。
+    /// C6/R34：预检发现同名目标（含目标 stat 供结构化对账）。
     #[error("目标已存在（冲突未裁决）: {target_path}")]
     ConflictDetected {
         target_path: String,
@@ -1786,7 +1470,7 @@ pub enum Error {
     ///（调用方以此重同步；任务未因本次提交推进）。
     #[error("决定已过期（任务 revision 已推进至 {expect_revision}）")]
     StaleDecision { expect_revision: u64 },
-    /// C5/R34：非法状态下的决定提交（非 AwaitingDecision / Agent 任务）。
+    /// C5/R34：非法状态下的决定提交（非 AwaitingDecision 任务）。
     #[error("传输状态不允许该决定（task={task_id}, state={state:?}）")]
     InvalidTransferState {
         task_id: TransferId,
@@ -1797,10 +1481,6 @@ pub enum Error {
     /// 供 FE 就地高亮对应输入而非只弹通用提示。
     #[error("转发监听失败（{field}）：{reason}")]
     ForwardListenFailed { field: String, reason: String },
-    /// C9/R43：协作服务已停用（admission 关闭）——拒绝新的 Agent 请求。
-    /// 与 `ControlTakenByHuman` 区分：这是**服务级**封禁，非某会话控制权变更。
-    #[error("协作服务已停用，拒绝新的 Agent 请求——请在「设置 → Agent 接入」显式重新启用")]
-    CollabDisabled,
     /// 平台能力不支持（移动端无本地终端 / 未装配主密钥托管等）。
     /// **明确报错而非静默降级**：静默降级会让「功能怎么没了」变成无从归因的玄学。
     #[error("当前平台不支持该功能：{0}")]
@@ -1813,16 +1493,6 @@ pub enum Error {
     ViewConflict(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DeniedReason {
-    /// 人类明确拒绝。
-    Denied,
-    /// 审批等待超时（默认 120s）。
-    ApprovalTimeout,
-    /// 命中内置/追加危险模式，不可批准。
-    DangerousPattern,
-}
-
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
@@ -1831,12 +1501,6 @@ impl Error {
     pub fn wire_parts(&self) -> (&'static str, Option<serde_json::Value>) {
         use Error as E;
         match self {
-            E::ApprovalDenied { reason } => (
-                "approval_denied",
-                Some(serde_json::json!({ "reason": reason })),
-            ),
-            E::ControlTakenByHuman => ("control_taken_by_human", None),
-            E::VoidedByHandback { .. } => ("voided_by_handback", None),
             E::ReconfirmingPending => ("reconfirming_pending", None),
             E::SessionNotFound => ("session_not_found", None),
             E::SessionClosed => ("session_closed", None),
@@ -1853,7 +1517,6 @@ impl Error {
                 "queue_busy",
                 Some(serde_json::json!({ "position": position })),
             ),
-            E::InvalidActor => ("invalid_actor", None),
             E::InvalidInput(_) => ("invalid_input", None),
             E::IdentityInUse { host_names } => (
                 "identity_in_use",
@@ -1904,7 +1567,6 @@ impl Error {
                 "forward_listen_failed",
                 Some(serde_json::json!({ "field": field, "reason": reason })),
             ),
-            E::CollabDisabled => ("collab_disabled", None),
             E::Unsupported(r) => ("unsupported", Some(serde_json::json!({ "reason": r }))),
             E::ViewConflict(_) => ("view_conflict", None),
         }
@@ -2203,57 +1865,8 @@ pub struct RecentHost {
 // C9 协作启用生命周期（实现 R43；消费 R42/R44）
 // ---------------------------------------------------------------------------
 
-/// C9：协作服务状态机。**admission 门**只在 `Enabled` 开放——其余三态（含
-/// `Disabling`/`DisableFailed`）一律拒绝新的 Agent 请求（人类不受影响）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CollabState {
-    /// 已启用：admission 开放，Agent 请求可进入原有审批/控制权流程。
-    Enabled,
-    /// 停用中：已封 admission，正在收敛存量（作废未开始请求、转回会话控制权、停端点）。
-    Disabling,
-    /// 已停用：admission 已关闭 **且** 应用拥有的 MCP 端点已停止（两层均确认）。
-    Disabled,
-    /// 停用失败：收敛未完成（如端点停止失败）。admission 继续关闭，允许重试。
-    DisableFailed,
-}
-
-/// C9：协作服务状态快照。区分「已配置」（登记了 Agent 身份）与「有活动请求」
-/// （待审批或 Agent 持有会话）——仅有登记身份不等于 Agent 在线。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CollabStatus {
-    pub state: CollabState,
-    /// 停用代次：每次停用递增。执行开始前核对代次，旧代次请求作废（不因旧审批继续）。
-    pub generation: u64,
-    /// 已配置 Agent 数（vault 中未撤销的登记身份）。
-    pub configured_agents: usize,
-    /// 有活动请求数（待审批 + Agent 持有控制权的会话）。
-    pub active_requests: usize,
-    /// 应用拥有的 MCP 端点地址；空串 = 未启动。
-    pub endpoint: String,
-}
-
-/// C9：停用影响预览（用户确认前展示）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DisableImpact {
-    /// 当前由 Agent 持有控制权的会话数（停用将转回 Human）。
-    pub agent_owned_sessions: usize,
-    /// 待审批请求数（停用将作废）。
-    pub pending_approvals: usize,
-    /// 已配置 Agent 数。
-    pub configured_agents: usize,
-}
-
-/// C9：停用确认后的收敛报告。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct DisableReport {
-    /// 作废的待审批请求数（留痕，不可复活）。
-    pub voided_approvals: usize,
-    /// 转回 Human 的会话数（不自动终止已开始任务）。
-    pub converted_sessions: usize,
-}
-
 // ---------------------------------------------------------------------------
-// 核心门面 trait（v1 标注 = V0 末冻结范围）
+// 核心门面 trait（v2.0）
 // ---------------------------------------------------------------------------
 
 #[async_trait]
@@ -2349,24 +1962,8 @@ pub trait SessionApi: Send + Sync {
     async fn send_keys(&self, ctx: &Actor, sid: SessionId, keys: &str) -> Result<()>;
     async fn wait_output(&self, ctx: &Actor, sid: SessionId, opts: WaitOpts)
         -> Result<OutputChunk>;
-    async fn set_control(
-        &self,
-        ctx: &Actor,
-        sid: SessionId,
-        owner: ControlOwner,
-        opts: ControlOpts,
-    ) -> Result<TakeoverReport>;
 
-    /// C2（R24）：首次委托——人类把会话交 Agent 执行并附目标（DC2.2 独立于裸 set_control，
-    /// 承载确认语义与 session_delegated 审计）。仅 Human 可调。
-    async fn delegate_session(
-        &self,
-        ctx: &Actor,
-        sid: SessionId,
-        goal: Option<String>,
-    ) -> Result<()>;
-
-    /// C3（R24）：shell 能力只读查询（DC3.3 任何 Actor 可查；执行时入口另重查）。
+    /// C3（R24）：shell 能力只读查询（OSC 133 集成状态）。
     async fn shell_capability(&self, ctx: &Actor, sid: SessionId) -> Result<ShellCapability>;
 
     // ---- 传输（v1；PRD FR-7）----
@@ -2486,20 +2083,6 @@ pub trait SessionApi: Send + Sync {
     /// 状态写口广播——UI 事件驱动刷新转发面板，替代纯盲轮询。
     fn subscribe_forwards(&self) -> broadcast::Receiver<ForwardEvent>;
 
-    // ---- 审批（v1 读取路径；PRD FR-4）----
-    async fn list_approvals(&self, ctx: &Actor, f: ApprovalFilter) -> Result<Vec<ApprovalItem>>;
-    fn subscribe_approvals(&self) -> broadcast::Receiver<ApprovalEvent>;
-    async fn decide_approval(&self, ctx: &Actor, id: ApprovalId, d: Decision) -> Result<()>;
-    /// 「批准并记住」（审批减摩擦①）：为审批卡写放行策略（vault 单一事实源，
-    /// 下次 exec 自动刷新进引擎），随后人类再走常规 decide。只写策略、不动卡——
-    /// 记忆失败不阻断批准，批准失败（如已作废）也不回滚已写的规则（规则对未来有益）。
-    /// 返回实际写入的 pattern 列表（UI 可提示）。
-    async fn remember_approval(
-        &self,
-        ctx: &Actor,
-        id: ApprovalId,
-        scope: RememberScope,
-    ) -> Result<Vec<String>>;
     // ---- 主机指纹门（路线图⑤ TOFU）----
     async fn pending_host_keys(&self, ctx: &Actor) -> Result<Vec<PendingHostKey>>;
     fn subscribe_host_keys(&self) -> broadcast::Receiver<PendingHostKey>;
@@ -2512,49 +2095,14 @@ pub trait SessionApi: Send + Sync {
     /// 人类应答服务器认证提示；answer 为空串视为取消（认证失败）。
     async fn answer_auth_prompt(&self, ctx: &Actor, id: &str, answer: &str) -> Result<()>;
 
-    // ---- 审计（v1；PRD FR-5）----
-    async fn query_audit(&self, ctx: &Actor, f: AuditFilter) -> Result<AuditPage>;
-    // ---- 执行记录（③ 时间线/自查：结构化、带输出摘录；与审计互补）----
-    /// Agent 只能查**自己**的记录（强制 agent_id 过滤）；人类查全部。
-    async fn query_records(
-        &self,
-        ctx: &Actor,
-        f: tinyssh_records::RecordFilter,
-    ) -> Result<Vec<tinyssh_records::RecordEvent>>;
-    /// 导出明文 JSONL（人类专属——记录整体是敏感数据）。
-    async fn export_records(
-        &self,
-        ctx: &Actor,
-        f: tinyssh_records::RecordFilter,
-        to: &std::path::Path,
-    ) -> Result<u64>;
-
-    // ---- 自主模式（② 审批减摩擦的延伸：事前拦截 → 事后全量记录）----
-    /// 按 Agent 开/关自主模式（人类专属）。开启后该 Agent 的 exec 跳过逐条审批
-    /// （内置 deny 名单仍硬拦；传输仍逐条审批；记录/审计照常）。`ttl_minutes`
-    /// 为 Some 时到期自动失效（1..=1440）；None=手动关闭前一直有效。
-    /// **授权只存内存**：应用重启即回审批模式（保守侧，失败安全）。
-    async fn set_autonomy(
-        &self,
-        ctx: &Actor,
-        agent_id: AgentClientId,
-        enable: bool,
-        ttl_minutes: Option<u32>,
-    ) -> Result<()>;
-    /// 自主模式状态（横幅/设置页）；Agent 可查自己，人类查全部。
-    async fn autonomy_list(&self, ctx: &Actor) -> Result<Vec<AutonomyGrant>>;
-    async fn export_audit(&self, ctx: &Actor, f: AuditFilter, to: &std::path::Path) -> Result<()>;
-
-    // ---- 现场简报（v1；交接核心工件，PRD FR-3/FR-6）----
-    async fn get_session_brief(&self, ctx: &Actor, sid: SessionId) -> Result<SessionBrief>;
+    // ---- 会话当前工作目录（OSC 7 归一化，供 SFTP 面板/拖拽上传初始目录）----
+    async fn session_cwd(&self, ctx: &Actor, sid: SessionId) -> Result<Option<String>>;
 
     /// FR-10 V2（P1-b）：命令块查询——最近 `limit` 条（1..=200 截断），旧→新序。
-    /// 人类与 Agent 同权只读（与简报同口径，交接引用块的数据面）；不产生副作用、
-    /// 不进审计。数据唯一事实源在 term-core BlockIndex，这里只是投影。
+    /// 数据唯一事实源在 term-core BlockIndex，这里只是投影。
     async fn read_blocks(&self, ctx: &Actor, sid: SessionId, limit: u32) -> Result<Vec<BlockInfo>>;
 
-    /// P2-b 输出触发器：读取规则。**人类专属**——规则可自动请求键序发送，
-    /// Agent 无读写 API（不让 Agent 自己写自动化入口）。
+    /// P2-b 输出触发器：读取规则（通知型规则）。
     async fn read_triggers(&self, ctx: &Actor) -> Result<Vec<TriggerRule>>;
 
     /// P2-b 输出触发器：整卡保存。校验+归一（补 id / 冷却 clamp / 上限）→ 持久化
@@ -2562,33 +2110,7 @@ pub trait SessionApi: Send + Sync {
     async fn save_triggers(&self, ctx: &Actor, rules: Vec<TriggerRule>)
         -> Result<Vec<TriggerRule>>;
 
-    /// 设定会话任务目标/交接留言（R9：人类→Agent 委托入口；None=清除，仅人类）。
-    /// Agent 经 get_session_brief 的 goal 字段读取；设定/清除全程审计留痕。
-    async fn set_session_goal(
-        &self,
-        ctx: &Actor,
-        sid: SessionId,
-        goal: Option<String>,
-    ) -> Result<()>;
-
-    // ---- C9 协作启用生命周期（R43；人类专属）----
-    /// 协作服务状态（状态机 + 已配置 Agent 数 + 有活动请求数 + 端点地址）。
-    async fn collab_status(&self, ctx: &Actor) -> Result<CollabStatus>;
-    /// 停用影响预览（确认前展示：Agent 持有会话数 / 待审批数 / 已配置 Agent 数）。
-    async fn collab_disable_preview(&self, ctx: &Actor) -> Result<DisableImpact>;
-    /// 确认停用：**原子**进入 Disabling 并立即封 admission（拒绝所有新 Agent 请求），
-    /// 作废交接前未开始的请求（留痕、不可复活），把所有 Agent 持有会话转回 Human
-    /// （**不**自动终止已开始任务）。返回收敛报告；端点停止由外层完成后再转 Disabled。
-    async fn collab_disable(&self, ctx: &Actor) -> Result<DisableReport>;
-    /// 端点已停止确认 → Disabled（admission 已关闭 + 端点已停止两条件齐备才显示已停用）。
-    async fn collab_mark_endpoint_stopped(&self, ctx: &Actor) -> Result<()>;
-    /// 端点停止失败 → DisableFailed（admission 继续关闭，允许重试）。
-    async fn collab_mark_disable_failed(&self, ctx: &Actor, reason: String) -> Result<()>;
-    /// 显式重新启用：仅当旧停用处理已收敛（Disabled/DisableFailed）方可重开 gate，
-    /// 递增代次（先前作废请求不复活）。
-    async fn collab_enable(&self, ctx: &Actor) -> Result<()>;
-
-    // ---- 人类专属：输出流订阅（IPC Bridge 用；MCP 不提供流，只提供快照/等待）----
+    // ---- 输出流订阅（IPC Bridge 用）----
     // C10 起订阅带检查点与订阅身份（AttachOutput），桥层另需 broadcast receiver——
     // 签名含非 trait 载体，收口为 SessionManager 固有方法 subscribe_output_channel；
     // wire 类型（AttachOutput/ResyncOutput/ScreenCheckpoint）仍冻结在本 crate。
@@ -2600,13 +2122,12 @@ pub trait SessionApi: Send + Sync {
 
 pub const DEFAULT_EXEC_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_OUTPUT_CAP: usize = 128 * 1024;
+/// TOFU 主机指纹门与 2FA 人工应答门的默认超时时间。
 pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 pub const DEFAULT_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_QUIET_MS: u64 = 1000;
 /// exec 串行队列积压上限：超过则立即返回 QueueBusy（背压）。
 pub const MAX_EXEC_QUEUE: usize = 8;
-/// 人类输入优先窗口：人类 2s 内有输入时，agent send_keys 延迟。
-pub const HUMAN_INPUT_PRIORITY_WINDOW: Duration = Duration::from_secs(2);
 
 /// #29 文件管理：本地删除/重命名/建目录的安全语义锁。这几条是「不撒谎、不隐式破坏」
 /// 的底线——重命名绝不静默覆盖既有目标，目录删除绝不连带子树，建目录绝不覆盖既有
@@ -2767,128 +2288,27 @@ mod wire_format_tests {
     use super::*;
 
     /// 锁定 ApprovalStatus 的线上格式：PascalCase（serde 无 rename_all）。
-    /// UI（ui/src/App.tsx normApprovalStatus）与 demo shim 都依赖这一形态：
-    /// 改动即 MCP/Tauri wire 契约变更，须走 L1 契约评审，不得顺手 rename。
+    /// SessionInfo 与 tmux 回执兼容测试。
     #[test]
-    fn approval_status_wire_format_is_pascal_case() {
-        assert_eq!(
-            serde_json::to_value(ApprovalStatus::Pending).unwrap(),
-            "Pending"
-        );
-        assert_eq!(
-            serde_json::to_value(ApprovalStatus::Approved).unwrap(),
-            "Approved"
-        );
-        assert_eq!(
-            serde_json::to_value(ApprovalStatus::ApprovedEdited).unwrap(),
-            "ApprovedEdited"
-        );
-        assert_eq!(
-            serde_json::to_value(ApprovalStatus::Denied).unwrap(),
-            "Denied"
-        );
-        assert_eq!(
-            serde_json::to_value(ApprovalStatus::Timeout).unwrap(),
-            "Timeout"
-        );
-        assert_eq!(
-            serde_json::to_value(ApprovalStatus::Voided).unwrap(),
-            "Voided"
-        );
-    }
-
-    /// 锁定 ApprovalItem.editable 的线上行为（T44 复核中-2）：字段随卡下发；
-    /// 旧持久化行/旧前端载荷缺失该字段时缺省 false（不可编辑，保守侧）。
-    /// UI 隐藏编辑钮依赖此字段——后端声明可编辑性，UI 不从 command 文本猜。
-    #[test]
-    fn approval_item_editable_field_wire_behavior() {
-        let item = ApprovalItem {
-            id: "a-1".into(),
-            session_id: "s-1".into(),
-            agent_id: "opencode".into(),
-            command: "ls".into(),
-            edited_command: None,
-            target_summary: String::new(),
-            segment_report: vec![],
-            session_busy: false,
-            editable: true,
-            created_at: DateTime::parse_from_rfc3339("1970-01-01T00:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
-            status: ApprovalStatus::Pending,
-            attempt_id: None,
-            purpose: None,
-        };
-        let v = serde_json::to_value(&item).unwrap();
-        assert_eq!(v["editable"], true);
-        // 旧载荷（vault 旧行/旧前端）无 editable 字段 → 反序列化为 false
-        let legacy = serde_json::json!({
-            "id": "a-1", "session_id": "s-1", "agent_id": "opencode",
-            "command": "ls", "edited_command": null, "target_summary": "",
-            "segment_report": [], "session_busy": false,
-            "created_at": "1970-01-01T00:00:00Z", "status": "Pending",
-        });
-        let item: ApprovalItem = serde_json::from_value(legacy).unwrap();
-        assert!(!item.editable);
-    }
-
-    /// 锁定 R42（§6.7）新增字段的线上行为：
-    /// - `ApprovalItem.purpose`：随卡下发；旧载荷缺失 → None（「无法获知目的」，UI 明示缺失）。
-    /// - `SessionInfo.ever_agent_owned`：随会话下发；旧载荷缺失 → false（按首次委托处理）。
-    #[test]
-    fn r42_purpose_and_ever_agent_owned_wire_compat() {
-        let item = ApprovalItem {
-            id: "a-1".into(),
-            session_id: "s-1".into(),
-            agent_id: "opencode".into(),
-            command: "ls".into(),
-            edited_command: None,
-            target_summary: "读取目录".into(),
-            segment_report: vec![],
-            session_busy: false,
-            editable: false,
-            created_at: DateTime::parse_from_rfc3339("1970-01-01T00:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
-            status: ApprovalStatus::Pending,
-            attempt_id: None,
-            purpose: Some("把日志打包放到 /tmp".into()),
-        };
-        let v = serde_json::to_value(&item).unwrap();
-        assert_eq!(v["purpose"], "把日志打包放到 /tmp");
-        // 旧载荷无 purpose → None（不得反序列化失败，也不得编造目的）
-        let legacy = serde_json::json!({
-            "id": "a-1", "session_id": "s-1", "agent_id": "opencode",
-            "command": "ls", "edited_command": null, "target_summary": "",
-            "segment_report": [], "session_busy": false,
-            "created_at": "1970-01-01T00:00:00Z", "status": "Pending",
-        });
-        let old: ApprovalItem = serde_json::from_value(legacy).unwrap();
-        assert!(old.purpose.is_none());
-
-        // SessionInfo：缺省 false（旧消费方按「首次委托」措辞）
+    fn session_info_and_tmux_attach_wire_compat() {
         let s: SessionInfo = serde_json::from_value(serde_json::json!({
             "id": "s-1", "host_id": "h-1", "host_name": "prod-1", "kind": "ssh",
-            "state": "Connected", "control_owner": "Human",
+            "state": "Connected",
             "created_at": "1970-01-01T00:00:00Z",
         }))
         .unwrap();
-        assert!(!s.ever_agent_owned);
         // tmux 视图绑定（Stage B）：旧载荷没有该字段 → None（无从恢复，不编造）
         assert_eq!(s.tmux_bound, None);
         // 标签名/视图身份（WebView 重载后的回填依据）：旧载荷同样缺省为 None
         assert_eq!(s.tab_name, None);
         assert_eq!(s.view_id, None);
         let v = serde_json::to_value(SessionInfo {
-            ever_agent_owned: true,
             tmux_bound: Some("work".into()),
             ..s
         })
         .unwrap();
-        assert_eq!(v["ever_agent_owned"], true);
         assert_eq!(v["tmux_bound"], "work");
-        // tmux 接入回执：note 可缺省；confirmed 是必填的事实位（旧载荷没有它 =
-        // 语义不同，宁可反序列化失败也不默认成 true）
+        // tmux 接入回执：note 可缺省；confirmed 是必填的事实位
         let out: TmuxAttachOutcome =
             serde_json::from_value(serde_json::json!({ "confirmed": false, "session": "work" }))
                 .unwrap();
@@ -3423,7 +2843,6 @@ mod wire_format_tests {
             host_name: "生产机".into(),
             kind: "ssh".into(),
             state: SessionState::Connected,
-            control_owner: ControlOwner::Human,
             created_at: DateTime::parse_from_rfc3339("2026-10-09T01:02:03Z")
                 .unwrap()
                 .with_timezone(&Utc),
@@ -3438,7 +2857,6 @@ mod wire_format_tests {
         let v = serde_json::to_value(&d).unwrap();
         // 枚举/编码/时间格式三处都是既有 wire 口径，不得顺手改
         assert_eq!(v["state"], "Connected");
-        assert_eq!(v["control_owner"], "Human");
         assert_eq!(v["auth_type"], "Key");
         assert_eq!(v["charset"], "gbk");
         assert_eq!(v["integration"], "Ready");
@@ -3451,15 +2869,13 @@ mod wire_format_tests {
         // 旧载荷（R41 前无 integration 字段）反序列化不炸，回落 Disabled
         let legacy = serde_json::from_value::<SessionDetail>(json!({
             "id": "s-1", "host_id": "h-1", "host_name": "h", "kind": "ssh",
-            "state": "Connected", "control_owner": "Human",
+            "state": "Connected",
             "created_at": "2026-10-09T01:02:03Z",
             "address": "a", "port": 22, "username": "u",
             "auth_type": "Password", "fingerprint": null, "charset": "utf-8"
         }))
         .unwrap();
         assert_eq!(legacy.integration, IntegrationState::Disabled);
-        // R41：审计过滤新增 actor_kind（人类/Agent 两类过滤；缺省不过滤）
-        assert!(AuditFilter::default().actor_kind.is_none());
     }
 
     /// 工作空间轮：sessions.panes 新旧格式双向兼容——旧 blob（无 panes 字段）照常

@@ -1,7 +1,7 @@
 // 35 输出触发器轮（P2-b）：设置 → 输出触发器 卡——规则 CRUD（面板本地草稿）、
-// 保存校验（空名/坏正则/SendKeys 缺键序）与归一回填（id/冷却 clamp）、
+// 保存校验（空名/坏正则）与归一回填（id/冷却 clamp）、
 // localStorage 持久化与 reload 回读。
-// 命中路径（行界/ANSI 剥离/冷却/send 建审批卡→批准才写通道）由 Rust triggers_tests
+// 命中路径（行界/ANSI 剥离/冷却/Notify）由 Rust triggers_tests
 // 钉住；demo 无真实输出流可命中，如实不做假命中。
 
 const lsGet = (page, key) => page.evaluate((k) => localStorage.getItem(k), key);
@@ -51,31 +51,21 @@ module.exports = {
       await page.evaluate(() => document.querySelector('[data-testid="triggers-err"]')?.textContent ?? "(无)"));
     ck.check("被拒后落盘仍是上一次成功值", ((await lsGet(page, "ui.v2.triggers")) ?? "[]").includes("BUILD FAILED"));
 
-    // ── 校验：SendKeys 缺键序拒绝；补齐后归一 ──
+    // ── 修改正则后保存（Notify 动作唯一）──
     await page.fill('[data-testid="trigger-row"] [data-testid="trigger-pattern"]', "Proceed \\(y/n\\)");
-    await page.selectOption('[data-testid="trigger-row"] [data-testid="trigger-action"]', "SendKeys");
-    await page.waitForTimeout(200);
-    ck.check("切 SendKeys 后键序输入框在场", await page.evaluate(() =>
-      !!document.querySelector('[data-testid="trigger-row"] [data-testid="trigger-keys"]')));
     await page.click('[data-testid="trigger-save"]');
     await page.waitForTimeout(400);
-    ck.check("缺键序保存被拒", await page.evaluate(() =>
-      (document.querySelector('[data-testid="triggers-err"]')?.textContent ?? "").includes("键序")));
-    await page.fill('[data-testid="trigger-row"] [data-testid="trigger-keys"]', "y\\r");
-    await page.click('[data-testid="trigger-save"]');
-    await page.waitForTimeout(400);
-    ck.check("补齐后保存成功（发送键序计数 1）", await page.evaluate(() =>
-      (document.querySelector('[data-testid="triggers-ok"]')?.textContent ?? "").includes("发送键序 1 条")));
+    ck.check("修正正则后保存成功", await page.evaluate(() =>
+      (document.querySelector('[data-testid="triggers-ok"]')?.textContent ?? "").includes("已保存 1 条")));
     const stored2 = JSON.parse((await lsGet(page, "ui.v2.triggers")) ?? "[]");
-    ck.check("键序按转义原文落盘（\\r 两字符；发送前才解码）", stored2[0].action === "SendKeys" && stored2[0].keys === "y\\r", JSON.stringify(stored2));
+    ck.check("Notify 动作落盘且 keys 为空", stored2[0].action === "Notify" && stored2[0].keys == null, JSON.stringify(stored2));
 
-    // ── 冷却 clamp：0 → 5（归一回填可见）──
-    await page.fill('[data-testid="trigger-row"] [data-testid="trigger-name"]', "构建失败"); // 无操作，保持焦点一致性
-    await page.click('[data-testid="settings-cat-terminal"]');
-    await page.waitForTimeout(200);
-    await page.click('[data-testid="settings-cat-triggers"]');
-    await page.waitForTimeout(500);
-    ck.check("草稿态关分类即弃（重进回到已保存值）", await page.evaluate(() =>
+    // ── 草稿态关面板即弃 ──
+    await page.fill('[data-testid="trigger-row"] [data-testid="trigger-name"]', "未保存改名");
+    await page.click('[data-testid="settings-close"]');
+    await page.waitForTimeout(300);
+    await openTriggersSettings(page);
+    ck.check("草稿态关面板即弃（重进回到已保存值）", await page.evaluate(() =>
       document.querySelector('[data-testid="trigger-row"] [data-testid="trigger-name"]')?.value === "构建失败"
       && document.querySelector('[data-testid="trigger-row"] [data-testid="trigger-pattern"]')?.value === "Proceed \\(y/n\\)"));
 
@@ -85,7 +75,7 @@ module.exports = {
     await openTriggersSettings(page);
     ck.check("reload 后规则回读", await page.evaluate(() =>
       document.querySelector('[data-testid="trigger-row"] [data-testid="trigger-name"]')?.value === "构建失败"
-      && document.querySelector('[data-testid="trigger-row"] [data-testid="trigger-action"]')?.value === "SendKeys"));
+      && document.querySelector('[data-testid="trigger-row"] [data-testid="trigger-action"]')?.value === "Notify"));
 
     // ── 删除 + 保存归零 ──
     await page.click('[data-testid="trigger-del"]');

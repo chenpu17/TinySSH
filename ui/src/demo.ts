@@ -191,12 +191,11 @@ function demoTmuxUserTakesOver(s: DemoSession) {
 
 type DemoSession = {
   id: string; host_id: string; host_name: string; kind: string;
-  state: string; control_owner: "Human" | "Agent";
+  state: string;
   created_at: string;
   // R41（§6.1/§6.6）：连接**当时**的主机身份快照——主机配置此后被编辑/删除都不影响
   // 连接详情（真实侧即 SessionHandle 持有的构造期 Host 副本，非按 host_id 回查现配置）。
   host_snapshot: DemoHostSnap;
-  goal: string | null;   // R9 任务目标/交接留言（随会话存亡，与真实 SessionHandle.goal 对齐）
   /** KI-103：标签自定名（前端 tabNames 经 set_tab_name 同步而来；真实 SessionHandle.tab_name
    * 同语义——随退出快照带走、恢复回填。null/缺省=未改名，展示退回 host_name）。 */
   tab_name?: string | null;
@@ -206,9 +205,6 @@ type DemoSession = {
   /** 视图身份（前端经 set_view_id 同步；真实 SessionHandle.view_id 同语义——随退出
    *  快照带走、恢复按 id 对齐面板。null/缺省=未下发，恢复退回结构签名认领）。 */
   view_id?: string | null;
-  // R42（§6.7）：是否曾被 Agent 持有控制权（人类建会话恒 false；委托/交还后 true，
-  // 接管不抹掉历史）——UI 据此区分「交给 Agent」与「交还 Agent」入口措辞。
-  ever_agent_owned: boolean;
   /** 十八轮：会话日志记录中（demo 内存态；真实核心落 data/logs）。 */
   logging?: boolean;
   /** tmux 联动：最近探测的远端 tmux 状态（SSH 会话下发；真实 SessionHandle.tmux 同语义——
@@ -232,9 +228,6 @@ type DemoSession = {
    * + pane_wishlist 同语义：掉线保留 alive=false，重连按清单原位换新 pane_id）。 */
   panes?: DemoPane[];
   pane_seq?: number;
-  // 控制权/目标变迁（与真实 SessionHandle.transitions 对齐：简报「控制权」fact 取最近 3 条按序展示）。
-  // ts 统一 ISO-UTC——简报侧转本地渲染（与真实 brief.rs 修复后口径一致，防时区伪影）
-  transitions: { ts: string; what: string }[];
   out: string;             // 会话私有输出缓冲（read_screen 回放 + 订阅增量同源）
   handlers: Handler[];
   // C10 订阅恢复（R11）：seq 单调计数 + 原始字节重放环 + 活跃订阅身份
@@ -248,20 +241,6 @@ type DemoSession = {
   // demo 无法真实监听端口——仅做注册表状态演示，state 恒 "Listening"
   forwards: { id: string; spec: Record<string, Record<string, unknown>>; state: string; error: string | null }[];
 };
-type DemoEvent = {
-  seq: number; ts: string; actor_kind: "human" | "agent";
-  agent_id: string | null; action: string; command: string | null;
-  session_id?: string | null; payload_json?: Record<string, unknown>;
-};
-type DemoApproval = {
-  id: string; session_id: string; agent_id: string;
-  command: string; edited_command: string | null;
-  status: string; segment_report: { segment: string; verdict: string }[];
-  // 后端同款声明（T44 复核中-2）：exec 卡 true（可编辑后批准），转发/传输卡 false
-  editable: boolean;
-  // R42（§6.7）：核心自算的破坏性提示（target_summary(cmd) 同款口径），随卡下发
-  target_summary: string;
-};
 type PendingKey = {
   pk: {
     id: string; host_id: string; host_name: string; address: string; port: number;
@@ -274,87 +253,8 @@ type PendingKey = {
 };
 
 const demoState = {
-  owner: "Agent" as "Human" | "Agent",
   // 便携自更新轮：`?autoupdater` 场景旗标（见下方设置块）
   autoupdaterFake: false,
-  // R42（§6.7/D11）：已登记 Agent（真实核心 vault.list_agents）。mcp_status 由此投影，
-  // issue_agent 追加——登记**不**转移任何会话控制权。`?fresh` 置空以复现「新装未启用」态。
-  agents: [{ id: "opencode", label: "opencode（演示）" }] as { id: string; label: string }[],
-  // ② 自主模式授权表（demo 镜像；真实核心只存内存、重启即失效）
-  autonomy: new Set<string>(),
-  // ④ 记录审计样本（demo 镜像；真实核心是按天加密落盘的 records-*.jsonl.enc，
-  // 写入侧已脱敏）。新→旧排列，覆盖三类动作与主要终态，供时间线/筛选/导出走查。
-  records: [
-    {
-      seq: 5, ts: new Date(Date.now() - 4 * 60e3).toISOString(), kind: "exec",
-      session_id: "s-demo-0001", agent_id: "opencode",
-      summary: "kubectl get pods -n prod", status: "ok", exit_code: 0,
-      duration_ms: 1240, output_excerpt: "NAME READY STATUS …\nweb-7d9 1/1 Running",
-      meta: { mode: "Reuse" },
-    },
-    {
-      seq: 4, ts: new Date(Date.now() - 22 * 60e3).toISOString(), kind: "transfer",
-      session_id: "s-demo-0001", agent_id: "opencode",
-      summary: "upload C:\\work\\report.pdf → /srv/www/report.pdf", status: "ok",
-      exit_code: null, duration_ms: 8600, output_excerpt: null,
-      meta: { transfer: "t-demo-1" },
-    },
-    {
-      seq: 3, ts: new Date(Date.now() - 51 * 60e3).toISOString(), kind: "exec",
-      session_id: "s-demo-0001", agent_id: "opencode",
-      summary: "systemctl restart nginx", status: "denied", exit_code: null,
-      duration_ms: null, output_excerpt: null, meta: {},
-    },
-    {
-      seq: 2, ts: new Date(Date.now() - 75 * 60e3).toISOString(), kind: "forward",
-      session_id: "s-demo-0001", agent_id: null,
-      summary: "forward 127.0.0.1:8443 → 10.0.0.5:443", status: "ok",
-      exit_code: null, duration_ms: null, output_excerpt: null, meta: {},
-    },
-    {
-      seq: 1, ts: new Date(Date.now() - 110 * 60e3).toISOString(), kind: "exec",
-      session_id: "s-demo-0001", agent_id: "opencode",
-      summary: "rm -rf /var/lib/old-builds", status: "dangerous", exit_code: null,
-      duration_ms: null, output_excerpt: null, meta: {},
-    },
-    // ⑥⑨ 翻页/时间筛选样本：250 条 = 5 多态 + 185 近端（约 2~5.4h 前）+ 60 远端
-    // （约 48h 前，被「近 24 小时」档砍掉）——下拉最小档 200：全部时间 200 满页出
-    // 「加载更早」→ 翻到底撤钮；近 24 小时剩 190 行无钮。
-    ...Array.from({ length: 185 }, (_, i) => ({
-      seq: 300 - i,
-      ts: new Date(Date.now() - (130 + i) * 60e3).toISOString(),
-      kind: "exec" as const,
-      session_id: "s-demo-0001",
-      agent_id: "opencode",
-      summary: `df -h /srv/data${i + 1}`,
-      status: "ok",
-      exit_code: 0,
-      duration_ms: 100 + i,
-      output_excerpt: null,
-      meta: {},
-    })),
-    ...Array.from({ length: 60 }, (_, i) => ({
-      seq: 100 - i,
-      ts: new Date(Date.now() - (48 * 60 + i) * 60e3).toISOString(),
-      kind: "exec" as const,
-      session_id: "s-demo-0001",
-      agent_id: "opencode",
-      summary: `echo archive-${i + 1}`,
-      status: "ok",
-      exit_code: 0,
-      duration_ms: 5,
-      output_excerpt: null,
-      meta: {},
-    })),
-  ] as import("./adapter/wire").ActionRecord[],
-  // C9（R43）：协作启用态（真实核心 vault.settings['collab.enabled']）。新装默认关闭
-  // （无自动 MCP 监听），旧版升级保留开启。generation 随每次启用/停用 +1（停用封口
-  // 后旧请求按代际核对）。`?fresh` 置 false 复现「新装未启用」。
-  collabEnabled: true,
-  collabGeneration: 1,
-  // C9（R43）：`?disablefailed` 复现「停用未收敛」态（真实核心：端点未在时限内确认
-  // 停止 → DisableFailed，admission 仍封闭）。此态下核心拒绝重新启用，须先重试收敛。
-  collabFailed: false,
   // 主机列表首载失败复现：`?failhosts` 让 list_hosts 前 2 次调用失败（StrictMode
   // 首装 effect 双跑 = 两次），之后恢复——验证主机栏错误态与「重试」路径。
   // 真实面：IPC/核心瞬时失败；demo 不伪造持久故障。
@@ -424,11 +324,8 @@ const demoState = {
   sessions: [
     {
       id: "s-demo-0001", host_id: "h-prod1", host_name: "prod-1", kind: "ssh",
-      state: "Connected", control_owner: "Agent", created_at: "2026-09-27T13:30:00Z",
+      state: "Connected", created_at: "2026-09-27T13:30:00Z",
       host_snapshot: { name: "prod-1", address: "10.0.0.11", port: 22, username: "ops", auth_type: "Password", fingerprint: "SHA256:hVvBTD1MEAi8sdrrIXVLdpXH9SL8MKdHmZ6geX2U4YI", charset: "utf-8" },
-      goal: "把 /tmp/old-build 清理掉并重新打包 dist 到 /tmp/build.tgz",
-      ever_agent_owned: true,
-      transitions: [{ ts: "2026-09-27T14:02:11Z", what: "人类接管（交接前未开始的请求全部作废）" }],
       out: "ops@prod-1:~$ df -h\r\nFilesystem  Size  Used Avail Use% Mounted on\r\n/dev/vda1    40G   37G  3.1G  93% /\r\nops@prod-1:~$ ",
       handlers: [] as Handler[],
       seq: 0, ring: [], subs: new Set<string>(), lastOutAt: Date.now(),
@@ -438,11 +335,8 @@ const demoState = {
     },
     {
       id: "s-demo-0002", host_id: "h-staging1", host_name: "staging-1", kind: "ssh",
-      state: "Disconnected", control_owner: "Agent", created_at: "2026-09-27T13:40:00Z",
+      state: "Disconnected", created_at: "2026-09-27T13:40:00Z",
       host_snapshot: { name: "staging-1", address: "10.0.0.13", port: 22, username: "ops", auth_type: "Password", fingerprint: null, charset: "utf-8" },
-      goal: null,
-      ever_agent_owned: true,
-      transitions: [],
       out: "ops@staging-1:~$ ",
       handlers: [] as Handler[],
       seq: 0, ring: [], subs: new Set<string>(), lastOutAt: Date.now(),
@@ -452,56 +346,6 @@ const demoState = {
       tmux: { available: true, version: "3.2a", sessions: [{ name: "work", windows: 2, attached: 0, id: "$1" }, { name: "logs", windows: 1, attached: 0, id: "$2" }] },
     },
   ] as DemoSession[],
-  approvals: [
-    {
-      id: "a-demo-1",
-      session_id: "s-demo-0001",
-      agent_id: "opencode",
-      command: "rm -rf /tmp/old-build && tar czf /tmp/build.tgz dist/",
-      edited_command: null,
-      status: "pending",
-      editable: true,
-      target_summary: "删除文件/目录",
-      segment_report: [
-        { segment: "rm -rf /tmp/old-build", verdict: "pending: 未命中任何允许规则" },
-        { segment: "tar czf /tmp/build.tgz dist/", verdict: "pending: 未命中任何允许规则" },
-      ],
-    },
-    {
-      id: "a-demo-2",
-      session_id: "s-demo-0001",
-      agent_id: "opencode",
-      command: "docker system prune -f",
-      edited_command: null,
-      status: "pending",
-      editable: true,
-      target_summary: "容器操作",
-      segment_report: [
-        { segment: "docker system prune -f", verdict: "pending: 未命中任何允许规则" },
-      ],
-    },
-    {
-      // 已决样例：展示「最近处理」的作废态（接管作废旧请求）
-      id: "a-demo-0",
-      session_id: "s-demo-0002",
-      agent_id: "opencode",
-      command: "systemctl restart nginx",
-      edited_command: null,
-      status: "voided",
-      editable: true,
-      target_summary: "服务管理",
-      segment_report: [],
-    },
-  ] as DemoApproval[],
-  events: [
-    // 重启后身份缓存尚未恢复的历史传输：活动记录应只显示一次短 id，两种异常终态入危险层级。
-    { seq: 44, ts: "2026-09-27T14:02:26Z", actor_kind: "human", agent_id: null, action: "transfer_publish_blocked", command: null, session_id: "s-demo-history" },
-    { seq: 43, ts: "2026-09-27T14:02:19Z", actor_kind: "human", agent_id: null, action: "transfer_interrupted", command: null, session_id: "s-demo-history" },
-    { seq: 42, ts: "2026-09-27T14:02:11Z", actor_kind: "human", agent_id: null, action: "takeover", command: null, session_id: "s-demo-0001" },
-    { seq: 41, ts: "2026-09-27T14:01:58Z", actor_kind: "agent", agent_id: "opencode", action: "approval_requested", command: "rm -rf /tmp/old-build", session_id: "s-demo-0001" },
-    { seq: 40, ts: "2026-09-27T14:01:30Z", actor_kind: "agent", agent_id: "opencode", action: "exec", command: "df -h", session_id: "s-demo-0001" },
-    { seq: 39, ts: "2026-09-27T14:01:02Z", actor_kind: "human", agent_id: null, action: "session_created", command: null, session_id: "s-demo-0001" },
-  ] as DemoEvent[],
   pendingKeys: [] as PendingKey[],
   // 2FA 认证提示待决（路线图⑩演示）：挂起的 create_session 应答器按 id 索引
   pendingPrompts: [] as { item: { id: string; host_id?: string; host_name: string; name: string; instructions: string; prompt: string; echo: boolean; created_at: string; attempt_id?: string | null }; resolve: (answer: string | null) => void }[],
@@ -549,23 +393,6 @@ async function jumpHopTofuMirror(
 
 const encoder = new TextEncoder();
 
-// R42（§6.7 首条）：`?fresh` 复现「新装未启用协作」——无已登记 Agent、无待审批；预置
-// 会话改为人类持有（否则 demo 预置的 Agent 会话让「有实际活动」恒真，新装态不可达）。
-// 仅浏览器演示域：真实新装态由原生冒烟覆盖（零 Agent 的 vault + 人类建会话）。
-if (typeof location !== "undefined" && location.search.includes("fresh")) {
-  demoState.agents = [];
-  demoState.approvals = [];
-  demoState.owner = "Human";
-  // C9（R43）：新装默认关闭协作（无自动 MCP 监听；须显式启用）
-  demoState.collabEnabled = false;
-  for (const s of demoState.sessions) { s.control_owner = "Human"; s.ever_agent_owned = false; s.goal = null; }
-}
-// C9（R43）：`?disablefailed` 复现「停用未收敛」（DisableFailed）——核心 admission
-// 仍封闭、端点未运行、须先「重试停用收敛」；此态下重新启用被核心拒绝。
-if (typeof location !== "undefined" && location.search.includes("disablefailed")) {
-  demoState.collabEnabled = false;
-  demoState.collabFailed = true;
-}
 // 便携自更新轮：`?autoupdater` 复现「可自动更新的 Windows 便携构建 + 有新版」——
 // updater_info 回 supported（channel=portable）、check_update 回有新版、
 // updater_install 桩回「已是最新」。真实换身/重启由真机走查覆盖，demo 不造假
@@ -943,93 +770,12 @@ function demoCompleteReconfirm(sid: string) {
   const s = demoState.sessions.find((x) => x.id === sid);
   if (!s || s.state !== "Reconfirming") return;
   s.state = "Connected";
-  s.transitions.push({ ts: new Date().toISOString(), what: "重确认完成：核实事实恢复 Confirmed" });
   demoEmitState(sid, "Connected", null, null, null);
 }
 let demoSubCounter = 0;
-let eventSeq = 44;
-function audit(
-  actor: "human" | "agent", action: string, command: string | null,
-  agent_id: string | null = null, session_id: string | null = null,
-  payload_json?: Record<string, unknown>,
-) {
-  demoState.events.unshift({ seq: ++eventSeq, ts: new Date().toISOString(), actor_kind: actor, agent_id, action, command, session_id, payload_json });
-}
 
 export async function invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
   switch (cmd) {
-    case "mcp_status":
-      // C9（R43）：端点仅在启用时存在（新装默认关闭 → 无自动 MCP 监听）。
-      return {
-        endpoint: demoState.collabEnabled ? "http://127.0.0.1:8722/mcp（演示模式）" : "",
-        agents: demoState.agents,
-        // rev-r47：生命周期明细与 shim 路径（演示态无真实使用记录）
-        agents_detail: demoState.agents.map((a) => ({
-          ...a,
-          last_used_at: null,
-          expires_at: null,
-        })),
-        shim_path: "C:\\demo\\tinyssh-mcp.exe",
-      };
-    // R42（§6.7）：签发 Token（仅展示一次）。登记 Agent 是「启用协作」的既有动作，
-    // 但**不转移**任何会话的控制权（D11）——owner/ever_agent_owned 都不变。
-    case "issue_agent": {
-      const id = args?.id as string;
-      const label = args?.label as string;
-      if (!demoState.agents.some((a) => a.id === id)) demoState.agents.push({ id, label });
-      return "demo-token-" + id;
-    }
-    // rev-r47：吊销 Agent（GUI 内生命周期管理）——从已接入列表移除
-    case "revoke_agent": {
-      const id = args?.id as string;
-      demoState.agents = demoState.agents.filter((a) => a.id !== id);
-      return undefined;
-    }
-    // C9（R43）：协作启用生命周期（人类专属）。内部审批状态用 demo 惯例小写
-    //（App 经 normApprovalStatus 归一，与真实 PascalCase 线格式在 UI 侧一致）。
-    case "collab_status":
-      return {
-        state: demoState.collabFailed ? "DisableFailed" : demoState.collabEnabled ? "Enabled" : "Disabled",
-        generation: demoState.collabGeneration,
-        configured_agents: demoState.agents.length,
-        active_requests:
-          demoState.approvals.filter((a) => a.status === "pending").length +
-          demoState.sessions.filter((s) => s.control_owner === "Agent").length,
-        endpoint: demoState.collabEnabled ? "http://127.0.0.1:8722/mcp（演示模式）" : "",
-      };
-    case "collab_disable_preview":
-      return {
-        agent_owned_sessions: demoState.sessions.filter((s) => s.control_owner === "Agent").length,
-        pending_approvals: demoState.approvals.filter((a) => a.status === "pending").length,
-        configured_agents: demoState.agents.length,
-      };
-    case "collab_disable": {
-      // 原子封 admission + 作废待审批 + Agent 会话转 Human（不停止运行中任务）
-      const pending = demoState.approvals.filter((a) => a.status === "pending");
-      for (const a of pending) a.status = "voided";
-      let converted = 0;
-      for (const s of demoState.sessions) {
-        if (s.control_owner === "Agent") { s.control_owner = "Human"; converted++; }
-      }
-      demoState.collabEnabled = false;
-      demoState.collabFailed = false;
-      demoState.collabGeneration += 1;
-      return { voided_approvals: pending.length, converted_sessions: converted };
-    }
-    case "collab_enable":
-      // C9（R43）：DisableFailed（未收敛）不得直接重开——与真实核心同判
-      if (demoState.collabFailed) {
-        throw apiError("invalid_input", "停用处理尚未收敛，无法重新启用（演示）");
-      }
-      demoState.collabEnabled = true;
-      demoState.collabGeneration += 1;
-      return {
-        state: "Enabled",
-        generation: demoState.collabGeneration,
-        configured_agents: demoState.agents.length,
-        active_requests: 0,
-        endpoint: "http://127.0.0.1:8722/mcp（演示模式）",
-      };
     case "bench_mode":
       return false;
     // 三个 list 必须返回新副本：真实后端每次 invoke 都是全新反序列化对象，
@@ -1060,14 +806,12 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
         .map((s) => ({
         id: s.id, host_id: s.host_id, host_name: s.host_name, kind: s.kind,
-        state: s.state, control_owner: s.control_owner, created_at: s.created_at,
+        state: s.state, created_at: s.created_at,
         // C3（R24）：会话集成态——demo 按 host shell_integration 投影（真实侧 OSC 检测）：
         // 关集成主机 Disabled（二十轮起命令框随之隐藏），其余 Ready
         integration: (demoState.hosts.find((x) => x.id === s.host_id) as { shell_integration?: boolean } | undefined)?.shell_integration === false
           ? ("Disabled" as const)
           : ("Ready" as const),
-        // R42（§6.7）：曾被 Agent 持有——与真实 SessionHandle.ever_agent_owned 对齐
-        ever_agent_owned: s.ever_agent_owned,
         // 十八轮：会话日志态随列表下发（真实核心 SessionInfo.logging 同语义）
         logging: !!s.logging,
         // tmux 联动：SSH 会话下发最近探测状态（None=local/未探测，同真实口径）
@@ -1133,7 +877,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
           if (h.tags) ex.tags = h.tags.filter((t) => t.trim()).map((t) => t.trim());
           if (authType !== "Keep") ex.auth_type = authType;
           ex.ident_id = authType === "Key" ? identId : null;
-          audit("human", "host_upsert", h.name);
           return h.id;
         }
       }
@@ -1144,7 +887,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         ident_id: authType === "Key" ? identId : null,
         jump_host_id: jumpId,
         startup_command: h.startup_command?.trim() || null });
-      audit("human", "host_upsert", h.name);
       return id;
     }
     case "delete_host": {
@@ -1157,7 +899,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       }
       const h = demoState.hosts.find((x) => x.id === id);
       demoState.hosts = demoState.hosts.filter((x) => x.id !== id);
-      if (h) audit("human", "host_delete", h.name);
       return null;
     }
     case "create_identity": {
@@ -1167,7 +908,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         | { Generate?: { label: string; kind: string }; Import?: { label: string }; Password?: { label: string } }
         | undefined;
       const label = req?.Generate?.label ?? req?.Import?.label ?? req?.Password?.label ?? "demo";
-      audit("human", "identity_create", label);
       const kind = req?.Generate
         ? (req.Generate.kind === "Rsa" ? "Rsa" : "Ed25519")
         : req?.Import ? "Ed25519" : "Password";
@@ -1187,7 +927,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const before = demoState.identities.length;
       demoState.identities = demoState.identities.filter((x) => x.id !== id);
       if (demoState.identities.length === before) throw apiError("invalid_input", "凭据不存在（演示）");
-      audit("human", "identity_delete", id);
       return null;
     }
     case "ssh_config_preview":
@@ -1250,7 +989,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         const s = spec2[name];
         if (existing && overwrite) {
           existing.username = s.username;
-          audit("human", "host_upsert", name);
           return { name, host_id: existing.id, error: null, skipped_reason: null };
         }
         const id = "h-demo-" + demoSeq++;
@@ -1261,7 +999,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
           username: s.username,
           auth_type: s.auth,
         });
-        audit("human", "host_upsert", name);
         return { name, host_id: id, error: null, skipped_reason: null };
       });
     }
@@ -1317,19 +1054,14 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const sid = "s-demo-" + String(demoSeq++).padStart(4, "0");
       // C2（B01/R24）：人类新建会话**默认由 Human 控制**（构造期定 owner）。demo 此前
       // 一律 Agent-owned——那会让「首次委托」在演示域永不出现（R42 对齐真实核心修正）。
-      demoState.sessions.push({ id: sid, host_id: h.id, host_name: h.name, kind: h.address === "local" ? "local" : "ssh", state: "Connected", control_owner: "Human", created_at: new Date().toISOString(), host_snapshot: hostSnapOf(h), goal: null, ever_agent_owned: false, transitions: [], out: `ops@${h.name}:~$ `, handlers: [], seq: 0, ring: [], subs: new Set<string>(), lastOutAt: Date.now(), forwards: [] });
+      demoState.sessions.push({ id: sid, host_id: h.id, host_name: h.name, kind: h.address === "local" ? "local" : "ssh", state: "Connected", created_at: new Date().toISOString(), host_snapshot: hostSnapOf(h), out: `ops@${h.name}:~$ `, handlers: [], seq: 0, ring: [], subs: new Set<string>(), lastOutAt: Date.now(), forwards: [] });
       // 本轮：历史表打点对齐真实核心 record_session（关闭不删，recents 全历史派生）
       demoState.sessionHistory.push({ host_id: h.id, kind: h.address === "local" ? "local" : "ssh", created_at: new Date().toISOString() });
-      audit("human", "session_created", null, null, sid);
       // C8 镜像：成功建连打点（真实核心 touch_host_connection 同语义）
       {
         const m = demoState.hostMeta.get(h.id) ?? { favorite: false, last_connected_at: null };
         m.last_connected_at = new Date().toISOString();
         demoState.hostMeta.set(h.id, m);
-      }
-      // 镜像真实（C3/R24）：host shell_integration=false → Disabled 不注入（DC3.2）
-      if ((h as { shell_integration?: boolean }).shell_integration !== false) {
-        audit("human", "shell_integration_inject", "OSC133+OSC7", null, sid);
       }
       // tmux 联动镜像：启动命令回显（真实核心于提示符处执行、回显可见是设计使然）；
       // SSH 会话预置 tmux 探针 fixture（demo 主机出厂带 tmux 3.2a，work+logs 双会话
@@ -1354,14 +1086,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         s.subs.clear(); // 会话关闭自动清理全部订阅（C10 主路径兜底）
         for (const p of s.panes ?? []) paneEnd(p);
       }
-      // 镜像真实 close_session：作废该会话待审批并逐条留痕（reason=session_closed）
-      for (const a of demoState.approvals) {
-        if (a.status === "pending" && a.session_id === sid) {
-          a.status = "voided";
-          audit("human", "approval_voided", a.command, a.agent_id, a.session_id, { reason: "session_closed", agent: a.agent_id });
-        }
-      }
-      audit("human", "session_closed", null, null, sid ?? null);
       return null;
     }
     case "reconnect_session": {
@@ -1379,7 +1103,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       demoEmitState(sid, "Reconfirming", null, null, null);
       pushTo(sid, "\r\n[演示] 重连成功，进入重确认（仅内置只读白名单可用）\r\n");
       demoRebuildPanes(s);
-      audit("human", "session_reconnect", null, null, sid ?? null);
       return null;
     }
     // R26（§6.4）：模拟网络断线 + 自动重连（探针驱动；recoverOnAttempt=N 第 N 次
@@ -1399,7 +1122,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       demoEmitState(sid, "Degraded", null, null, null);
       // tmux 面板：连接断开 → 全部格子掉线死亡（保留条目，alive=false）
       for (const p of s.panes ?? []) p.alive = false;
-      s.transitions.push({ ts: new Date().toISOString(), what: "连接退化，尝试重连" });
       let a = 0;
       const step = () => {
         const c = dropChains.get(sid);
@@ -1408,7 +1130,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         if (a > 3) {
           s.state = "Disconnected";
           demoEmitState(sid, "Disconnected", null, null, "自动重连 3 次均失败");
-          s.transitions.push({ ts: new Date().toISOString(), what: "重连失败（Disconnected）" });
           dropChains.delete(sid);
           return;
         }
@@ -1421,7 +1142,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
             demoTmuxNewConnection(s);
             s.state = "Reconfirming";
             demoEmitState(sid, "Reconfirming", null, null, null);
-            s.transitions.push({ ts: new Date().toISOString(), what: "重连成功，进入重确认（仅内置只读白名单可用）" });
             pushTo(sid, "\r\n[演示] 自动重连成功，进入重确认\r\n");
             demoRebuildPanes(s);
             dropChains.delete(sid);
@@ -1442,8 +1162,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       if (chain) { chain.stop = true; for (const t of chain.timers) clearTimeout(t); dropChains.delete(sid); }
       s.state = "Disconnected";
       demoEmitState(sid, "Disconnected", null, null, "已停止自动重连");
-      s.transitions.push({ ts: new Date().toISOString(), what: "用户停止自动重连（Disconnected）" });
-      audit("human", "session_reconnect_stop", null, null, sid ?? null);
       return null;
     }
     // ---- tmux 联动（恢复现场轮）：三命令 GUI 专用面镜像。真实侧探测/补史走
@@ -1474,7 +1192,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         demoEmitState(sid, "Reconfirming", null, null, null);
         pushTo(sid, "\r\n[演示] 重连成功，进入重确认（仅内置只读白名单可用）\r\n");
         demoRebuildPanes(s);
-        audit("human", "session_reconnect", null, null, sid ?? null);
       } else if (s.state !== "Connected" && s.state !== "Reconfirming") {
         throw apiError("invalid_input", "会话状态不支持恢复现场（演示）");
       }
@@ -1503,7 +1220,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       // 的现场）。
       s.tmux_restore_due = false;
       if (!want && !target) s.tmux_bound = null;
-      audit("human", "tmux_restore", target?.name ?? null, null, sid ?? null, { sessions: sessions.length });
       return { sessions, target, history };
     }
     case "tmux_attach": {
@@ -1531,7 +1247,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       s.tmux_attached = name;
       s.tmux_bound = name;
       s.tmux_restore_due = false;
-      audit("human", "tmux_attach", name, null, sid ?? null, { auto });
       return { confirmed: true, session: name, note: null };
     }
     // 主视图 × = 只分离当前 tmux 视图（统一视图语义）：回 shell，tmux 会话继续跑。
@@ -1547,7 +1262,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       // 绑定与待恢复标记一并清——用户说这个视图不再是 tmux 视图，重连后不该再自动接回
       if (cur) {
         pushTo(sid, `\r\n[detached (from session ${cur})]\r\n`);
-        audit("human", "tmux_detach", cur, null, sid ?? null, {});
       }
       s.tmux_attached = null;
       s.tmux_bound = null;
@@ -1583,7 +1297,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       }
       srv.sessions.push({ name, windows: 1, attached: 0, id: "$" + String(srv.sessions.length + 1) });
       pushTo(sid, `\r\n[演示] tmux new-session -d -s '${name}'\r\n`);
-      audit("human", "tmux_session_create", name, null, sid ?? null, {});
       return null;
     }
     // ---- tmux 面板（一标签多 tmux 会话）：真实侧同连接开附加交互 PTY 通道跑
@@ -1621,7 +1334,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       s.pane_seq = (s.pane_seq ?? 0) + 1;
       const cols = Number(args?.cols ?? 120), rows = Number(args?.rows ?? 32);
       panes.push({ pane_id: s.pane_seq, tmux_session: name, alive: true, out: paneBanner(name, false), handlers: [], cols, rows, line: "" });
-      audit("human", "tmux_pane_open", `tmux -u attach -t '=${name}'`, null, sid ?? null, { tmux_session: name, pane_id: s.pane_seq, rebuild: false });
       return { pane_id: s.pane_seq, tmux_session: name, alive: true };
     }
     case "tmux_pane_subscribe": {
@@ -1773,7 +1485,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
               if (s?.tmux_attached === old) s.tmux_attached = next;
               // 绑定跟着改名（镜像核心 tmux_reconcile_names）：横幅与自动恢复按当下名找它
               if (s?.tmux_bound === old) s.tmux_bound = next;
-              audit("human", "tmux_rename_session", old, null, s?.id ?? null, { to: next });
             }
             panePush(p, `\r\n${p.tmux_session}@demo:~$ `);
           } else if (ch === "\x1b") {
@@ -1812,7 +1523,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
           if (idx >= 0) s?.panes?.splice(idx, 1);
           panePush(p, "\r\n[detached (from session " + p.tmux_session + ")]\r\n");
           paneEnd(p);
-          audit("human", "tmux_pane_ended", p.tmux_session, null, s?.id ?? null, { pane_id: p.pane_id });
           break;
         }
         if (ch === "\r") {
@@ -1850,7 +1560,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       if (!s || idx < 0) throw apiError("invalid_input", "面板窗格不存在（演示）");
       const [p] = s.panes!.splice(idx, 1);
       paneEnd(p);
-      audit("human", "tmux_pane_close", p.tmux_session, null, sid ?? null, { pane_id: p.pane_id });
       return null;
     }
     // 演示专用：让后续指定次数 subscribe_output 瞬时失败（默认 1 次）
@@ -1887,7 +1596,6 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const [p] = s.panes!.splice(idx, 1);
       panePush(p, "\r\n[detached (from session " + p.tmux_session + ")]\r\n");
       paneEnd(p);
-      audit("human", "tmux_pane_ended", p.tmux_session, null, s.id, { pane_id: p.pane_id });
       return null;
     }
     // R26：状态事件轮询面（demo 无事件通道——C1 connection_status 同款兜底）。
@@ -1975,32 +1683,13 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const now = Date.now();
       return demoState.sessions.map((s) => ({ session_id: s.id, idle_ms: Math.max(0, now - s.lastOutAt) }));
     }
-    case "session_brief": {
-      const bs = demoState.sessions.find((x) => x.id === args?.sid);
-      const cwd = demoState.briefCwdOverride === undefined ? "/var/log/nginx" : demoState.briefCwdOverride;
-      return {
-        cwd,
-        running: [],
-        pending_approvals: demoState.approvals.filter((a) => a.status === "pending").map((a) => a.id),
-        env_summary: "TERM=xterm-256color；env 变更未追踪（V0）——printenv 核实",
-        facts: [
-          ...(cwd !== null ? [{ subject: "cwd", detail: cwd, status: "Confirmed" }] : []),
-          { subject: "命令（human）", detail: "df -h → exit 0", status: "Confirmed" },
-          // 与真实 brief::compute 对齐：控制权 fact = transitions 最近 3 条按序（无变迁则无此 fact）；
-          // ISO-UTC → 本地 HH:MM:SS（与真实修复后口径一致，和操作记录时间线同区）
-          ...(bs ? bs.transitions.slice(-3).map((t) => ({
-            subject: "控制权",
-            detail: `${new Date(t.ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })} · ${t.what}`,
-            status: "Confirmed",
-          })) : []),
-          { subject: "SSH 现场", detail: "重连后进入重确认：仅内置只读白名单可用", status: "NeedsRecheck" },
-        ],
-        screen_summary: "/dev/vda1 40G 37G 3.1G 93% / | ops@prod-1:~$",
-        goal: bs ? bs.goal : null,
-      };
+    case "session_cwd": {
+      const sid = args?.sid as string;
+      if (!demoState.sessions.some((x) => x.id === sid)) return null;
+      return demoState.briefCwdOverride === undefined ? "/var/log/nginx" : demoState.briefCwdOverride;
     }
     // P1-b（FR-10 V2）：命令块查询。demo 无 BlockIndex——按 sid 给**确定性**合成块
-    //（时间相对 now，含失败/Agent 块，供面板断言与跳转最近失败）；
+    //（时间相对 now，含失败块，供面板断言与跳转最近失败）；
     // 真实侧唯一事实源在 term-core BlockIndex（read_blocks 只是只读投影）。
     case "read_blocks": {
       const sid = args?.sid as string;
@@ -2015,11 +1704,11 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         "s-demo-0001": [
           blk("shutdown -h now", 0, "human", 20 * 60e3, 200),
           blk("df -h", 0, "human", 14 * 60e3, 300, null, "Filesystem      Size  Used Avail Use% Mounted on\n/dev/vda1        40G   21G   17G  56% /\ntmpfs           3.2G     0  3.2G   0% /dev/shm"),
-          blk("du -sh /var/* | sort -h | tail -20", 0, "agent:claude-code", 11 * 60e3, 2400, "e-demo-1",
+          blk("du -sh /var/* | sort -h | tail -20", 0, "replay", 11 * 60e3, 2400, "e-demo-1",
             "4.0K\t/var/crash\n2.1G\t/var/lib/docker\n3.4G\t/var/log"),
           blk("systemctl restart nginx", 1, "human", 7 * 60e3, 900, null,
             "Job for nginx.service failed because the control process exited with error code.\nSee \"systemctl status nginx.service\" and \"journalctl -xeu nginx.service\" for details."),
-          blk("tail -n 50 /var/log/nginx/error.log", 0, "agent:claude-code", 4 * 60e3, 500, "e-demo-2",
+          blk("tail -n 50 /var/log/nginx/error.log", 0, "human", 4 * 60e3, 500, "e-demo-2",
             "2026/10/20 11:02:07 [error] 18812#18812: *44 connect() failed (111: Connection refused) while connecting to upstream",
             true),
         ],
@@ -2032,46 +1721,15 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       catch { /* 损坏种子忽略 */ }
       return [...(catalog[sid] ?? []), ...extra];
     }
-    // ---- P2-b 输出触发器（演示镜像）：校验/归一与真实 set_rules 同口径，持久化在
-    // localStorage（演示域无 vault）。命中路径（引擎/审批卡）由 Rust triggers_tests 钉住，
-    // demo 无真实输出流可命中——如实不做假命中。----
-        // ---- P3 会话现场恢复（演示镜像）：读 localStorage；快照由 spec 直接种入。
+    // ---- P3 会话现场恢复（演示镜像）：读 localStorage；快照由 spec 直接种入。
     // 采集侧（退出快照）是 Tauri 受控退出路径，演示域无对应入口——如实不做假采集。----
     case "read_restore": {
       try { return JSON.parse(localStorage.getItem("ui.v2.restore") ?? "[]"); }
       catch { return []; }
     }
-    // ---- 内置 Agent 模型服务（演示镜像）：配置存 localStorage（演示域无 vault 密封）。
-    // agent_send/agent_cancel/agent_history 是 Tauri 侧 agent-host 的运行面——demo 无法
-    // 跑真实 agent loop，FE 的 realMode 门（inTauri && 已配置）保证不会走到这三个命令，
-    // 走到即显式报错（不静默假装）。----
-    case "agent_model_get": {
-      try { return JSON.parse(localStorage.getItem("ui.v2.agentModel") ?? "null"); }
-      catch { return null; }
-    }
-    case "agent_model_set": {
-      const prev = (() => {
-        try { return JSON.parse(localStorage.getItem("ui.v2.agentModel") ?? "null"); }
-        catch { return null; }
-      })() as { has_key?: boolean } | null;
-      const key = (args?.apiKey ?? "") as string;
-      const rec = {
-        provider: args?.provider,
-        base_url: args?.baseUrl ?? null,
-        model: args?.model,
-        has_key: key ? true : (prev?.has_key === true),
-      };
-      // 写路径包 try（审查二轮 FE2-6）：隐私模式 setItem 即抛——demo 读路径全包
-      // 了，写漏三处；包上=仅本次生效，与 metrics togglePause 同口径
-      try { localStorage.setItem("ui.v2.agentModel", JSON.stringify(rec)); } catch { /* 无持久化，仅本次生效 */ }
-      return null;
-    }
-    case "agent_send":
-    case "agent_cancel":
-    case "agent_cancel_model":
-    case "agent_history":
-      throw apiError("invalid_input", "内置 Agent 的真实运行需要桌面应用（浏览器演示域只有演练外壳）");
-case "read_triggers": {
+    // ---- P2-b 输出触发器（演示镜像）：校验/归一与真实 set_rules 同口径，持久化在
+    // localStorage（演示域无 vault）。----
+    case "read_triggers": {
       try { return JSON.parse(localStorage.getItem("ui.v2.triggers") ?? "[]"); }
       catch { return []; }
     }
@@ -2084,50 +1742,18 @@ case "read_triggers": {
         const pattern = (r.pattern ?? "").trim();
         try { new RegExp(pattern); }
         catch { throw apiError("invalid_input", `规则「${name}」正则无效（演示）`); }
-        if (r.action === "SendKeys" && !(r.keys ?? "").length) {
-          throw apiError("invalid_input", `规则「${name}」动作为「发送键序」，必须填写要发送的键序（演示）`);
-        }
-        if (r.action === "SendKeys") {
-          // 键序转义校验与真实 decode_keys 同口径（\r \n \t \0 \\）
-          const k = r.keys ?? "";
-          for (let i = 0; i < k.length; i++) {
-            if (k[i] !== "\\") continue;
-            const n = k[i + 1];
-            if (!["r", "n", "t", "0", "\\"].includes(n)) {
-              throw apiError("invalid_input", `规则「${name}」键序转义无效——支持 \\r \\n \\t \\0 \\\\（演示）`);
-            }
-            i++;
-          }
-        }
         return {
           id: r.id?.trim() ? r.id.trim() : "t-" + Math.random().toString(16).slice(2, 10),
           name,
           pattern,
-          action: r.action,
-          keys: r.action === "SendKeys" ? (r.keys ?? "") : null,
+          action: "Notify" as const,
+          keys: null,
           enabled: r.enabled ?? true,
           cooldown_secs: Math.min(3600, Math.max(5, Math.round(r.cooldown_secs || 60))),
         };
       });
       try { localStorage.setItem("ui.v2.triggers", JSON.stringify(norm)); } catch { /* 无持久化，仅本次生效 */ }
       return norm;
-    }
-    // R9：人类→Agent 委托入口。镜像真实后端语义——trim 后空串归一为 null（清除）、
-    // 仅人类可设、goal_set 审计留痕（command 位记目标文本，payload 记 cleared）。
-    case "set_session_goal": {
-      const sid = args?.sid as string;
-      const s = demoState.sessions.find((x) => x.id === sid);
-      if (!s) throw apiError("session_not_found", "会话不存在（演示）");
-      const raw = args?.goal as string | null | undefined;
-      const trimmed = raw == null ? null : raw.trim();
-      s.goal = trimmed ? trimmed : null;
-      // 与真实 set_session_goal 的 note_transition 对齐（文案逐字同 core-session）
-      s.transitions.push({
-        ts: new Date().toISOString(),
-        what: s.goal ? "人类更新任务目标（Agent 读简报可见）" : "人类清除任务目标",
-      });
-      audit("human", "goal_set", s.goal, null, sid, { cleared: s.goal === null });
-      return null;
     }
     case "set_tab_name": {
       // KI-103：标签自定名同步到会话（真实 SessionManager.set_tab_name 同语义）。
@@ -2154,65 +1780,6 @@ case "read_triggers": {
       s.view_id = trimmed ? trimmed : null;
       return null;
     }
-    case "list_approvals": {
-      // R42（§6.7）「可用目的」按会话**当前**目标投影（真实 list_approvals 同款）：
-      // 请求之后补写的目标，复核时也看得到；无目标即缺失。
-      // 契约对齐（十轮）：pendingOnly=true 只回 pending（真实 ApprovalFilter 同款，
-      // demo 原恒回全量）。
-      const pendingOnly = args?.pendingOnly === true;
-      return demoState.approvals
-        .filter((a) => !pendingOnly || a.status === "pending")
-        .map((a) => ({
-          ...a,
-          segment_report: a.segment_report.map((s) => ({ ...s })),
-          purpose: demoState.sessions.find((x) => x.id === a.session_id)?.goal ?? null,
-        }));
-    }
-    case "set_autonomy": {
-      // ② demo 镜像：开/关授权 + 审计留痕（真实实现见 core-session set_autonomy）
-      const id = args?.agentId as string;
-      if (args?.enable) demoState.autonomy.add(id);
-      else demoState.autonomy.delete(id);
-      audit("human", "autonomy_set", null, null, null, { agent: id, enable: args?.enable === true });
-      return null;
-    }
-    case "autonomy_list": {
-      return [...demoState.autonomy].map((agent_id) => ({ agent_id, expires_at: null }));
-    }
-    case "query_records": {
-      // ④ demo 镜像：按会话/种类/来源/时间/条数过滤（新→旧；since>=、until<= 与核心
-      // 端点语义一致；真实实现见 core-session query_records——Agent 侧强制只查自己
-      // 的记录，demo 里 invoke 只来自人类 UI，不做该投影）
-      const f = (args?.filter ?? {}) as {
-        sessionId?: string | null; agentId?: string | null; kind?: string | null;
-        since?: string | null; until?: string | null; limit?: number;
-      };
-      return demoState.records
-        .filter((r) =>
-          (f.sessionId ? r.session_id === f.sessionId : true)
-          && (f.kind ? r.kind === f.kind : true)
-          && (f.agentId ? r.agent_id === f.agentId : true)
-          && (f.since ? r.ts >= f.since : true)
-          && (f.until ? r.ts <= f.until : true))
-        .slice(0, f.limit ?? 200);
-    }
-    case "export_records": {
-      // ④ demo 镜像：同样的过滤，计数返回；demo 无文件系统不落盘，路径如实说明
-      const f = (args?.filter ?? {}) as {
-        sessionId?: string | null; agentId?: string | null; kind?: string | null;
-        since?: string | null; until?: string | null; limit?: number;
-      };
-      const n = demoState.records
-        .filter((r) =>
-          (f.sessionId ? r.session_id === f.sessionId : true)
-          && (f.kind ? r.kind === f.kind : true)
-          && (f.agentId ? r.agent_id === f.agentId : true)
-          && (f.since ? r.ts >= f.since : true)
-          && (f.until ? r.ts <= f.until : true))
-        .length;
-      audit("human", "records_export", null, null, null, { count: n });
-      return { count: n, path: "（演示模式不落盘；真实应用导出到 records-export\\records-<时间戳>.jsonl）" };
-    }
     case "check_update": {
       // 发布轮 demo 镜像：演示域永远无新版本（不造假升级提示），形状与真机一致。
       // ?autoupdater 场景例外：与 updater_info 同旗标，检测/安装同一出处（真实
@@ -2238,117 +1805,8 @@ case "read_triggers": {
       return false;
     }
     case "export_diagnostics": {
-      // 发布轮 demo 镜像：demo 无文件系统不落盘，路径如实说明（同 export_records 姿势）
-      audit("human", "diagnostics_export", null, null, null, undefined);
+      // 发布轮 demo 镜像：demo 无文件系统不落盘，路径如实说明
       return "（演示模式不落盘；真实应用导出到 diagnostics\\tinyssh-diagnostics-<时间戳>.txt）";
-    }
-    case "remember_approval": {
-      // 「批准并记住」demo 镜像：只写规则（demo 态并入 audit 留痕）+ 审计，不动卡；
-      // 决定仍走 decide_approval。真实实现见 core-session remember_approval。
-      const id = args?.id as string;
-      const it = demoState.approvals.find((a) => a.id === id);
-      if (!it) throw apiError("invalid_input", "no such approval");
-      const patterns: string[] = [];
-      if (typeof args?.ttlMinutes === "number") {
-        patterns.push(...it.segment_report
-          .filter((s) => s.verdict.startsWith("pending:"))
-          .map((s) => s.segment));
-        if (patterns.length === 0) patterns.push(it.command.trim());
-      } else if (typeof args?.pattern === "string" && args.pattern.trim()) {
-        patterns.push(args.pattern.trim());
-      } else {
-        throw apiError("invalid_input", "需要 ttlMinutes 或 pattern");
-      }
-      audit("human", "approval_remember", it.command, null, it.session_id, { patterns });
-      return patterns;
-    }
-    case "decide_approval": {
-      const id = args?.id as string;
-      // 契约对齐（十轮）：未知 decision 显式报错（真实 main.rs 同款 invalid_input），
-      // 不再静默按 approve 处理
-      const decision = args?.decision as string;
-      if (decision !== "approve" && decision !== "deny" && decision !== "edit") {
-        throw apiError("invalid_input", "bad decision");
-      }
-      const it = demoState.approvals.find((a) => a.id === id);
-      if (it) {
-        // 镜像真实 mark_edited：原始请求保留在 command，实际放行文入 edited_command（PV R1 对齐）
-        const edited = typeof args?.edited === "string" && args.edited ? args.edited : null;
-        it.status = (args?.decision === "deny" ? "denied"
-          : args?.decision === "edit" ? "approved_edited" : "approved") as string;
-        if (args?.decision === "edit" && edited) it.edited_command = edited;
-        const allowed = args?.decision === "edit" && edited ? edited : it.command;
-        const label = it.status === "denied" ? "拒绝" : it.status === "approved_edited" ? "批准（编辑后）" : "批准";
-        pushTo(it.session_id, "\r\n[审批] " + allowed + " → " + label + "\r\n");
-        const deny = args?.decision === "deny";
-        // 镜像真实修复：拒绝同样留命令全文（审计对称，拒的是什么可核对）。
-        // 真机 deny 是两条：approval_decision{decision:"deny"} + approval_denied（都带命令）
-        audit("human", "approval_decision", allowed, null, it.session_id,
-          { decision: args?.decision === "deny" ? "deny" : args?.decision === "edit" ? "approve_edited" : "approve" });
-        if (deny) audit("human", "approval_denied", allowed, null, it.session_id);
-      }
-      return null;
-    }
-    case "set_control": {
-      const sid = args?.sid as string;
-      const owner = args?.owner as "Human" | "Agent";
-      const s = demoState.sessions.find((x) => x.id === sid);
-      if (s) s.control_owner = owner;   // 焦点会话的「控制权」chip 随之翻转
-      // R42（§6.7）：控制权到过 Agent 即永久留下「曾被持有」印记（接管不抹历史）
-      if (s && owner === "Agent") s.ever_agent_owned = true;
-      demoState.owner = owner;
-      const stopping = args?.stopRunning === true;
-      // 与真实 set_control 的 note_transition 对齐（文案逐字同 core-session）
-      if (s) s.transitions.push({
-        ts: new Date().toISOString(),
-        what: owner === "Human"
-          ? "人类接管（交接前未开始的请求全部作废）"
-          : "人类交还（Agent 先读简报，再重新决定动作）",
-      });
-      // 接管作废该会话的全部待审批（真实契约：作废范围 = 该会话旧请求）
-      const voidedCount = owner === "Human"
-        ? demoState.approvals.filter((a) => a.status === "pending" && (!sid || a.session_id === sid)).length
-        : 0;
-      if (voidedCount > 0) {
-        for (const a of demoState.approvals) {
-          if (a.status === "pending" && (!sid || a.session_id === sid)) {
-            a.status = "voided";
-            // 镜像真实修复：作废逐条留痕（reason=takeover）
-            audit("human", "approval_voided", a.command, a.agent_id, a.session_id, { reason: "takeover", agent: a.agent_id });
-          }
-        }
-      }
-      pushTo(sid, owner === "Human"
-        ? "\r\n⏸ 控制权 → 人类（Agent 请求已冻结，旧请求作废）\r\n"
-        : "\r\n▶ 控制权 → Agent（请先读取现场简报再决定后续动作）\r\n");
-      audit("human", owner === "Human" ? "takeover" : "handback", null, null, sid ?? null);
-      return {
-        frozen: owner === "Human",
-        voided_approvals: voidedCount,
-        paused_queue: stopping ? ["x-demo-9a"] : [],
-        stopped: stopping ? [["x-demo-1f", { Exited: 0 }]] : [],
-        brief: {},
-      };
-    }
-    // R42（§6.7）：首次委托/交还的**受控转换**（Human-only）——镜像真实
-    // delegate_session：内部走 handback（owner 翻 Agent），goal 可选且 **None 时
-    // 保留既有目标**（与 set_session_goal 的 None=清除不同），审计 session_delegated
-    // 只记 goal_present（目标文本不进审计载荷）。
-    case "delegate_session": {
-      const sid = args?.sid as string;
-      const s = demoState.sessions.find((x) => x.id === sid);
-      if (!s) throw apiError("session_not_found", "会话不存在（演示）");
-      if (s.control_owner === "Agent") throw apiError("invalid_input", "已移交会话不得二次移交（演示）");
-      s.control_owner = "Agent";
-      demoState.owner = "Agent";
-      s.ever_agent_owned = true;
-      const raw = args?.goal as string | null | undefined;
-      const g = typeof raw === "string" ? raw.trim() : "";
-      if (g) s.goal = g;
-      s.transitions.push({ ts: new Date().toISOString(), what: "人类交还（Agent 先读简报，再重新决定动作）" });
-      audit("human", "session_delegated", null, null, sid, { goal_present: !!g });
-      pushTo(sid, "\r\n▶ 控制权 → Agent（请先读取现场简报再决定后续动作）\r\n");
-      return null;
     }
     case "shell_capability": {
       // 真实侧只读查询会话的 shell 集成态；demo 不做注入 → 恒「未就绪」，
@@ -2370,7 +1828,6 @@ case "read_triggers": {
           "Shell 模式不可用：该主机未启用 shell 集成", { available: { integration_present: false, prompt_ready: false, host_setting: false } });
       }
       pushTo(sid, "\r\n" + command + "\r\n（演示输出）total 48K\r\n");
-      audit("human", "exec", command, null, sid ?? null);
       // 人类命令框成功执行同样算新连接已核实（KI-002）。
       demoCompleteReconfirm(sid);
       return { stdout: "", exit_code: 0 };
@@ -2583,7 +2040,7 @@ case "read_triggers": {
           if (h.address === "10.0.0.12") throw apiError("auth_failed", "AuthFailed（演示：认证失败）");
           // 与 create_session 同构建会话（同步快路径）
           const sid = "s-demo-" + String(demoSeq++).padStart(4, "0");
-          demoState.sessions.push({ id: sid, host_id: h.id, host_name: h.name, kind: h.address === "local" ? "local" : "ssh", state: "Connected", control_owner: "Human", created_at: new Date().toISOString(), host_snapshot: hostSnapOf(h), goal: null, ever_agent_owned: false, transitions: [], out: `ops@${h.name}:~$ `, handlers: [], seq: 0, ring: [], subs: new Set<string>(), lastOutAt: Date.now(), forwards: [], local_shell: h.address === "local" ? (opts.local_shell ?? null) : null });
+          demoState.sessions.push({ id: sid, host_id: h.id, host_name: h.name, kind: h.address === "local" ? "local" : "ssh", state: "Connected", created_at: new Date().toISOString(), host_snapshot: hostSnapOf(h), out: `ops@${h.name}:~$ `, handlers: [], seq: 0, ring: [], subs: new Set<string>(), lastOutAt: Date.now(), forwards: [], local_shell: h.address === "local" ? (opts.local_shell ?? null) : null });
           // tmux 联动镜像（attempt 路径，与 create_session 分支同构）：启动命令回显
           //（真实核心于提示符处执行、回显可见是设计使然）；SSH 会话预置 tmux fixture
           const sessNew = demoState.sessions.find((x) => x.id === sid)!;
@@ -2599,14 +2056,12 @@ case "read_triggers": {
             m.last_connected_at = new Date().toISOString();
             demoState.hostMeta.set(h.id, m);
           }
-          audit("human", "session_created", null, null, sid);
           if (demoState.cancelledAttempts.has(aid)) {
             // 已提交未投递窗口取消：核心立即关闭刚创建会话（DC1.2）
             const si = demoState.sessions.findIndex((x) => x.id === sid);
             if (si >= 0) demoState.sessions.splice(si, 1);
             entry.info.session_id = null;
             setPhase("Cancelled");
-            audit("human", "connection_cancelled_closed", null, null, null);
             return;
           }
           entry.info.session_id = sid;
@@ -2617,11 +2072,9 @@ case "read_triggers": {
             entry.info.session_id = null;
             entry.info.error = null;
             setPhase("Cancelled");
-            audit("human", "connection_cancelled", null, null, null);
           } else {
             entry.info.error = { kind: err?.kind ?? "connect_failed", message: err?.message ?? "建连失败" };
             setPhase("Failed");
-            audit("human", "connection_failed", err?.kind ?? "connect_failed", null, null);
           }
         }
       })();
@@ -2647,7 +2100,6 @@ case "read_triggers": {
         a.info.session_id = null;
         a.info.phase = "Cancelled";
         demoState.cancelledAttempts.add(aid);
-        audit("human", "connection_cancelled_closed", null, null, null);
         return { outcome: "already_ready", session_id: sid };
       }
       demoState.cancelledAttempts.add(aid);
@@ -2691,7 +2143,6 @@ case "read_triggers": {
       if (i < 0) return null;
       const item = demoState.pendingKeys.splice(i, 1)[0];
       if (accept) demoState.trusted.add(item.pk.address);
-      audit("human", accept ? "host_key_trusted" : "host_key_decision", item.pk.host_name);
       item.resolve(accept);
       return null;
     }
@@ -2704,27 +2155,11 @@ case "read_triggers": {
       const snap = s.host_snapshot;
       return {
         id: s.id, host_id: s.host_id, host_name: s.host_name, kind: s.kind,
-        state: s.state, control_owner: s.control_owner, created_at: s.created_at,
+        state: s.state, created_at: s.created_at,
         integration: "Disabled",
         address: snap.address, port: snap.port, username: snap.username,
         auth_type: snap.auth_type, fingerprint: snap.fingerprint, charset: snap.charset,
       };
-    }
-    case "audit_query": {
-      // R41（§6.6）：过滤面与真实 AuditFilter 同口径（sid / actor_kind / action）；
-      // beforeSeq 是**翻页游标**而非过滤条件——total 报过滤后总数，不随翻页缩水（同后端）。
-      const sid = (args?.sid as string | null | undefined) ?? null;
-      const actorKind = (args?.actorKind as string | null | undefined) ?? null;
-      const action = (args?.action as string | null | undefined) ?? null;
-      const beforeSeq = (args?.beforeSeq as number | null | undefined) ?? null;
-      const limit = (args?.limit as number) || 100;
-      const filtered = demoState.events
-        .filter((e) => (sid === null ? true : e.session_id === sid))
-        .filter((e) => (actorKind === null ? true : e.actor_kind === actorKind))
-        .filter((e) => (action === null ? true : e.action === action))
-        .sort((a, b) => b.seq - a.seq);
-      const page = beforeSeq === null ? filtered : filtered.filter((e) => e.seq < beforeSeq);
-      return { total: filtered.length, events: page.slice(0, limit) };
     }
     // T41 FR-7 + C4（R30）：目录浏览演示树（与真实 wire 契约同口径——目录在前、
     // 名称序、过滤 . / ..；kind/symlink 与未知字段 size/mtime=null 同 §352 语义；
@@ -2821,7 +2256,6 @@ case "read_triggers": {
         if (kids && kids.length > 0) throw apiError("invalid_input", `目录非空，未删除：${p}`, { path: p });
       }
       demoState.sftpDeleted.push(p);
-      audit("human", "sftp_delete", null, null, String(args?.sid ?? ""), { path: p, is_dir: isDir, ok: true });
       return null;
     }
     case "sftp_rename": {
@@ -2840,7 +2274,6 @@ case "read_triggers": {
       if (to === p) throw apiError("invalid_input", "新名称与原名称相同", { path: p });
       if (demoSftpExists(to)) throw apiError("invalid_input", `目标已存在，未覆盖：${to}`, { path: p });
       demoState.sftpRenamed.push({ from: p, to });
-      audit("human", "sftp_rename", null, null, String(args?.sid ?? ""), { from: p, to, ok: true });
       return null;
     }
     // #29 文件管理：新建文件夹（人类专属入口）。语义对齐后端 sftp_mkdir：name 为
@@ -2872,7 +2305,6 @@ case "read_triggers": {
         throw apiError("sftp_path_not_found", `演示模式：路径不存在（${parent}）`, { path: to });
       }
       demoState.sftpMkdirs.push({ path: to, ren: demoState.sftpRenamed.length, del: demoState.sftpDeleted.length });
-      audit("human", "sftp_mkdir", null, null, String(args?.sid ?? ""), { path: to, ok: true });
       return null;
     }
     // C02 判别钩子注册（R30）：{ path, ms } 预置后 sftp_list 命中该路径即延迟
@@ -2898,21 +2330,6 @@ case "read_triggers": {
       // forward_listen_failed{field:"listen"}——§6.6「端口冲突关联到对应字段」的 demo 可达面
       demoState.forwardConflictPorts = new Set(((args?.ports as number[] | undefined) ?? []).map((x) => Number(x)));
       return null;
-    }
-    case "demo_inject_approval": {
-      // R42 判别钩子：为指定会话注入一张**待审批**卡（真实面由 Agent 经 MCP 发起；demo 无
-      // 真实 Agent 通道）。用于验证「跨会话按主机+会话分组」——多会话并存时不得只展示当前主机。
-      const sid = String(args?.sid ?? "");
-      if (!demoState.sessions.some((x) => x.id === sid)) throw apiError("session_not_found", "会话不存在（演示注入）");
-      const id = "a-demo-inj-" + Math.random().toString(36).slice(2, 8);
-      demoState.approvals.unshift({
-        id, session_id: sid, agent_id: String(args?.agent_id ?? "opencode"),
-        command: String(args?.command ?? "systemctl restart nginx"),
-        edited_command: null, status: "pending", editable: args?.editable !== false,
-        target_summary: String(args?.target_summary ?? "服务管理"),
-        segment_report: [{ segment: String(args?.command ?? "systemctl restart nginx"), verdict: "pending: 未命中任何允许规则" }],
-      });
-      return id;
     }
     case "demo_drag_drop": {
       const paths = (args?.paths as string[]) ?? [];
@@ -2969,7 +2386,6 @@ case "read_triggers": {
       }
       const f = { id: "f-demo-" + demoSeq++, spec, state: "Listening", error: null };
       s.forwards.push(f);
-      audit("human", "forward_start", null, null, s.id, { forward: f.id, spec });
       return f.id;
     }
     case "stop_forward": {
@@ -2978,7 +2394,6 @@ case "read_triggers": {
       const i = s.forwards.findIndex((f) => f.id === args?.id);
       if (i < 0) throw apiError("invalid_input", "转发不存在或已停止（演示）");
       const [f] = s.forwards.splice(i, 1);
-      audit("human", "forward_stop", null, null, s.id, { forward: f.id });
       return null;
     }
     // ---- C5（R32）传输注册表模拟：真实核心同契约（创建先注册返回任务 ID 再开始
@@ -3004,7 +2419,6 @@ case "read_triggers": {
         collision_decision: null, decision_prompt: null,
       };
       demoState.transfers.unshift(t);
-      audit("human", "transfer_start", null, null, s.id, { transfer: t.id, kind: kind.toLowerCase(), source, dest });
       // R35 源侧目录判别（生产契约：目录明确不支持，源侧先行，零 staging）：
       // dir-demo 标记即如实失败（真实面=core ns_stat is_dir 拒绝）
       if (source.includes("dir-demo")) {
@@ -3117,7 +2531,6 @@ case "read_triggers": {
           window.setTimeout(step2, 150);
         }
       }
-      audit("human", "transfer_decision", null, null, t.session_id, { transfer: t.id, decision: d });
       return { ...t };
     }
     case "reject_expired_decision": {
@@ -3128,7 +2541,6 @@ case "read_triggers": {
         const now = Math.floor(Date.now() / 1000);
         t.status = "Cancelled"; t.error = "决策卡已作废";
         t.decision_prompt = null; t.finished_at = now; t.revision += 1;
-        audit("human", "transfer_decision_rejected", null, null, t.session_id, { transfer: t.id });
       }
       return null;
     }
@@ -3142,7 +2554,6 @@ case "read_triggers": {
       }
       t.error = "重新核实完成：演示域无法确证提交结果，任务保持未知（temp 与恢复资料保留）";
       t.revision += 1;
-      audit("human", "transfer_outcome_reverify", null, null, t.session_id, { transfer: t.id });
       return { ...t };
     }
     case "cancel_transfer": {
@@ -3153,10 +2564,8 @@ case "read_triggers": {
         const now = Math.floor(Date.now() / 1000);
         t.status = "Cancelled"; t.error = "已取消（冲突待决中）";
         t.decision_prompt = null; t.finished_at = now; t.revision += 1;
-        audit("human", "transfer_cancel", null, null, t.session_id, { transfer: t.id });
       } else if (!TRANSFER_TERMINAL.includes(t.status)) {
         t.status = "Cancelling"; t.revision += 1;
-        audit("human", "transfer_cancel", null, null, t.session_id, { transfer: t.id });
       }
       return null;
     }
@@ -3185,7 +2594,6 @@ case "read_triggers": {
         collision_decision: null, decision_prompt: null,
       };
       demoState.transfers.unshift(t);
-      audit("human", "transfer_retry", null, null, s.id, { retry_of: old.id, new: t.id });
       demoLaunchTransferSteps(t);
       return {
         id: t.id, session_id: s.id, kind: t.kind,
@@ -3276,7 +2684,6 @@ case "read_triggers": {
       const m = demoState.hostMeta.get(hid) ?? { favorite: false, last_connected_at: null };
       m.favorite = args?.favorite as boolean;
       demoState.hostMeta.set(hid, m);
-      audit("human", "host_favorite", null, null, null, { host: h.name, favorite: m.favorite });
       return null;
     }
     case "list_host_metadata":

@@ -52,7 +52,7 @@ fn report_diff(label: &str, rust: &BTreeSet<String>, ts: &BTreeSet<String>) {
 fn tauri_commands_match_frontend_bridge() {
     let handlers = handler_names();
     assert!(
-        handlers.len() >= 100,
+        handlers.len() >= 70,
         "handler 解析只得到 {} 个命令，解析器可能已失效",
         handlers.len()
     );

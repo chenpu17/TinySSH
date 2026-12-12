@@ -266,7 +266,6 @@ fn mk_handle(center: Arc<ApprovalCenter>, up: TxPlan, down: TxPlan) -> Arc<Sessi
         }),
         screen,
         center,
-        ControlOwner::Agent,
     )
 }
 
@@ -541,12 +540,6 @@ async fn r32_cancel_mid_flight() {
         matches!(e, Error::InvalidInput(ref s) if s.contains("not found")),
         "{e:?}"
     );
-    // Agent 也可查（只读，C5 查询不设 Actor 门）
-    let agent = Actor::Agent {
-        client_id: "mcp-1".into(),
-    };
-    let via_agent = m.list_transfers(&agent).await.unwrap();
-    assert!(via_agent.iter().any(|t| t.id == h.id));
 }
 
 /// C5 交接作废：spawn 前已注册的任务，generation 变更后按 Cancelled「接管作废」

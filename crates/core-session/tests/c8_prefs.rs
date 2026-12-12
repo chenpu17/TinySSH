@@ -156,12 +156,10 @@ async fn local_host_is_immutable_builtin() {
     let m = manager().await;
     let hosts = m.list_hosts(&human()).await.unwrap();
     assert!(hosts.iter().any(|h| h.id == "local"), "本机应恒在");
-    // 编辑拒绝（Agent 通路同门——守卫在 SessionApi 单点）
+    // 编辑拒绝（守卫在 SessionApi 单点）
     let e = m
         .upsert_host(
-            &Actor::Agent {
-                client_id: "test-agent".into(),
-            },
+            &human(),
             HostDraft {
                 id: Some("local".into()),
                 name: "改名".into(),

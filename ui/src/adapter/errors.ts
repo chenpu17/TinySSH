@@ -6,10 +6,7 @@
  * 行为，如 sftp_list 的 path_not_found）；kind 为开放集合——未知值原样保留、
  * 落 "unknown" 语义由调用方兜底。 */
 export const WIRE_ERROR_KINDS = [
-  // session-api::Error 现有 16 变体
-  "approval_denied",
-  "control_taken_by_human",
-  "voided_by_handback",
+  // session-api::Error 变体
   "reconfirming_pending",
   "session_not_found",
   "session_closed",
@@ -19,21 +16,18 @@ export const WIRE_ERROR_KINDS = [
   "exec_timeout",
   "cancelled",
   "queue_busy",
-  "invalid_actor",
   "invalid_input",
   "storage",
   "io",
-  // r03-contracts §11 ADR-15 前向预留（后端未实现前不会出现）
+  // r03-contracts §11 ADR-15 前向预留
   "shell_integration_unavailable",
   "identity_in_use",
   // 本地终端一等公民轮：「本机」内置条目不可编辑/删除（SessionApi 单点守卫）
   "local_host_immutable",
-  "collaboration_disabled",
   "conflict_detected",
   "replace_unsupported",
   "stale_decision",
   "invalid_transfer_state",
-  "stale_plan",
   "path_not_found",
   "permission_denied",
   "symlink_loop",

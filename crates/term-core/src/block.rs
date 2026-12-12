@@ -5,28 +5,16 @@ use crate::osc::OscEvent;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// 块来源：人类键盘输入 / Agent {client}（键入归因）/ Fresh 镜像回放。
+/// 块来源（v2.0 仅人类交互）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BlockSource {
     Human,
-    Agent {
-        client_id: String,
-    },
-    /// Fresh 结果镜像回放（带 Agent 标注块）。
-    Replay {
-        client_id: Option<String>,
-    },
 }
 
 impl BlockSource {
     pub fn describe(&self) -> String {
         match self {
             BlockSource::Human => "human".into(),
-            BlockSource::Agent { client_id } => format!("agent:{client_id}"),
-            BlockSource::Replay { client_id } => match client_id {
-                Some(c) => format!("replay:{c}"),
-                None => "replay".into(),
-            },
         }
     }
 }
@@ -312,36 +300,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_attribution() {
-        let mut idx = BlockIndex::new();
-        let t0 = Utc::now();
-        let mut scanner = OscScanner::new();
-
-        // 提示符与 B 来自 shell
-        for (ev, _, _) in scanner.feed(b"\x1b]133;A\x07\x1b]133;B\x07") {
-            idx.on_osc(&ev, t0, 0);
-        }
-        // Agent 键入
-        idx.attribute_write(BlockSource::Agent {
-            client_id: "cc".into(),
-        });
-        idx.on_write(b"ls\r\n");
-        for (ev, _, _) in scanner.feed(b"\x1b]133;C\x07out\x1b]133;D;2\x07") {
-            idx.on_osc(&ev, t0, 1);
-        }
-
-        assert_eq!(idx.blocks.len(), 1);
-        assert_eq!(idx.blocks[0].command, "ls");
-        assert_eq!(
-            idx.blocks[0].source,
-            BlockSource::Agent {
-                client_id: "cc".into()
-            }
-        );
-        assert_eq!(idx.blocks[0].exit_code, Some(2));
-    }
-
-    #[test]
     fn pending_registration_adopted_at_b() {
         // Windows 流序：A 与 B 分片，登记落在 A 后 B 前——B 的收养不得丢命令文本
         let mut idx = BlockIndex::new();
@@ -364,24 +322,11 @@ mod tests {
     fn managed_block() {
         let mut idx = BlockIndex::new();
         let t0 = Utc::now();
-        idx.open_managed(
-            "docker ps",
-            BlockSource::Replay {
-                client_id: Some("cc".into()),
-            },
-            None,
-            t0,
-            0,
-        );
+        idx.open_managed("docker ps", BlockSource::Human, None, t0, 0);
         idx.on_osc(&crate::osc::OscEvent::CommandDone { exit: Some(0) }, t0, 5);
         assert_eq!(idx.blocks.len(), 1);
         assert_eq!(idx.blocks[0].command, "docker ps");
-        assert_eq!(
-            idx.blocks[0].source,
-            BlockSource::Replay {
-                client_id: Some("cc".into())
-            }
-        );
+        assert_eq!(idx.blocks[0].source, BlockSource::Human);
     }
 }
 

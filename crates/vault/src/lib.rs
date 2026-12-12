@@ -1,7 +1,8 @@
-//! vault：主机/凭据/Agent 身份与策略存取与加密（L1 §3.4）。
+//! vault：主机与凭据存取与加密（L1 §3.4）。
 //! - SQLite 存非敏感字段；凭据载荷（私钥 PEM、口令）以主密钥加密存 BLOB；
 //! - 主密钥：OS 钥匙串托管的随机 32B（测试可用 env 覆盖）；
 //! - XChaCha20-Poly1305 加密；Zeroizing 包裹；Debug 不输出明文。
+//! - 保留 V1..V9 全部迁移步骤，确保 1.x `~/.tinyssh/tinyssh.db` 平滑升级零数据丢失。
 
 use base64::Engine as _;
 
@@ -12,11 +13,10 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{Key as ChachaKey, XChaCha20Poly1305, XNonce};
 use rusqlite::{params, Connection};
 use session_api::{
-    AgentClientId, ApprovalId, ApprovalItem, ApprovalStatus, AuthDraft, AuthType, Charset, Error,
-    Host, HostDraft, HostId, HostMeta, IdentityKind, IdentityMeta, IdentityReq, KeyKind, Policy,
-    RecentHost, Result, SessionId, TransferKind, TransferStatus, TransferTask, Workspace,
+    AuthDraft, AuthType, Charset, Error, Host, HostDraft, HostId, HostMeta, IdentityKind,
+    IdentityMeta, IdentityReq, KeyKind, RecentHost, Result, SessionId, TransferKind,
+    TransferStatus, TransferTask, Workspace,
 };
-use sha2::{Digest, Sha256};
 use std::path::Path;
 use tinyssh_platform_api::SecretStore;
 use zeroize::Zeroizing;
@@ -30,15 +30,6 @@ pub use db::{SCHEMA_V1, SCHEMA_V5};
 /// 回退到旧二进制时旧程序读到的 `user_version` 会大于此值 → 拒绝打开（见 [`migrate`]）。
 /// R44（§10.2 回退检查）把它显式化，避免「版本号散落在各 `if version < N` 分支里」。
 pub const SCHEMA_VERSION: u32 = 9;
-
-/// rev-r47：Agent 账号明细（`list_agents_detailed`）。时间均为 epoch ms。
-pub struct AgentAccount {
-    pub id: String,
-    pub label: String,
-    pub revoked_at: Option<i64>,
-    pub last_used_at: Option<i64>,
-    pub expires_at: Option<i64>,
-}
 
 /// 打开/创建库并执行迁移。
 pub fn open(path: &Path) -> Result<Connection> {
@@ -505,10 +496,6 @@ impl rand_core_010::TryRng for OsRandom10 {
         rand::rng().fill_bytes(dst);
         Ok(())
     }
-}
-
-pub fn token_hash(token: &str) -> [u8; 32] {
-    Sha256::digest(token.as_bytes()).into()
 }
 
 // ---------------------------------------------------------------------------
@@ -1137,18 +1124,6 @@ impl Vault {
         Ok(())
     }
 
-    // ---- C9 协作启用状态（R43）----
-    /// 协作服务是否启用（settings `collab.enabled`；缺省按 false=关闭，保守侧）。
-    /// V7 迁移保证键存在（新装 "0" / 升级 "1"）；此处兜底手删场景。
-    pub fn collab_enabled(&self) -> Result<bool> {
-        Ok(self.get_setting("collab.enabled")?.as_deref() == Some("1"))
-    }
-
-    /// 写协作启用状态（用户显式启用/停用时持久化期望态）。
-    pub fn set_collab_enabled(&self, on: bool) -> Result<()> {
-        self.set_setting("collab.enabled", if on { "1" } else { "0" })
-    }
-
     // ---- C8 偏好与主机元数据（R15）----
     /// 工作区偏好整取（ui.v2.workspace blob）：缺失/损坏回落 Default（不炸启动，
     /// 下次整存即自愈）。V5 迁移保证键存在；此处兜底手删/旧库直开场景。
@@ -1725,233 +1700,7 @@ impl Vault {
         Ok(())
     }
 
-    // ---- Agent 身份与 Token ----
-    /// 创建 agent；返回原始 Token（仅此一次展示）。不过期。
-    pub fn create_agent(&self, client_id: &str, label: &str) -> Result<String> {
-        self.create_agent_ex(client_id, label, None)
-    }
-
-    /// rev-r47：创建 agent 并附可选过期时间——过期后 token 解析即拒（与吊销同路径
-    /// `invalid_actor`，不新增错误类别）。重签发（同 id）会重置过期时间。
-    pub fn create_agent_ex(
-        &self,
-        client_id: &str,
-        label: &str,
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> Result<String> {
-        use rand::RngCore;
-        let mut tok = [0u8; 32];
-        rand::rng().fill_bytes(&mut tok);
-        let token = hex::encode(tok);
-        let hash = token_hash(&token);
-        self.conn
-            .lock()
-            .unwrap()
-            .execute(
-                "INSERT INTO agents (id, label, token_hash, created_at, expires_at) VALUES (?1,?2,?3,?4,?5)
-                 ON CONFLICT(id) DO UPDATE SET token_hash=?3, revoked_at=NULL, label=?2, expires_at=?5",
-                params![client_id, label, hash.to_vec(), now_ms(), expires_at.map(|e| e.timestamp_millis())],
-            )
-            .map_err(db_err)?;
-        Ok(token)
-    }
-
-    /// 校验 Token → client_id（常数时间比较 via sha256 比对）。
-    /// rev-r47：过期 token 视同吊销（返回 None → invalid_actor）；
-    /// 命中时节流回写 `last_used_at`（60s 内不重复写，避免每请求一次写放大）。
-    pub fn resolve_token(&self, token: &str) -> Option<AgentClientId> {
-        const TOUCH_THROTTLE_MS: i64 = 60_000;
-        let hash = token_hash(token);
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn
-            .prepare("SELECT id, token_hash, expires_at, last_used_at FROM agents WHERE revoked_at IS NULL")
-            .ok()?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Vec<u8>>(1)?,
-                    r.get::<_, Option<i64>>(2)?,
-                    r.get::<_, Option<i64>>(3)?,
-                ))
-            })
-            .ok()?;
-        let mut matched: Option<(String, bool)> = None;
-        for row in rows {
-            let (id, stored, expires_at, last_used_at) = row.ok()?;
-            // 常数时间比较
-            if stored.len() == 32 && constant_time_eq(&stored, &hash) {
-                // 过期 token：与吊销同口径拒绝
-                if let Some(e) = expires_at {
-                    if e <= now_ms() {
-                        return None;
-                    }
-                }
-                let touch = last_used_at
-                    .map(|t| now_ms().saturating_sub(t) > TOUCH_THROTTLE_MS)
-                    .unwrap_or(true);
-                matched = Some((id, touch));
-                break;
-            }
-        }
-        drop(stmt);
-        let (id, touch) = matched?;
-        if touch {
-            let _ = conn.execute(
-                "UPDATE agents SET last_used_at=?1 WHERE id=?2",
-                params![now_ms(), id],
-            );
-        }
-        Some(id)
-    }
-
-    pub fn list_agents(&self) -> Result<Vec<(String, String, Option<i64>)>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn
-            .prepare("SELECT id, label, revoked_at FROM agents ORDER BY created_at")
-            .map_err(db_err)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<i64>>(2)?,
-                ))
-            })
-            .map_err(db_err)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.map_err(db_err)?);
-        }
-        Ok(out)
-    }
-
-    /// rev-r47：带生命周期字段的明细（GUI/CLI 列表用）——id/label/吊销/最近使用/过期。
-    pub fn list_agents_detailed(&self) -> Result<Vec<AgentAccount>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, label, revoked_at, last_used_at, expires_at
-                 FROM agents ORDER BY (revoked_at IS NOT NULL), created_at",
-            )
-            .map_err(db_err)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(AgentAccount {
-                    id: r.get(0)?,
-                    label: r.get(1)?,
-                    revoked_at: r.get(2)?,
-                    last_used_at: r.get(3)?,
-                    expires_at: r.get(4)?,
-                })
-            })
-            .map_err(db_err)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.map_err(db_err)?);
-        }
-        Ok(out)
-    }
-
-    pub fn revoke_agent(&self, client_id: &str) -> Result<()> {
-        self.conn
-            .lock()
-            .unwrap()
-            .execute(
-                "UPDATE agents SET revoked_at=?2 WHERE id=?1",
-                params![client_id, now_ms()],
-            )
-            .map_err(db_err)?;
-        Ok(())
-    }
-
-    // ---- 策略（per agent）----
-    pub fn load_policy(&self, agent_id: &str) -> Policy {
-        let conn = self.conn.lock().unwrap();
-        // 过期 TTL 窗口顺手清理（「批准并记住」会持续产生短命行）
-        let _ = conn.execute(
-            "DELETE FROM policies WHERE kind='ttl_window' AND expires_at IS NOT NULL AND expires_at < ?1",
-            params![chrono::Utc::now().timestamp_millis()],
-        );
-        let mut stmt = match conn
-            .prepare("SELECT kind, pattern, scope, expires_at FROM policies WHERE agent_id=?1 AND deleted_at IS NULL")
-        {
-            Ok(s) => s,
-            Err(_) => return Policy::default(),
-        };
-        let mut policy = Policy::default();
-        let rows = stmt.query_map(params![agent_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, Option<i64>>(3)?,
-            ))
-        });
-        if let Ok(rows) = rows {
-            for row in rows.flatten() {
-                let (kind, pattern, scope, expires_at) = row;
-                match kind.as_str() {
-                    "allow_pattern" => {
-                        if let Some(p) = pattern {
-                            policy.allow_rules.push(session_api::AllowRule {
-                                pattern: p,
-                                note: scope.unwrap_or_default(),
-                            });
-                        }
-                    }
-                    "ttl_window" => {
-                        if let (Some(p), Some(exp)) = (pattern, expires_at) {
-                            policy.ttl_windows.push(session_api::TtlWindow {
-                                pattern: p,
-                                expires_at: chrono::DateTime::from_timestamp_millis(exp)
-                                    .unwrap_or_default(),
-                            });
-                        }
-                    }
-                    "deny_extra" => {
-                        if let Some(p) = pattern {
-                            policy.deny_rules.push(session_api::DenyRule {
-                                pattern: p,
-                                reason: scope.unwrap_or_default(),
-                                builtin: false,
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        policy
-    }
-
-    // ---- 策略写入（单一事实源；engine 每次从 vault 刷新）----
-    pub fn add_allow_pattern(&self, agent_id: &str, pattern: &str, note: &str) -> Result<()> {
-        self.conn.lock().unwrap()
-            .execute(
-                "INSERT INTO policies (id, agent_id, kind, pattern, scope, created_by, created_at) VALUES (?1,?2,'allow_pattern',?3,?4,'human',?5)",
-                params![format!("p-{}", uuid::Uuid::new_v4()), agent_id, pattern, note, now_ms()],
-            )
-            .map_err(db_err)?;
-        Ok(())
-    }
-
-    pub fn add_ttl_window(
-        &self,
-        agent_id: &str,
-        pattern: &str,
-        expires_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<()> {
-        self.conn.lock().unwrap()
-            .execute(
-                "INSERT INTO policies (id, agent_id, kind, pattern, expires_at, created_by, created_at) VALUES (?1,?2,'ttl_window',?3,?4,'human',?5)",
-                params![format!("p-{}", uuid::Uuid::new_v4()), agent_id, pattern, expires_at.timestamp_millis(), now_ms()],
-            )
-            .map_err(db_err)?;
-        Ok(())
-    }
-
-    // ---- 执行记录加解密面（tinyssh-records 注入用；密钥不出 vault）----
+    // ---- 通用密文封装（密钥不出 vault；供后续加密检查点/配置扩展复用）----
     pub fn seal_bytes(&self, plaintext: &[u8]) -> Vec<u8> {
         seal(&self.master, plaintext)
     }
@@ -1996,61 +1745,6 @@ impl Vault {
             .map_err(db_err)?;
         Ok(())
     }
-
-    // ---- 审批持久化 ----
-    pub fn save_approval(&self, item: &ApprovalItem) -> Result<()> {
-        self.conn.lock().unwrap()
-            .execute(
-                "INSERT INTO approvals (id, session_id, agent_id, command, edited_command, target_summary, status, decided_at, expires_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,NULL)
-                 ON CONFLICT(id) DO UPDATE SET status=?7, edited_command=?5, decided_at=?8",
-                params![
-                    item.id,
-                    item.session_id,
-                    item.agent_id,
-                    item.command,
-                    item.edited_command,
-                    item.target_summary,
-                    format!("{:?}", item.status).to_lowercase(),
-                    now_ms()
-                ],
-            )
-            .map_err(db_err)?;
-        Ok(())
-    }
-
-    pub fn approval_status(&self, id: &ApprovalId) -> Result<Option<ApprovalStatus>> {
-        let conn = self.conn.lock().unwrap();
-        let r = conn.query_row(
-            "SELECT status FROM approvals WHERE id=?1",
-            params![id],
-            |r| r.get::<_, String>(0),
-        );
-        match r {
-            Ok(s) => Ok(Some(match s.as_str() {
-                "pending" => ApprovalStatus::Pending,
-                "approved" => ApprovalStatus::Approved,
-                "approved_edited" => ApprovalStatus::ApprovedEdited,
-                "denied" => ApprovalStatus::Denied,
-                "timeout" => ApprovalStatus::Timeout,
-                "voided" => ApprovalStatus::Voided,
-                _ => ApprovalStatus::Pending,
-            })),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(Error::Storage(e.to_string())),
-        }
-    }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 fn now_ms() -> i64 {
@@ -2169,70 +1863,6 @@ mod tests {
             legacy.sessions.as_ref().unwrap().last,
             vec!["h-b".to_string()]
         );
-    }
-
-    #[test]
-    fn agent_token_lifecycle() {
-        let (_dir, v) = vault();
-        let token = v.create_agent("claude-code", "Claude Code").unwrap();
-        assert_eq!(v.resolve_token(&token).as_deref(), Some("claude-code"));
-        assert!(v.resolve_token("wrong").is_none());
-        v.revoke_agent("claude-code").unwrap();
-        assert!(v.resolve_token(&token).is_none());
-    }
-
-    #[test]
-    fn agent_token_expiry_and_last_used() {
-        // rev-r47：过期 token 与吊销同口径拒绝；命中回写 last_used_at（节流）
-        let (_dir, v) = vault();
-        // 已过期：解析即拒
-        let tok = v
-            .create_agent_ex(
-                "stale",
-                "过期 Agent",
-                Some(chrono::Utc::now() - chrono::Duration::hours(1)),
-            )
-            .unwrap();
-        assert!(v.resolve_token(&tok).is_none(), "过期 token 必须被拒");
-        // 未过期：解析成功，且 last_used_at 被回写
-        let tok2 = v
-            .create_agent_ex(
-                "live",
-                "在用 Agent",
-                Some(chrono::Utc::now() + chrono::Duration::hours(1)),
-            )
-            .unwrap();
-        assert_eq!(v.resolve_token(&tok2).as_deref(), Some("live"));
-        let detail = v
-            .list_agents_detailed()
-            .unwrap()
-            .into_iter()
-            .find(|a| a.id == "live")
-            .unwrap();
-        assert!(
-            detail.last_used_at.is_some(),
-            "命中后 last_used_at 应被回写"
-        );
-        assert!(detail.expires_at.is_some());
-        // 不过期路径：expires_at 为空
-        let tok3 = v.create_agent("forever", "永不过期").unwrap();
-        assert_eq!(v.resolve_token(&tok3).as_deref(), Some("forever"));
-        let d3 = v
-            .list_agents_detailed()
-            .unwrap()
-            .into_iter()
-            .find(|a| a.id == "forever")
-            .unwrap();
-        assert!(d3.expires_at.is_none());
-        // 重签发重置过期时间：过期 agent 重新签发后复活
-        let tok4 = v
-            .create_agent_ex(
-                "stale",
-                "续期",
-                Some(chrono::Utc::now() + chrono::Duration::hours(2)),
-            )
-            .unwrap();
-        assert_eq!(v.resolve_token(&tok4).as_deref(), Some("stale"));
     }
 
     /// ProxyJump（FR-9）：jump_host_id 列 round-trip + 引用检查（跳板机删除守卫的
@@ -2875,65 +2505,6 @@ mod tests {
         assert!(!got2.1);
         // 未知 id → None（不虚构）
         assert!(v.transfer_journal_get("t-nope").unwrap().is_none());
-    }
-
-    /// C9（R43 §10.1-6）：协作启用状态迁移——以既有 vault/schema 标记区分升级与新装
-    /// （不以「当前没有 Agent 在线」判定）。新装默认关闭（无自动 MCP 监听）；升级保留
-    /// 旧版「默认开启」；已有明确偏好不被覆盖；重复启动幂等。
-    #[test]
-    fn c9_collab_enabled_migration_fresh_vs_upgrade() {
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("TINYSSH_MASTER_KEY", hex::encode([7u8; 32]));
-
-        // 新装：全新库（自 user_version=0 建起）默认关闭
-        let fresh = dir.path().join("fresh.db");
-        let v =
-            Vault::open_shared(Connection::open(&fresh).unwrap(), master_key().unwrap()).unwrap();
-        assert!(
-            !v.collab_enabled().unwrap(),
-            "全新库默认关闭协作（新装无自动 MCP 监听）"
-        );
-        drop(v);
-
-        // 升级：造一个「既有 V6 库」（schema 已到 V7，但删去新键并把版本退到 6）
-        let up = dir.path().join("up.db");
-        drop(Vault::open_shared(Connection::open(&up).unwrap(), master_key().unwrap()).unwrap());
-        {
-            let conn = Connection::open(&up).unwrap();
-            conn.execute("DELETE FROM settings WHERE key='collab.enabled'", [])
-                .unwrap();
-            conn.pragma_update(None, "user_version", 6).unwrap();
-        }
-        let v = Vault::open_shared(Connection::open(&up).unwrap(), master_key().unwrap()).unwrap();
-        assert!(
-            v.collab_enabled().unwrap(),
-            "升级库缺新键时保留旧版「MCP 默认开启」行为"
-        );
-        drop(v);
-
-        // 幂等：重开不翻转
-        let v = Vault::open_shared(Connection::open(&up).unwrap(), master_key().unwrap()).unwrap();
-        assert!(v.collab_enabled().unwrap(), "重复启动幂等，迁移不重写");
-        drop(v);
-
-        // 已有明确偏好优先：用户已显式关闭 → 迁移不覆盖
-        {
-            let conn = Connection::open(&up).unwrap();
-            conn.execute(
-                "UPDATE settings SET value='0' WHERE key='collab.enabled'",
-                [],
-            )
-            .unwrap();
-            conn.pragma_update(None, "user_version", 6).unwrap();
-        }
-        let v = Vault::open_shared(Connection::open(&up).unwrap(), master_key().unwrap()).unwrap();
-        assert!(!v.collab_enabled().unwrap(), "已有明确偏好优先，迁移不覆盖");
-
-        // 人类可显式切换（set_collab_enabled 落库并回读）
-        v.set_collab_enabled(true).unwrap();
-        assert!(v.collab_enabled().unwrap());
-        v.set_collab_enabled(false).unwrap();
-        assert!(!v.collab_enabled().unwrap());
     }
 
     /// R44（§10.2 回退检查）：库比本程序新 → 拒绝打开，且**一个字节都不写**。

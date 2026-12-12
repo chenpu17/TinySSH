@@ -9,7 +9,6 @@ use session_api::*;
 use std::sync::Arc;
 use tauri::{Emitter, State};
 
-mod agent_bridge;
 #[cfg(target_os = "android")]
 mod android_jni;
 mod commands;
@@ -19,7 +18,6 @@ mod metrics;
 mod smoke_scripts;
 mod updater;
 mod wire;
-use agent_bridge::{AgentPromptAssets, AgentSshOps};
 use commands::*;
 use diagnostics::{export_diagnostics, APP_STARTED};
 use metrics::{read_host_metrics, read_npu_metrics, read_self_metrics, SelfMeter};
@@ -33,12 +31,6 @@ use wire::{ApiState, CmdResult, WireError};
 
 struct AppState {
     api: Arc<SessionManager>,
-    /// C9（R43）：应用拥有的 MCP 端点关闭句柄。停用协作时据以停止监听器；
-    /// 重新启用时重新起端点并回填。None = 端点未运行。
-    mcp_endpoint: std::sync::Mutex<Option<tinyssh_mcp_server::EndpointHandle>>,
-    /// 内置 Agent 宿主（接真模型轮）：每会话一个 agent，工具经 AgentSshOps
-    /// 桥回 SessionManager（审批/审计在 core-session 层自动继承）。
-    agent_host: Arc<tinyssh_agent_host::AgentHost>,
 }
 
 /// 终端聚焦状态（native Ctrl 键接管依据：只有 xterm textarea 聚焦时才劫持）。
@@ -150,71 +142,10 @@ pub fn run() {
     };
     let terminal_input: Arc<TerminalInput> = Arc::default();
 
-    // T43（§6-7 进程模型收口）：MCP 端点装配进 GUI 进程——与 tauri 命令共享同一
-    // SessionManager 实例，Agent 的审批卡直接进本进程队列（GUI 即见即决），人类
-    // 决定即醒同一进程内的 Agent 等待。此前 GUI 只嵌核心不嵌端点，Agent 需另起
-    // `tinyssh serve`（跨进程审批不在 thin-slice 范围）。端口被占则递增（L1 §3.5）。
-    // C9（R43）：**仅当协作已启用**（持久化期望态；新装默认关闭 → 无自动 MCP 监听）。
-    let mcp_endpoint_handle: std::sync::Mutex<Option<tinyssh_mcp_server::EndpointHandle>> = {
-        let enabled = api.center.vault.collab_enabled().unwrap_or(false);
-        if !enabled {
-            api.set_mcp_endpoint(String::new());
-            // rev-r47：上次异常退出可能留下陈旧 endpoint 文件——端点未运行即删
-            refresh_endpoint_file(&api, None);
-            eprintln!("[app] collab disabled (fresh install or user-disabled) —— MCP endpoint not started");
-            std::sync::Mutex::new(None)
-        } else {
-            let resolver: tinyssh_mcp_server::TokenResolver = {
-                let vault = api.center.vault.clone();
-                Arc::new(move |t: &str| vault.resolve_token(t))
-            };
-            let api2 = api.clone();
-            let data_dir = api.data_dir.clone();
-            // bind 失败降级不 panic（审核中-1）：打包后 stderr 无人接，全损的是
-            // 「应用打不开」；端点面板已有「未启动」兜底，如实降级可诊断
-            let bound = tauri::async_runtime::block_on(async move {
-                tinyssh_mcp_server::spawn_endpoint_full(api2, resolver, 8722, Some(data_dir)).await
-            });
-            match bound {
-                Ok((port, handle)) => {
-                    let url = format!("http://127.0.0.1:{port}/mcp");
-                    api.set_mcp_endpoint(url.clone());
-                    refresh_endpoint_file(&api, Some(&url));
-                    eprintln!("[app] MCP endpoint in-process: {url}");
-                    std::sync::Mutex::new(Some(handle))
-                }
-                Err(e) => {
-                    api.set_mcp_endpoint(String::new());
-                    refresh_endpoint_file(&api, None);
-                    eprintln!("[app] MCP endpoint bind failed (8722..8753): {e} —— Agent 接入不可用，其余功能不受影响");
-                    std::sync::Mutex::new(None)
-                }
-            }
-        }
-    };
-
-    // 内置 Agent 宿主装配（接真模型轮）：rt 句柄经 block_on 从共享运行时取
-    //（builder 装配线程不在运行时上下文内，直接 Handle::current() 会 panic）
-    let agent_rt: tokio::runtime::Handle =
-        tauri::async_runtime::block_on(async { tokio::runtime::Handle::current() });
-    let agent_host = tinyssh_agent_host::AgentHost::new_arc_with(
-        Arc::new(AgentSshOps {
-            api: api.clone(),
-            rt: agent_rt,
-        }),
-        Some(Arc::new(AgentPromptAssets { api: api.clone() })),
-    );
-    // 会话状态桥的 Closed 分支要用：外部 MCP/CLI 关闭会话时撤内置 Agent 槽位
-    // （Tauri close_session 自己也会显式 close；重复调用幂等）。
-    let agent_host_for_state = agent_host.clone();
-
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init());
-    // 自动更新（桌面通道）：注册期不校验公钥，占位符构建启动零风险；
-    // check/install 时的验签失败在 updater_install 里如实回报。移动端随商店
-    // 分发，不注册插件（命令面保留，调用时如实报不支持）。
     #[cfg(not(feature = "mobile"))]
     let builder = builder.plugin(
         tauri_plugin_updater::Builder::new()
@@ -222,7 +153,7 @@ pub fn run() {
             .build(),
     );
     let app = builder
-        .manage(AppState { api: api.clone(), mcp_endpoint: mcp_endpoint_handle, agent_host })
+        .manage(AppState { api: api.clone() })
         .manage(terminal_input.clone())
         .manage(SelfMeter::default())
         .manage(Arc::new(CloseGuard::default()))
@@ -287,10 +218,6 @@ pub fn run() {
                     r40_smoke_script(&run_id, &mode)
                 } else if mode.starts_with("r41") {
                     r41_smoke_script(&run_id, &mode)
-                } else if mode.starts_with("r42") {
-                    r42_smoke_script(&run_id, &mode)
-                } else if mode.starts_with("r43") {
-                    r43_smoke_script(&run_id, &mode)
                 } else if mode.starts_with("r31") {
                     r31_smoke_script(&run_id)
                 } else {
@@ -561,20 +488,7 @@ pub fn run() {
             } else {
                 eprintln!("[app] NO main window!");
             }
-            // 审批事件 → 前端
-            let handle = app.handle().clone();
-            let rx = api.subscribe_approvals();
-            tauri::async_runtime::spawn(async move {
-                use futures_util::StreamExt;
-                let mut stream = tokio_stream::wrappers::BroadcastStream::new(rx);
-                while let Some(ev) = stream.next().await {
-                    if let Ok(ev) = ev {
-                        let _ = handle.emit("approval-event", serde_json::to_value(ev).unwrap_or_default());
-                    }
-                }
-            });
-            // 转发状态事件 → 前端（T44 真机冒烟补口：WKWebView 节流 timer 时
-            // UI 的 3s 盲轮询挂起，Agent 建的转发对人工不可见——事件驱动补数据面可见性）
+            // 转发状态事件 → 前端
             let handle_fwd = app.handle().clone();
             let fwd_rx = api.subscribe_forwards();
             tauri::async_runtime::spawn(async move {
@@ -643,11 +557,6 @@ pub fn run() {
                 let mut stream = tokio_stream::wrappers::BroadcastStream::new(state_rx);
                 while let Some(ev) = stream.next().await {
                     if let Ok(ev) = ev {
-                        // 会话已关闭（无论关闭入口是 GUI、MCP 还是 CLI）：撤内置
-                        // Agent 槽位/转写并取消在途运行，避免后台继续烧 token。
-                        if ev.state == SessionState::Closed {
-                            agent_host_for_state.close(&ev.session_id);
-                        }
                         let _ = handle_state.emit("session-state", serde_json::to_value(ev).unwrap_or_default());
                     }
                 }
@@ -758,14 +667,11 @@ pub fn run() {
             get_setting, set_setting, get_workspace, set_workspace, set_host_favorite,
             scan_paste_danger,
             list_host_metadata, list_recent_hosts,
-            read_screen, pty_size, send_keys, exec_human, read_host_metrics, read_npu_metrics, read_self_metrics, set_control, delegate_session, session_brief, set_session_goal, read_blocks, read_triggers, save_triggers, read_restore,
+            read_screen, pty_size, send_keys, exec_human, read_host_metrics, read_npu_metrics, read_self_metrics, session_cwd, read_blocks, read_triggers, save_triggers, read_restore,
             get_build_time,
             check_update, export_diagnostics, updater_info, updater_install,
-            agent_model_get, agent_model_set, agent_send, agent_cancel, agent_cancel_model, agent_history,
             shell_capability,
             list_local_shells,
-            list_approvals, decide_approval, remember_approval, audit_query, issue_agent, revoke_agent, mcp_status, set_autonomy, autonomy_list, query_records, export_records,
-            collab_status, collab_disable_preview, collab_disable, collab_enable,
             pending_host_keys, decide_host_key, pending_auth_prompts, answer_auth_prompt,
             bench_start, bench_report, bench_mode, note_terminal,
             quit_app, cancel_app_close,
@@ -919,7 +825,6 @@ fn cancel_app_close(guard: tauri::State<'_, Arc<CloseGuard>>) {
 /// 欢迎页「恢复上次现场」数据源）——强杀/崩溃来不及快照，如实只覆盖受控退出。
 #[tauri::command]
 async fn quit_app(app: tauri::AppHandle, state: ApiState<'_>) -> CmdResult<()> {
-    refresh_endpoint_file(&state.api, None);
     let n = state.api.capture_restore_snapshots().await;
     if n > 0 {
         tracing::info!("退出快照：已存 {n} 个会话现场");
@@ -1030,7 +935,6 @@ mod wire_error_tests {
             WireError::from(E::InvalidInput("i".into())).kind,
             "invalid_input"
         );
-        assert_eq!(WireError::from(E::InvalidActor).kind, "invalid_actor");
         let qb = WireError::from(E::QueueBusy { position: 3 });
         assert_eq!(qb.kind, "queue_busy");
         assert_eq!(qb.detail.as_ref().unwrap()["position"], 3);
@@ -1053,34 +957,7 @@ mod wire_error_tests {
             WireError::from(E::ReconfirmingPending).kind,
             "reconfirming_pending"
         );
-        assert_eq!(
-            WireError::from(E::ControlTakenByHuman).kind,
-            "control_taken_by_human"
-        );
-        assert_eq!(
-            WireError::from(E::VoidedByHandback {
-                brief: Box::new(session_api::SessionBrief {
-                    cwd: None,
-                    env_summary: String::new(),
-                    facts: Vec::new(),
-                    running: Vec::new(),
-                    pending_approvals: Vec::new(),
-                    screen_summary: String::new(),
-                    goal: None,
-                }),
-            })
-            .kind,
-            "voided_by_handback"
-        );
-        assert_eq!(
-            WireError::from(E::ApprovalDenied {
-                reason: session_api::DeniedReason::Denied,
-            })
-            .kind,
-            "approval_denied"
-        );
-        // 规则拒绝（同一会话不做两路视图）：kind 与 mcp-server 的 error_kind、前端
-        // errors.ts 的 WIRE_ERROR_KINDS 三处对齐，文案原样带会话名
+        // 规则拒绝（同一会话不做两路视图）：kind 与前端 errors.ts 的 WIRE_ERROR_KINDS 对齐
         let vc = WireError::from(E::ViewConflict("会话 work 正由另一个标签查看".into()));
         assert_eq!(vc.kind, "view_conflict");
         assert!(vc.message.contains("work"));

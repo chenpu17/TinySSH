@@ -133,7 +133,6 @@ fn setup_sep(sep: char) -> (Arc<SessionManager>, Arc<R29Channel>) {
         ch.clone(),
         screen,
         m.center.clone(),
-        ControlOwner::Agent,
     );
     m.sessions.lock().unwrap().insert(h.id.clone(), h);
     (m, ch)
@@ -143,42 +142,9 @@ fn mkdirs_of(ch: &R29Channel) -> Vec<String> {
     ch.mkdirs.lock().unwrap().clone()
 }
 
-fn mkdir_audit(m: &SessionManager) -> Vec<session_api::AuditEvent> {
-    m.center
-        .audit
-        .query(&AuditFilter {
-            limit: 200,
-            ..Default::default()
-        })
-        .unwrap()
-        .events
-        .into_iter()
-        .filter(|e| e.action == "sftp_mkdir")
-        .collect()
-}
-
-/// #29：建目录是人类专属入口——Agent 连通道都到不了（无记账、无审计）。
-#[tokio::test]
-async fn r29_mkdir_is_human_only() {
-    let (m, ch) = setup();
-    let agent = Actor::Agent {
-        client_id: "mcp-1".into(),
-    };
-    let e = m
-        .sftp_mkdir(&agent, "s-r29".into(), "/var/log".into(), "new".into())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(&e, Error::InvalidInput(ref s) if s.contains("仅人类文件管理入口")),
-        "{e:?}"
-    );
-    assert!(mkdirs_of(&ch).is_empty(), "Agent 请求不得到达通道");
-    assert!(mkdir_audit(&m).is_empty(), "入口处拒绝的调用不入审计");
-}
-
 /// #29：name 是基名——空名/./../路径分隔符一律拒绝（不借建目录做路径穿越）；dir 须为
 /// 绝对路径。二者被拒时通道零到达。合法调用由核心拼成全路径——根目录、多级、尾斜杠
-/// 都拼对，通道收到的恒是全路径、审计 command 同值。
+/// 都拼对，通道收到的恒是全路径。
 #[tokio::test]
 async fn r29_mkdir_validates_name_and_joins_full_path() {
     let (m, ch) = setup();
@@ -231,26 +197,6 @@ async fn r29_mkdir_validates_name_and_joins_full_path() {
         "/a/b/c/deep",
     ];
     assert_eq!(mkdirs_of(&ch), full.to_vec(), "通道收到恒为拼好的全路径");
-
-    let ev = mkdir_audit(&m);
-    // 审计页最新在前：与调用顺序相反
-    let commands: Vec<&str> = ev.iter().map(|e| e.command.as_deref().unwrap()).collect();
-    let newest_first: Vec<&str> = full.iter().rev().copied().collect();
-    assert_eq!(commands, newest_first);
-    for e in &ev {
-        assert_eq!(e.actor_kind, "human");
-        assert_eq!(e.session_id.as_deref(), Some("s-r29"));
-        assert_eq!(
-            e.payload_json.get("path"),
-            Some(&serde_json::json!(e.command))
-        );
-        assert_eq!(
-            e.payload_json.get("ok"),
-            Some(&serde_json::json!(true)),
-            "{}",
-            e.payload_json
-        );
-    }
 }
 
 /// #29：绝对目录判定不只认 POSIX——本机 Windows 会话的目录是 canonicalize 给出的
@@ -302,18 +248,11 @@ async fn r29_mkdir_accepts_windows_dirs_and_uses_channel_separator() {
         win.to_vec(),
         "分隔符取自通道，尾分隔符不重复"
     );
-    let commands: Vec<String> = mkdir_audit(&m)
-        .iter()
-        .map(|e| e.command.clone().unwrap())
-        .collect();
-    let mut newest_first = win.to_vec();
-    newest_first.reverse();
-    assert_eq!(commands, newest_first, "审计记的同样是拼好的全路径");
 }
 /// #29：通道的可区别错误原样透传——同名占位/权限不足/父目录不存在三种失败各自保形
-/// （前端按 kind 呈现，不猜路径）；失败同样入审计（ok=false），审计不因失败漏记。
+/// （前端按 kind 呈现，不猜路径）。
 #[tokio::test]
-async fn r29_mkdir_passes_through_failures_and_audits_them() {
+async fn r29_mkdir_passes_through_failures() {
     let (m, ch) = setup();
     let human = Actor::Human;
     let e1 = m
@@ -341,18 +280,12 @@ async fn r29_mkdir_passes_through_failures_and_audits_them() {
         "{e3:?}"
     );
     assert_eq!(mkdirs_of(&ch).len(), 3);
-    let ev = mkdir_audit(&m);
-    assert_eq!(ev.len(), 3, "三次失败三次留痕");
-    assert!(ev
-        .iter()
-        .all(|e| e.payload_json.get("ok") == Some(&serde_json::json!(false))));
 
-    // 未注册会话 → SessionNotFound（与其他 sftp 入口一致），通道与审计都不留痕
+    // 未注册会话 → SessionNotFound（与其他 sftp 入口一致），通道不留痕
     assert!(matches!(
         m.sftp_mkdir(&human, "nope".into(), "/a".into(), "b".into())
             .await,
         Err(Error::SessionNotFound)
     ));
     assert_eq!(mkdirs_of(&ch).len(), 3);
-    assert_eq!(mkdir_audit(&m).len(), 3);
 }

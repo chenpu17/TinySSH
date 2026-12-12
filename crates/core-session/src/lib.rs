@@ -1,15 +1,13 @@
-//! core-session：SessionApi 实现（L1 §2/§3.1）。
-//! 双前端（GUI/MCP）唯一核心；审批在门面之后强制挂接（L0 ADR-5）。
+//! core-session：SessionApi 实现（v2.0）。
 
 // 平台装配开关（单向）：mobile = 由装配层注入平台能力；桌面 = 缺省。
 // 移动端若漏开该 feature，会因 transport-pty 未编译而显式失败，不会静默降级。
 
-pub mod agent_model;
-mod brief;
 mod charset;
 mod fault;
 mod handle;
 mod local_metrics;
+pub mod paste_guard;
 pub mod restore;
 mod shell_probe;
 mod ssh_config;
@@ -17,7 +15,7 @@ mod tmux_view;
 mod transfer_registry;
 pub mod triggers;
 
-pub use handle::{is_whitelisted, DecisionMsg, SessionHandle, SessionLogFile};
+pub use handle::{is_whitelisted, SessionHandle, SessionLogFile};
 pub use shell_probe::{
     classify_shell_probe, parse_shell_probe, ssh_fish_integration_snippet, ssh_integration_snippet,
     windows_probe_error, RemoteShellFamily, ShellProbe, SSH_SHELL_PROBE,
@@ -34,7 +32,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex as StdMutex};
-use tinyssh_approval::ApprovalEngine;
 use tokio::sync::{broadcast, oneshot};
 use transport_ssh::SshChannel;
 use zeroize::Zeroizing;
@@ -47,37 +44,9 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
-/// C9（R43）：协作 admission 门——状态 + 停用代次。所有 Agent 请求在**执行开始前**
-/// 核对本门；人类请求不受影响。
-pub struct CollabGate {
-    pub state: CollabState,
-    /// 停用代次：每次确认停用 / 显式重启用递增。旧代次请求不得继续（不因旧审批复活）。
-    pub generation: u64,
-}
-
-impl CollabGate {
-    pub fn new(enabled: bool) -> Self {
-        Self {
-            state: if enabled {
-                CollabState::Enabled
-            } else {
-                CollabState::Disabled
-            },
-            generation: 0,
-        }
-    }
-}
-
-/// 审批中心：跨会话共享的引擎、条目表、决策通道、持久化。
+/// 会话共享中心：跨会话共享的 TOFU/2FA 交互门、事件广播、触发器、快速连接与存储。
 pub struct ApprovalCenter {
-    pub engine: ApprovalEngine,
-    pub items: StdMutex<HashMap<ApprovalId, ApprovalItem>>,
-    pub decisions: StdMutex<HashMap<ApprovalId, oneshot::Sender<DecisionMsg>>>,
-    pub approvals_tx: broadcast::Sender<ApprovalEvent>,
-    /// C9（R43）：协作启用/停用 admission 门（跨会话共享，单点封禁 Agent 入口）。
-    pub collab: StdMutex<CollabGate>,
-    /// 转发状态事件（T44 真机冒烟补口）：SessionHandle 构造时把 transport 写口
-    /// 回调桥到本通道——UI 事件驱动刷新（WKWebView 节流 timer 时盲轮询会挂起）。
+    /// 转发状态事件：SessionHandle 构造时把 transport 写口回调桥到本通道。
     pub forwards_tx: broadcast::Sender<ForwardEvent>,
     /// 主机指纹待决（路线图⑤ TOFU）：pending 表 + 决策通道 + 事件推送。
     pub hk_pending: StdMutex<HashMap<String, PendingHostKey>>,
@@ -86,33 +55,21 @@ pub struct ApprovalCenter {
     /// 2FA 人工应答待决（路线图⑩）：pending 表（含应答通道）+ 事件推送。
     pub ap_pending: StdMutex<HashMap<String, (PendingAuthPrompt, oneshot::Sender<String>)>>,
     pub ap_tx: broadcast::Sender<PendingAuthPrompt>,
-    /// C1 建连尝试事件（connection-event，沿 approval-event 桥模式）。
+    /// C1 建连尝试事件（connection-event）。
     pub conn_tx: broadcast::Sender<ConnectionEvent>,
     /// C3（R24）：shell 集成态事件（Ready/Unavailable；DC3.5）
     pub shell_tx: broadcast::Sender<ShellIntegrationEvent>,
-    /// P2-b：输出触发器命中事件（notify→UI toast/铃；send 另有审批卡事件流）。
+    /// P2-b：输出触发器命中事件（notify→UI toast/铃）。
     pub trigger_tx: broadcast::Sender<session_api::TriggerEvent>,
-    /// P2-b：输出触发器引擎（编译规则快照 + 每会话滚动行缓冲/冷却）。人类经
-    /// save_triggers 热更；Agent 无权（规则能自动请求键序发送）。
+    /// P2-b：输出触发器引擎（编译规则快照 + 每会话滚动行缓冲/冷却）。
     pub triggers: triggers::TriggerEngineCell,
-    /// R26（§6.4）：会话状态事件（断线/自动重连次数/重确认）——UI 即时推送，
-    /// 免 3s 列表轮询盲窗。
+    /// R26（§6.4）：会话状态事件（断线/自动重连次数/重确认）。
     pub state_tx: broadcast::Sender<SessionStateEvent>,
-    /// 十七轮「快速连接」：内存态临时主机注册表（`quick-` 前缀 id）。主机与凭据
-    /// 不落 vault（应用退出即失），主机列表/最近连接天然不含（vault 无行）。
+    /// 十七轮「快速连接」：内存态临时主机注册表（`quick-` 前缀 id）。
     pub quick_hosts: StdMutex<HashMap<HostId, QuickHost>>,
-    /// 进程内是否有能裁决「主机指纹确认」的人类（KI-071）。GUI 与既有嵌入方
-    /// 默认 true（门挂 pending 等人读指纹）；无头入口（`tinyssh serve/agent`）
-    /// 在 open 后显式置 false——否则没人消费 pending，只能等满审批超时才报错。
+    /// 进程内是否有能裁决「主机指纹确认」的人类（KI-071）。
     pub human_observer: AtomicBool,
     pub vault: Arc<tinyssh_vault::Vault>,
-    pub audit: Arc<tinyssh_audit::AuditStore>,
-    /// ③ 执行记录（结构化、加密落盘、带输出摘录）：时间线回放/自查/后续评测。
-    /// 写入失败一律吞（记录不得使动作失败）；密钥经 vault 闭包注入。
-    pub records: Arc<tinyssh_records::RecordStore>,
-    /// ② 自主模式授权表（agent_id → 到期时刻；None=手动关才失效）。
-    /// **只存内存**：重启即回审批模式（失败安全——授权是高权限状态，宁可失忆）。
-    pub autonomy: StdMutex<HashMap<AgentClientId, Option<chrono::DateTime<chrono::Utc>>>>,
 }
 
 /// 快速连接的内存态主机（十七轮）：Host 全量 + 注册时即席解出的明文凭据 +
@@ -129,7 +86,6 @@ pub struct SessionManager {
     pub center: Arc<ApprovalCenter>,
     /// 平台能力（主密钥托管 / 本地终端）：装配层注入，核心域不认具体平台。
     platform: tinyssh_platform_api::Platform,
-    approvals_rx_gen: StdMutex<()>,
     /// C1 活跃 attempt 表（终态后保留供 connection_status 查询；超 [`ATTEMPTS_CAP`]
     /// 按终态优先、最旧先淘汰——十轮防泄漏）。
     attempts: StdMutex<HashMap<AttemptId, Arc<AttemptEntry>>>,
@@ -141,28 +97,19 @@ pub struct SessionManager {
     #[cfg(test)]
     test_hooks: StdMutex<AttemptTestHooks>,
     pub data_dir: PathBuf,
-    /// MCP 端点实际地址（T43 §6-7 收口）：由装配层在 bind 后写入（GUI 进程内嵌
-    /// 或 serve CLI）；未装配时为占位文案（L1 §3.5 端口递增，真实值以 bind 为准）。
-    mcp_endpoint: StdMutex<String>,
     /// C5（R32）传输任务注册表：查询（list_transfers）/事件（transfer_tx）/
-    /// journal 落库推进的唯一视图层。cancel 句柄索引仍挂 SessionHandle.transfers
-    /// （接管/关闭的会话级取消路径沿用），此处只挂同一 token 的观察面。
+    /// journal 落库推进的唯一视图层。
     transfers: StdMutex<HashMap<TransferId, TransferRegEntry>>,
     /// C6/R34 DF6.4 同目标锁：canonical path（r:远端/l:本地前缀区分命名空间）→
-    /// 任务级互斥。只串行本客户端任务（外部写入由预检/复检/发布原语防线兜底）。
+    /// 任务级互斥。
     target_locks: StdMutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
-    /// 十轮：重启恢复登记的远端 temp（上传任务恢复期无通道可清）——(任务, 连续
-    /// 失败次数)。通道可用时（新传输启动前 / OutcomeUnknown 核实成功后）经
-    /// `drain_pending_remote_temps` 补偿清理；连续失败 3 次作废并审计留痕。
+    /// 十轮：重启恢复登记的远端 temp（上传任务恢复期无通道可清）——(任务, 连续失败次数)。
     pending_remote_temps: StdMutex<HashMap<SessionId, Vec<(TransferTask, u8)>>>,
-    /// tmux 视图认领临界区：主视图接入（tmux_attach）的「跨标签防呆核验 + 预占」
-    /// 与开格的跨标签核验在此互斥（临界区内无 await）。同一 tmux 服务器上哪个标签
-    /// 看哪个会话，只能有一个裁决点——各句柄各查各的会留下两边都放行的窗口。
+    /// tmux 视图认领临界区。
     tmux_claims: StdMutex<()>,
     /// R35 §366 窗口全局并行传输闸（跨会话 4；每会话闸挂 SessionHandle.xfer_gate_session）。
     xfer_gate_global: std::sync::Arc<tokio::sync::Semaphore>,
-    /// C5 事件通道（可丢 broadcast；漏收由 list_transfers 查询对账兜底——§547
-    /// 「重挂 UI 后可对账」）。
+    /// C5 事件通道（可丢 broadcast；漏收由 list_transfers 查询对账兜底）。
     pub transfer_tx: broadcast::Sender<TransferTask>,
 }
 
@@ -201,23 +148,6 @@ const ATTEMPTS_CAP: usize = 256;
 /// 长跑进程里无限堆积。清最旧终态条目；Queued/Running/Committing/Cancelling/
 /// AwaitingDecision/OutcomeUnknown（活跃或待核实）一律不动。
 const TRANSFER_TERMINAL_KEEP: usize = 50;
-
-/// ③ 记录状态归一（发起侧）：Ok → "initiated"；审批/取消/危险各有专名。
-fn record_outcome<T>(r: &Result<T>) -> (&'static str, Option<String>) {
-    match r {
-        Ok(_) => ("initiated", None),
-        Err(Error::ApprovalDenied { reason }) => (
-            match reason {
-                DeniedReason::Denied => "denied",
-                DeniedReason::ApprovalTimeout => "timeout",
-                DeniedReason::DangerousPattern => "dangerous",
-            },
-            None,
-        ),
-        Err(Error::Cancelled) => ("cancelled", None),
-        Err(e) => ("error", Some(e.to_string())),
-    }
-}
 
 /// tmux_exec_raw 的三臂结果（找茬四轮 A2）：「命令已派发但收尾丢失」与
 /// 「根本没送达」必须分家——send-keys 类有副作用的命令在前者上重发即双发
@@ -335,8 +265,6 @@ impl SessionManager {
             db_path,
             platform.secrets.as_ref(),
         )?);
-        let audit = Arc::new(tinyssh_audit::AuditStore::open(db_path)?);
-        let (approvals_tx, _) = broadcast::channel(256);
         let (forwards_tx, _) = broadcast::channel(256);
         let (hk_tx, _) = broadcast::channel(16);
         let (ap_tx, _) = broadcast::channel(16);
@@ -345,15 +273,7 @@ impl SessionManager {
         let (state_tx, _) = broadcast::channel(64);
         let (transfer_tx, _) = broadcast::channel(128);
         let (trigger_tx, _) = broadcast::channel(64);
-        // C9（R43）：启动时的协作状态取自持久化期望态（V7 迁移保证键存在：
-        // 新装 "0"=Disabled / 升级 "1"=Enabled）。读取失败按关闭处理（保守侧）。
-        let collab_enabled = vault.collab_enabled().unwrap_or(false);
         let center = Arc::new(ApprovalCenter {
-            engine: ApprovalEngine::new()?,
-            items: StdMutex::new(HashMap::new()),
-            decisions: StdMutex::new(HashMap::new()),
-            approvals_tx,
-            collab: StdMutex::new(CollabGate::new(collab_enabled)),
             forwards_tx,
             hk_pending: StdMutex::new(HashMap::new()),
             hk_decisions: StdMutex::new(HashMap::new()),
@@ -367,36 +287,7 @@ impl SessionManager {
             triggers: StdMutex::new(triggers::TriggerEngine::new()),
             quick_hosts: StdMutex::new(HashMap::new()),
             human_observer: AtomicBool::new(true),
-            records: {
-                // ③ 记录目录 = 数据目录/records。保留期可设（vault 设置
-                // collab.records.retention_days，0=永久），缺省 30 天；超期文件在
-                // 启动 open 时清理，故改动在下次启动生效——UI 如实标注。
-                let rec_dir = db_path.parent().unwrap_or(Path::new(".")).join("records");
-                let retention = vault
-                    .get_setting("collab.records.retention_days")
-                    .ok()
-                    .flatten()
-                    .and_then(|v| v.trim().parse::<u32>().ok())
-                    .unwrap_or(30);
-                let vault_seal = vault.clone();
-                let vault_open = vault.clone();
-                Arc::new(
-                    tinyssh_records::RecordStore::open(
-                        &rec_dir,
-                        retention,
-                        tinyssh_records::Crypto {
-                            seal: Box::new(move |b: &[u8]| vault_seal.seal_bytes(b)),
-                            open: Box::new(move |b: &[u8]| {
-                                vault_open.open_bytes(b).map_err(|e| e.to_string())
-                            }),
-                        },
-                    )
-                    .map_err(|e| Error::Storage(format!("records store: {e}")))?,
-                )
-            },
             vault,
-            audit,
-            autonomy: StdMutex::new(HashMap::new()),
         });
         // P2-b：启动装载触发器规则（坏配置不阻断启动——引擎空转，UI 读取显原样，重存即修复）
         triggers::load_from_vault(&center);
@@ -404,16 +295,12 @@ impl SessionManager {
             sessions: StdMutex::new(HashMap::new()),
             center,
             platform,
-            approvals_rx_gen: StdMutex::new(()),
             attempts: StdMutex::new(HashMap::new()),
             merge_index: StdMutex::new(HashMap::new()),
             self_weak: StdMutex::new(None),
             #[cfg(test)]
             test_hooks: StdMutex::new(AttemptTestHooks::default()),
             data_dir: db_path.parent().unwrap_or(Path::new(".")).to_path_buf(),
-            mcp_endpoint: StdMutex::new(
-                "http://127.0.0.1:8722/mcp（被占递增；以端点装配方输出为准）".into(),
-            ),
             transfers: StdMutex::new(HashMap::new()),
             target_locks: StdMutex::new(HashMap::new()),
             pending_remote_temps: StdMutex::new(HashMap::new()),
@@ -440,14 +327,6 @@ impl SessionManager {
                             t.finished_at = Some(now);
                             // 已确认提交：本地 temp 残留可清（链接已建立，temp 冗余）
                             Self::cleanup_local_temp(&t);
-                            let _ = arc.center.audit.append(
-                                &Actor::Human,
-                                "transfer_recovered_succeeded",
-                                Some(&t.session_id),
-                                Some(&t.dest),
-                                serde_json::json!({"transfer": t.id, "verified": true}),
-                                None,
-                            );
                         }
                         TransferStatus::Committing => {
                             t.status = TransferStatus::OutcomeUnknown;
@@ -455,14 +334,6 @@ impl SessionManager {
                                 "应用重启时提交结果未知（temp 保留；可在卡片「重新核实」）".into(),
                             );
                             t.finished_at = Some(now);
-                            let _ = arc.center.audit.append(
-                                &Actor::Human,
-                                "transfer_outcome_unknown",
-                                Some(&t.session_id),
-                                Some(&t.dest),
-                                serde_json::json!({"transfer": t.id, "phase": "restart"}),
-                                None,
-                            );
                         }
                         _ => {
                             t.status = TransferStatus::Interrupted;
@@ -480,14 +351,6 @@ impl SessionManager {
                                     .or_default()
                                     .push((t.clone(), 0));
                             }
-                            let _ = arc.center.audit.append(
-                                &Actor::Human,
-                                "transfer_interrupted",
-                                Some(&t.session_id),
-                                Some(&t.dest),
-                                serde_json::json!({"transfer": t.id}),
-                                None,
-                            );
                         }
                     }
                     t.revision += 1;
@@ -510,23 +373,14 @@ impl SessionManager {
         Ok(arc)
     }
 
-    pub fn audit(&self) -> &tinyssh_audit::AuditStore {
-        &self.center.audit
-    }
-
     /// create_session 主体（C1 抽取）：`attempt=None` 即 v1 同步兼容路径，
-    /// 行为与抽 取前逐字节等价；`attempt=Some` 时相位经事件表达、门感知取消。
+    /// 行为与抽取前逐字节等价；`attempt=Some` 时相位经事件表达、门感知取消。
     async fn create_session_inner(
         &self,
         ctx: &Actor,
         req: CreateSessionReq,
         attempt: Option<&Arc<AttemptEntry>>,
     ) -> Result<SessionId> {
-        // C9（R43）：协作 admission——停用期间拒绝 Agent 建会话（覆盖「无 session 的
-        // create_session」这一无既有会话可依附的入口）。人类不受影响。
-        if let Actor::Agent { client_id } = ctx {
-            self.center.admit_agent(client_id)?;
-        }
         let (host, kind) = if req.host_id == "local" {
             // 移动端无本地终端：明确拒绝，不静默降级成远端会话
             if !self.platform.local_terminal.supported() {
@@ -546,28 +400,6 @@ impl SessionManager {
                 .ok_or(Error::SessionNotFound)?;
             (host, "ssh".to_string())
         };
-
-        // Agent 建远程会话：默认必审（L1 §4）。审批期 attempt 保持笼统 Connecting（DC1.4）；
-        // 批准后进入 Authenticating。审批中取消由 cancel_connection 作废卡（Voided 路径）。
-        if let Actor::Agent { client_id } = ctx {
-            if kind == "ssh" {
-                self.wait_create_session_approval(ctx, client_id, &host, attempt)
-                    .await?;
-                if let Some(a) = attempt {
-                    let mut st = a.st.lock().await;
-                    if !st.terminal() {
-                        st.phase = AttemptPhase::Authenticating;
-                        emit_conn(
-                            &self.center,
-                            &a.info.attempt_id,
-                            AttemptPhase::Authenticating,
-                            None,
-                            None,
-                        );
-                    }
-                }
-            }
-        }
 
         let sid = format!("s-{}", uuid::Uuid::new_v4());
         let cols = 120u16;
@@ -638,11 +470,6 @@ impl SessionManager {
         };
 
         let screen = term_core::Screen::new(term_core::ScreenConfig::default());
-        // C2（B01）：owner 构造期确定——Human 默认 Human、Agent 沿原规则（含必审）
-        let owner = match ctx {
-            Actor::Agent { .. } => ControlOwner::Agent,
-            _ => ControlOwner::Human,
-        };
         let handle = SessionHandle::new(
             sid.clone(),
             host.clone(),
@@ -650,7 +477,6 @@ impl SessionManager {
             channel,
             screen,
             self.center.clone(),
-            owner,
         );
         // 本地终端一等公民轮：记下本会话选的 shell（与上面 spawn 用的是同一个值），
         // 进 SessionInfo 与退出快照——工作空间存档按标签记，恢复时原样新开
@@ -678,14 +504,6 @@ impl SessionManager {
         // local 会话：PTY 启动时已注入，直接 Ready（不经片段注入路径）。
         if kind == "ssh" {
             if handle.inject_integration().await {
-                let _ = self.center.audit.append(
-                    ctx,
-                    "shell_integration_inject",
-                    Some(&sid),
-                    Some("OSC133+OSC7"),
-                    serde_json::json!({}),
-                    None,
-                );
                 handle.spawn_integration_watcher(self.center.clone());
             }
             // tmux 联动：启动命令排在集成批次之后（PTY 行规程先进先出，
@@ -744,18 +562,8 @@ impl SessionManager {
             let _ = self.close_session(ctx, sid.clone()).await;
             return Err(e);
         }
-        // C8：成功建连打点（host_metadata.last_connected_at；最近连接由 sessions
-        // 表派生，此处只供元数据展示）
         let _ = self.center.vault.touch_host_connection(&host.id);
-        // ProxyJump：经跳板建连的会话在审计里记跳板链（主机 id，不落地址/凭据）
-        let mut created = serde_json::json!({"host": host.id, "kind": kind, "owner": match owner { ControlOwner::Agent => "Agent", ControlOwner::Human => "Human" }});
-        if !jump_ids.is_empty() {
-            created["jump"] = serde_json::json!(jump_ids);
-        }
-        let _ = self
-            .center
-            .audit
-            .append(ctx, "session_created", Some(&sid), None, created, None);
+        let _ = jump_ids;
         Ok(sid)
     }
 
@@ -985,14 +793,6 @@ impl SessionManager {
         };
         match self.close_session(ctx, gsid.clone()).await {
             Ok(()) => {
-                let _ = self.center.audit.append(
-                    ctx,
-                    "connection_cancelled_closed",
-                    None,
-                    None,
-                    serde_json::json!({"attempt_id": attempt_id, "session_id": gsid}),
-                    None,
-                );
             }
             Err(e) => {
                 let payload = e.payload();
@@ -1001,9 +801,6 @@ impl SessionManager {
                 st.error = Some(payload.clone());
                 entry.settle(&mut st, AttemptPhase::CancelCloseFailed);
                 drop(st);
-                let _ = self.center.audit.append(
-                    ctx, "connection_cancel_close_failed", None, None,
-                    serde_json::json!({"attempt_id": attempt_id, "session_id": gsid, "error": e.to_string()}), None);
                 emit_conn(
                     &self.center,
                     attempt_id,
@@ -1045,14 +842,6 @@ impl SessionManager {
             .ok_or(Error::SessionNotFound)?;
         // 跨 Actor 身份域：NotFound 不泄露存在性 + 审计留痕（契约序列 5）
         if entry.info.actor != actor_domain(ctx) {
-            let _ = self.center.audit.append(
-                ctx,
-                "cross_actor_cancel_denied",
-                None,
-                None,
-                serde_json::json!({"attempt_id": attempt_id, "caller_actor": actor_domain(ctx)}),
-                None,
-            );
             return Ok(CancelOutcome::NotFound);
         }
         let mut st = entry.st.lock().await;
@@ -1086,14 +875,6 @@ impl SessionManager {
                     st.error = None;
                     entry.settle(&mut st, AttemptPhase::Cancelled);
                     drop(st);
-                    let _ = self.center.audit.append(
-                        ctx,
-                        "connection_cancelled_closed",
-                        None,
-                        None,
-                        serde_json::json!({"attempt_id": attempt_id, "session_id": sid}),
-                        None,
-                    );
                     emit_conn(
                         &self.center,
                         &attempt_id,
@@ -1109,9 +890,6 @@ impl SessionManager {
                     st.error = Some(payload.clone());
                     entry.settle(&mut st, AttemptPhase::CancelCloseFailed);
                     drop(st);
-                    let _ = self.center.audit.append(
-                        ctx, "connection_cancel_close_failed", None, None,
-                        serde_json::json!({"attempt_id": attempt_id, "session_id": sid, "error": e.to_string()}), None);
                     emit_conn(
                         &self.center,
                         &attempt_id,
@@ -1162,45 +940,6 @@ impl SessionManager {
                 }
             }
             // 作废该 attempt 的建连审批卡（复用 T44 voided 留痕先例）
-            let appr_ids: Vec<ApprovalId> = {
-                self.center
-                    .items
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|(_, it)| {
-                        it.attempt_id.as_deref() == Some(&attempt_id)
-                            && it.status == ApprovalStatus::Pending
-                    })
-                    .map(|(id, _)| id.clone())
-                    .collect()
-            };
-            for id in appr_ids {
-                // 注意：快照先落 let——if let 守卫的 MutexGuard 临时活到块尾（2021 edition），
-                // 块内再锁同锁会自死锁
-                let snap = self.center.items.lock().unwrap().get(&id).cloned();
-                if let Some(mut it) = snap {
-                    it.status = ApprovalStatus::Voided;
-                    let _ = self.center.vault.save_approval(&it);
-                    // 内存表同步写回（mark_status 同口径）——只改快照不写回会让
-                    // UI 列表与后续过滤器读到过期 Pending
-                    if let Some(slot) = self.center.items.lock().unwrap().get_mut(&id) {
-                        slot.status = ApprovalStatus::Voided;
-                    }
-                    let _ = self.center.audit.append(
-                        ctx,
-                        "approval_voided",
-                        None,
-                        Some(&it.command),
-                        serde_json::json!({"reason": "connection_cancelled", "agent": it.agent_id}),
-                        Some(&id),
-                    );
-                    let _ = self.center.approvals_tx.send(ApprovalEvent::Updated(it));
-                }
-                if let Some(tx) = self.center.decisions.lock().unwrap().remove(&id) {
-                    let _ = tx.send(DecisionMsg::Voided);
-                }
-            }
             Ok(CancelOutcome::Cancelled)
         }
     }
@@ -1244,9 +983,6 @@ impl SessionManager {
                         st.error = Some(payload.clone());
                         entry.settle(&mut st, AttemptPhase::CancelCloseFailed);
                         drop(st);
-                        let _ = self.center.audit.append(
-                            &ctx, "connection_cancel_close_failed", None, None,
-                            serde_json::json!({"attempt_id": attempt_id, "session_id": sid, "error": e.to_string()}), None);
                         emit_conn(
                             &self.center,
                             &attempt_id,
@@ -1261,14 +997,6 @@ impl SessionManager {
                     st.session_id = None;
                     entry.settle(&mut st, AttemptPhase::Cancelled);
                     drop(st);
-                    let _ = self.center.audit.append(
-                        &ctx,
-                        "connection_cancelled_closed",
-                        None,
-                        None,
-                        serde_json::json!({"attempt_id": attempt_id, "session_id": sid}),
-                        None,
-                    );
                     emit_conn(
                         &self.center,
                         &attempt_id,
@@ -1335,14 +1063,6 @@ impl SessionManager {
                     st.error = None;
                     entry.settle(&mut st, AttemptPhase::Cancelled);
                     drop(st);
-                    let _ = self.center.audit.append(
-                        &ctx,
-                        "connection_cancelled",
-                        None,
-                        None,
-                        serde_json::json!({"attempt_id": attempt_id}),
-                        None,
-                    );
                     emit_conn(
                         &self.center,
                         &attempt_id,
@@ -1368,14 +1088,6 @@ impl SessionManager {
                     st.error = Some(payload.clone());
                     entry.settle(&mut st, AttemptPhase::Failed);
                     drop(st);
-                    let _ = self.center.audit.append(
-                        &ctx,
-                        "connection_failed",
-                        None,
-                        None,
-                        serde_json::json!({"attempt_id": attempt_id, "error": payload.kind}),
-                        None,
-                    );
                     emit_conn(
                         &self.center,
                         &attempt_id,
@@ -1413,38 +1125,7 @@ impl SessionManager {
         }
     }
 
-    /// 非 exec 类审批卡一律拒绝「编辑后批准」（T44 复审②扩展）：这类卡的参数
-    /// 无法从人类编辑后的文本回解，静默按原文执行会让审计「记 edited、实执行
-    /// 原文」失真——统一拦截并明确报错（调用方不执行任何动作）。exec 卡除外
-    /// （handle.rs 尊重 edited）。
-    pub fn reject_edited_approval(
-        edited: &Option<String>,
-        original: &str,
-        what: &str,
-    ) -> Result<()> {
-        if let Some(e) = edited {
-            if e != original {
-                return Err(Error::InvalidInput(format!(
-                    "{what}不支持编辑后批准——请直接批准或拒绝（参数无法从编辑文本回解）"
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// MCP 端点描述：装配层 bind 后写入实际地址（T43）；未装配时为占位提示。
-    pub fn mcp_endpoint(&self) -> String {
-        self.mcp_endpoint.lock().unwrap().clone()
-    }
-
-    /// 装配层写口（GUI 进程内嵌端点 / serve CLI 在 bind 成功后调用）。
-    pub fn set_mcp_endpoint(&self, url: impl Into<String>) {
-        *self.mcp_endpoint.lock().unwrap() = url.into();
-    }
-
     /// 无头入口登记（KI-071）：进程内没有能裁决主机指纹确认的人类时置 false。
-    /// GUI 与测试保持默认 true（TOFU 门正常挂 pending 等人类读指纹）；CLI 的
-    /// `serve/agent` 在 open 后显式关闭，指纹门改为立刻失败而不是空等审批超时。
     pub fn set_human_observer(&self, present: bool) {
         self.center
             .human_observer
@@ -1517,123 +1198,6 @@ impl SessionManager {
             jump_host_id: None,
             startup_command: None,
         })
-    }
-
-    async fn wait_create_session_approval(
-        &self,
-        actor: &Actor,
-        client: &AgentClientId,
-        host: &Host,
-        attempt: Option<&Arc<AttemptEntry>>,
-    ) -> Result<()> {
-        let eval = tinyssh_approval::Evaluation {
-            verdict: tinyssh_approval::SegmentVerdict::NeedsApproval,
-            segments: vec![SegmentReport {
-                segment: format!("create_session {}", host.name),
-                verdict: "pending: 远程会话默认必审".into(),
-            }],
-        };
-        let item = ApprovalItem {
-            id: format!("a-{}", uuid::Uuid::new_v4()),
-            session_id: String::new(),
-            agent_id: client.clone(),
-            command: format!("create_session host={}", host.name),
-            edited_command: None,
-            target_summary: "建立远程会话".into(),
-            segment_report: eval.segments.clone(),
-            session_busy: false,
-            editable: false, // 建会话参数无法从编辑文本回解（T44 复核中-2 同款口径）
-            created_at: chrono::Utc::now(),
-            status: ApprovalStatus::Pending,
-            attempt_id: attempt.map(|a| a.info.attempt_id.clone()),
-            // R42（§6.7）：建会话审批尚无会话，也就无从取得委托目标 → 明确缺失。
-            purpose: None,
-        };
-        let (tx, rx) = oneshot::channel();
-        self.center
-            .decisions
-            .lock()
-            .unwrap()
-            .insert(item.id.clone(), tx);
-        self.center
-            .items
-            .lock()
-            .unwrap()
-            .insert(item.id.clone(), item.clone());
-        let _ = self.center.vault.save_approval(&item);
-        let _ = self
-            .center
-            .approvals_tx
-            .send(ApprovalEvent::New(item.clone()));
-        let _ = self.center.audit.append(
-            actor,
-            "approval_requested",
-            None,
-            Some(&item.command),
-            serde_json::json!({}),
-            Some(&item.id),
-        );
-
-        match tokio::time::timeout(DEFAULT_APPROVAL_TIMEOUT, rx).await {
-            Ok(Ok(DecisionMsg::Decide(Decision::Approve))) => {
-                // C9（R43）：批准后、执行前复核 admission——停用期间已批准未执行的
-                // 建会话请求作废（不因旧审批决定继续执行）。
-                if let Err(e) = self.center.admit_agent(client) {
-                    if let Some(it) = self.center.items.lock().unwrap().get_mut(&item.id) {
-                        it.status = ApprovalStatus::Voided;
-                    }
-                    let snap = self.center.items.lock().unwrap().get(&item.id).cloned();
-                    if let Some(it) = snap {
-                        let _ = self.center.vault.save_approval(&it);
-                        let _ = self.center.approvals_tx.send(ApprovalEvent::Updated(it));
-                    }
-                    return Err(e);
-                }
-                if let Some(it) = self.center.items.lock().unwrap().get_mut(&item.id) {
-                    it.status = ApprovalStatus::Approved;
-                }
-                Ok(())
-            }
-            Ok(Ok(DecisionMsg::Decide(Decision::ApproveEdited(_)))) => {
-                // 主机参数无法从编辑文本回解（复审②）：拒绝执行。顺带补置卡状态
-                // ——原实现漏置，ApproveEdited 后卡在 UI 恒 Pending。
-                if let Some(it) = self.center.items.lock().unwrap().get_mut(&item.id) {
-                    it.status = ApprovalStatus::ApprovedEdited;
-                }
-                Err(Error::InvalidInput(
-                    "create_session 审批不支持编辑后批准——请直接批准或拒绝（主机参数无法从编辑文本回解）".into(),
-                ))
-            }
-            Ok(Ok(DecisionMsg::Decide(Decision::Deny))) => {
-                if let Some(it) = self.center.items.lock().unwrap().get_mut(&item.id) {
-                    it.status = ApprovalStatus::Denied;
-                }
-                let snap = self.center.items.lock().unwrap().get(&item.id).cloned();
-                if let Some(it) = snap {
-                    let _ = self.center.vault.save_approval(&it);
-                    let _ = self.center.approvals_tx.send(ApprovalEvent::Updated(it));
-                }
-                Err(Error::ApprovalDenied {
-                    reason: DeniedReason::Denied,
-                })
-            }
-            Ok(Ok(DecisionMsg::Voided)) | Ok(Err(_)) => Err(Error::ApprovalDenied {
-                reason: DeniedReason::Denied,
-            }),
-            Err(_) => {
-                if let Some(it) = self.center.items.lock().unwrap().get_mut(&item.id) {
-                    it.status = ApprovalStatus::Timeout;
-                }
-                let snap = self.center.items.lock().unwrap().get(&item.id).cloned();
-                if let Some(it) = snap {
-                    let _ = self.center.vault.save_approval(&it);
-                    let _ = self.center.approvals_tx.send(ApprovalEvent::Updated(it));
-                }
-                Err(Error::ApprovalDenied {
-                    reason: DeniedReason::ApprovalTimeout,
-                })
-            }
-        }
     }
 }
 
@@ -1722,7 +1286,6 @@ struct AttemptTestHooks {
 fn actor_domain(ctx: &Actor) -> String {
     match ctx {
         Actor::Human => "human".to_string(),
-        Actor::Agent { client_id } => format!("agent:{}", client_id),
     }
 }
 
@@ -1848,7 +1411,7 @@ async fn wait_cancelled(mut rx: tokio::sync::watch::Receiver<bool>) {
 
 async fn host_key_gate(
     center: &Arc<ApprovalCenter>,
-    ctx: &Actor,
+    _ctx: &Actor,
     host: &Host,
     fp: &str,
     attempt: Option<&Arc<AttemptEntry>>,
@@ -1878,18 +1441,6 @@ async fn host_key_gate(
         } else {
             "尚未信任且无人可确认"
         };
-        let _ = center.audit.append(
-            ctx,
-            "host_key_confirmation_unavailable",
-            None,
-            Some(&host.name),
-            serde_json::json!({
-                "issue": if stored.is_some() { "changed" } else { "first_seen" },
-                "fingerprint": fp,
-                "mode": "headless",
-            }),
-            None,
-        );
         return Err(Error::HostKeyRejected(format!(
             "主机「{}」({}) 的主机指纹{issue_desc}（当前进程为无头模式）；\
              请先在 GUI 中连接并确认该主机，指纹：{fp}",
@@ -1914,14 +1465,6 @@ async fn host_key_gate(
         attempt_id: attempt.map(|a| a.info.attempt_id.clone()),
         jump_note,
     };
-    let _ = center.audit.append(
-        ctx,
-        "host_key_confirm_requested",
-        None,
-        Some(&host.name),
-        serde_json::json!({"id": item.id, "issue": format!("{issue:?}"), "fingerprint": fp}),
-        None,
-    );
     let (tx, rx) = oneshot::channel();
     center
         .hk_decisions
@@ -1978,14 +1521,6 @@ async fn host_key_gate(
             if !quick_done {
                 center.vault.set_host_fingerprint(&host.id, fp)?;
             }
-            let _ = center.audit.append(
-                ctx,
-                "host_key_trusted",
-                None,
-                Some(&host.name),
-                serde_json::json!({"fingerprint": fp, "transient": quick_done}),
-                None,
-            );
             if let Some(a) = attempt {
                 let mut st = a.st.lock().await;
                 if !st.terminal() {
@@ -2007,10 +1542,7 @@ async fn host_key_gate(
             // decisions 的 oneshot 一并回收（审计 R13）：只删 pending 会让 sender
             // 滞留到进程结束（auth_prompt 门超时臂两表都删，此处原口径不一致）
             center.hk_decisions.lock().unwrap().remove(&item.id);
-            if let Some(a) = attempt {
-                let _ = center.audit.append(
-                    ctx, "approval_voided", None, Some(&host.name),
-                    serde_json::json!({"attempt_id": a.info.attempt_id, "reason": "gate_timeout", "gate": "host_key"}), None);
+            if let Some(_a) = attempt {
             }
             Err(Error::HostKeyRejected("确认超时".into()))
         }
@@ -2021,7 +1553,7 @@ async fn host_key_gate(
 /// 应答串经 oneshot 送回 transport；取消/超时返回 None（transport 侧终止认证）。
 async fn auth_prompt_gate(
     center: &Arc<ApprovalCenter>,
-    ctx: &Actor,
+    _ctx: &Actor,
     host: &Host,
     prompt: &str,
     echo: bool,
@@ -2045,14 +1577,6 @@ async fn auth_prompt_gate(
         attempt_id: attempt.map(|a| a.info.attempt_id.clone()),
         jump_note,
     };
-    let _ = center.audit.append(
-        ctx,
-        "auth_prompt_requested",
-        None,
-        Some(&host.name),
-        serde_json::json!({"id": item.id, "prompt": prompt, "echo": echo}),
-        None,
-    );
     let (tx, rx) = oneshot::channel();
     center
         .ap_pending
@@ -2089,14 +1613,6 @@ async fn auth_prompt_gate(
     };
     match answered {
         Some(Some(answer)) => {
-            let _ = center.audit.append(
-                ctx,
-                "auth_prompt_answered",
-                None,
-                Some(&host.name),
-                serde_json::json!({"id": item.id, "answer_len": answer.chars().count()}),
-                None,
-            );
             if answer.is_empty() {
                 Ok(None)
             } else {
@@ -2113,10 +1629,7 @@ async fn auth_prompt_gate(
         }
         None => {
             center.ap_pending.lock().unwrap().remove(&item.id);
-            if let Some(a) = attempt {
-                let _ = center.audit.append(
-                    ctx, "approval_voided", None, Some(&host.name),
-                    serde_json::json!({"attempt_id": a.info.attempt_id, "reason": "gate_timeout", "gate": "auth_prompt"}), None);
+            if let Some(_a) = attempt {
             }
             Ok(None)
         }
@@ -2272,17 +1785,6 @@ fn spawn_pane_pump(
                     if !still {
                         h.pane_wishlist.lock().unwrap().retain(|n| n != &name);
                     }
-                    let _ = h.center.audit.append(
-                        &Actor::Human,
-                        "tmux_pane_ended",
-                        Some(&h.id),
-                        Some(name.as_str()),
-                        serde_json::json!({
-                            "pane_id": pane.id,
-                            "uptime_ms": pane.born.elapsed().as_millis() as u64,
-                        }),
-                        None,
-                    );
                 } else {
                     // 掉线死亡：保留 dead 条目（快照 alive=false），重建换装。
                     // Lagged 判死时通道其实还活着——显式关掉，不留孤儿 client
@@ -2302,232 +1804,6 @@ fn spawn_pane_pump(
 // C9（R43）：协作启用生命周期的 admission 门与状态机
 // ---------------------------------------------------------------------------
 
-/// ⑤ 传输免审 opt-in 的 vault 设置键：值 `"1"` = 该设置开启且某 Agent 自主模式
-/// 在效时，其传输跳过逐条审批；缺省/其他值 = 传输一律逐条审批（L1 §4 最保守侧）。
-/// 免审 ≠ 免记：审计（transfer_autonomous）与动作记录照常落。
-pub const SETTING_AUTONOMY_TRANSFERS: &str = "collab.autonomy.transfers";
-
-/// 内置 Agent 的 actor id（与 crates/agent-host 的 `AGENT_CLIENT_ID` 同值）。
-/// 内置 Agent 走同一套 core-session 审批/审计/控制权链，但**不受 MCP 协作
-/// admission 门约束**：它由本进程内的模型服务配置直接驱动，不是外部 MCP
-/// 端点；新装默认关闭协作时仍应可用（否则配置了模型却连 exec 都报
-/// CollabDisabled）。外部 Agent 的 admission 语义不变。
-pub const EMBEDDED_AGENT_CLIENT_ID: &str = "tinyssh-embedded";
-
-impl ApprovalCenter {
-    /// C9：Agent admission——外部 MCP Agent **仅** `Enabled` 开放；其余三态
-    /// （含 `Disabling`/`DisableFailed`）一律拒绝新的 Agent 请求。人类请求与
-    /// 内置 Agent 不经此门。这是「封 admission」的单点判定。
-    pub fn admit_agent(&self, client_id: &str) -> Result<()> {
-        if client_id == EMBEDDED_AGENT_CLIENT_ID
-            || self.collab.lock().unwrap().state == CollabState::Enabled
-        {
-            Ok(())
-        } else {
-            Err(Error::CollabDisabled)
-        }
-    }
-
-    /// ② 自主模式单点判定：授权在位且未过期（过期惰性清除）。
-    pub fn autonomy_active(&self, agent_id: &str) -> bool {
-        let mut g = self.autonomy.lock().unwrap();
-        match g.get(agent_id) {
-            None => false,
-            Some(None) => true,
-            Some(Some(exp)) => {
-                if *exp > chrono::Utc::now() {
-                    true
-                } else {
-                    g.remove(agent_id);
-                    false
-                }
-            }
-        }
-    }
-
-    pub fn collab_state(&self) -> CollabState {
-        self.collab.lock().unwrap().state
-    }
-
-    pub fn collab_generation(&self) -> u64 {
-        self.collab.lock().unwrap().generation
-    }
-}
-
-impl SessionManager {
-    /// 作废**全部**待审批卡（留痕 + 唤醒等待方），返回作废数。停用协作时调用：
-    /// 覆盖无 session 的 create_session、已批准未执行、排队传输/转发等「尚未开始」的请求。
-    fn void_all_pending(&self, reason: &str) -> usize {
-        let ids: Vec<ApprovalId> = {
-            let items = self.center.items.lock().unwrap();
-            items
-                .iter()
-                .filter(|(_, it)| it.status == ApprovalStatus::Pending)
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
-        for id in &ids {
-            // 快照先落 let——守卫 MutexGuard 临时活到块尾，块内再锁同锁会自死锁
-            let snap = self.center.items.lock().unwrap().get(id).cloned();
-            if let Some(mut it) = snap {
-                it.status = ApprovalStatus::Voided;
-                let _ = self.center.vault.save_approval(&it);
-                if let Some(slot) = self.center.items.lock().unwrap().get_mut(id) {
-                    slot.status = ApprovalStatus::Voided;
-                }
-                let _ = self.center.audit.append(
-                    &Actor::Human,
-                    "approval_voided",
-                    Some(&it.session_id),
-                    Some(&it.command),
-                    serde_json::json!({"reason": reason, "agent": it.agent_id}),
-                    Some(id),
-                );
-                let _ = self.center.approvals_tx.send(ApprovalEvent::Updated(it));
-            }
-            // 唤醒等待方（wait_approval 的 Voided 臂即作废返回，Agent 不再空等 120s）
-            if let Some(tx) = self.center.decisions.lock().unwrap().remove(id) {
-                let _ = tx.send(DecisionMsg::Voided);
-            }
-        }
-        ids.len()
-    }
-
-    /// 把所有 Agent 持有控制权的会话转回 Human（保留 `ever_agent_owned` 历史）。
-    /// 返回转换数。
-    ///
-    /// C9（R43）：转换时同时推进每个会话的**代际**——与接管同口径（`takeover`
-    /// 亦 `generation += 1`）。这是「停用前已排队/未开始」动作的作废点：排队 exec
-    /// 与排队传输都在开始读写前复核会话代际（`handle.rs` exec 步骤 2/4、
-    /// `lib.rs` transfer 闸前/闸后），代际一变即作废（§9「覆盖排队传输及待启动动作」）。
-    ///
-    /// 十轮补充：**已过闸的在途传输也要取消**——代际复核只拦「未开始读写」的
-    /// 任务，数据阶段按块检查取消 token，不再复核代际。exec 的「不停运行中
-    /// 任务」是有意设计（前台进程随交接归人类），而传输无前台进程语义，停用
-    /// 协作后继续写远端只会在人类不知情下改目标文件——与 `takeover`（本文件
-    /// handle.rs 步骤 4）同口径排废。
-    async fn convert_agent_sessions_to_human(&self) -> usize {
-        let handles: Vec<Arc<SessionHandle>> =
-            self.sessions.lock().unwrap().values().cloned().collect();
-        let mut n = 0usize;
-        for h in handles {
-            let mut owner = h.owner.lock().await;
-            if *owner == ControlOwner::Agent {
-                *owner = ControlOwner::Human;
-                h.generation
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                // C9 授权残留清理（审计 S3）：会话级 send_keys 授权随控制权交还一并
-                // 失效——与 takeover 的 clear 同口径，防「停用→重启用→再交接」后
-                // 旧授权无需审批即可继续键入
-                h.send_keys_auth.lock().unwrap().clear();
-                // 排队传输作废（与 takeover 步骤 4 同口径）：在途任务在下一块
-                // IO 边界观察到取消即落 Cancelled 终态
-                {
-                    let mut transfers = h.transfers.lock().unwrap();
-                    for (_, t) in transfers.iter_mut() {
-                        t.cancel();
-                    }
-                }
-                n += 1;
-            }
-        }
-        n
-    }
-
-    /// 当前由 Agent 持有控制权的会话数（预览/状态共用）。
-    async fn count_agent_owned(&self) -> usize {
-        let handles: Vec<Arc<SessionHandle>> =
-            self.sessions.lock().unwrap().values().cloned().collect();
-        let mut n = 0usize;
-        for h in handles {
-            if *h.owner.lock().await == ControlOwner::Agent {
-                n += 1;
-            }
-        }
-        n
-    }
-
-    /// 内置 Agent「停止」的核心侧动作：取消该会话里在途的 exec/传输，并作废
-    /// 该 Agent 的待审批卡（唤醒 120s 审批等待）。仅用于进程内嵌 Agent 的
-    /// 停止按钮——外部 MCP Agent 的取消仍走各自的 cancel_exec/cancel_transfer。
-    /// 返回实际取消/作废的动作数（0 = 当前只有模型流在途，靠 AgentHost 的
-    /// cancel 标志收口）。
-    pub async fn cancel_agent_work(&self, ctx: &Actor, sid: &str, client_id: &str) -> usize {
-        let Some(h) = self.sessions.lock().unwrap().get(sid).cloned() else {
-            return 0;
-        };
-        let mut n = 0usize;
-        // 终端命令：取消令牌只唤醒本地等待，远端 shell 里的进程仍在跑——用户点了
-        // 「停止」却看到命令继续输出。先按接管同口径 SIGINT→SIGQUIT（Shell），
-        // Fresh 通道交给下面的令牌取消即可。
-        let shells: Vec<(ExecId, handle::RunningExec)> = h
-            .running
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, r)| r.mode == ExecMode::Shell)
-            .map(|(id, r)| (id.clone(), r.clone()))
-            .collect();
-        for (id, r) in &shells {
-            let _ = h.stop_one(id, r).await;
-            n += 1;
-        }
-        // exec：live_execs 里每个运行都有取消令牌；工具线程的 exec 会被唤醒并
-        // 以 Cancelled 收尾，Agent 随之在工具边界停止。
-        let execs: Vec<session_api::transport::tokio_util_sync::CancellationToken> =
-            h.live_execs.lock().unwrap().values().cloned().collect();
-        for c in execs {
-            c.cancel();
-            n += 1;
-        }
-        // 传输：同上，取消令牌让 staging temp/发布窗按既有取消语义收尾。
-        let xfers: Vec<session_api::transport::tokio_util_sync::CancellationToken> =
-            h.transfers.lock().unwrap().values().cloned().collect();
-        for c in xfers {
-            c.cancel();
-            n += 1;
-        }
-        // 审批卡：只作废本会话 + 本 Agent 的 pending；唤醒 wait_approval 的
-        // Voided 臂，避免停止按钮后还空等 120s。
-        let ids: Vec<ApprovalId> = {
-            let items = self.center.items.lock().unwrap();
-            items
-                .iter()
-                .filter(|(_, it)| {
-                    it.session_id == sid
-                        && it.agent_id == client_id
-                        && it.status == ApprovalStatus::Pending
-                })
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
-        for id in ids {
-            let snap = self.center.items.lock().unwrap().get(&id).cloned();
-            if let Some(mut it) = snap {
-                it.status = ApprovalStatus::Voided;
-                let _ = self.center.vault.save_approval(&it);
-                if let Some(slot) = self.center.items.lock().unwrap().get_mut(&id) {
-                    slot.status = ApprovalStatus::Voided;
-                }
-                let _ = self.center.audit.append(
-                    ctx,
-                    "approval_voided",
-                    Some(sid),
-                    Some(&it.command),
-                    serde_json::json!({"reason": "agent_cancelled", "agent": it.agent_id}),
-                    Some(&id),
-                );
-                let _ = self.center.approvals_tx.send(ApprovalEvent::Updated(it));
-            }
-            if let Some(tx) = self.center.decisions.lock().unwrap().remove(&id) {
-                let _ = tx.send(DecisionMsg::Voided);
-            }
-            n += 1;
-        }
-        n
-    }
-}
-
 #[async_trait::async_trait]
 impl SessionApi for SessionManager {
     // ---- 主机与凭据 ----
@@ -2539,7 +1815,7 @@ impl SessionApi for SessionManager {
         self.center.vault.list_hosts()
     }
 
-    async fn upsert_host(&self, ctx: &Actor, host: HostDraft) -> Result<HostId> {
+    async fn upsert_host(&self, _ctx: &Actor, host: HostDraft) -> Result<HostId> {
         // 本地终端一等公民轮：「本机」是内置条目，不可编辑。ensure_local_host 直调
         // vault.upsert_host 不走此门，复活机制不受影响；Agent/MCP 通路同被拦。
         if host.id.as_deref() == Some("local") {
@@ -2550,18 +1826,10 @@ impl SessionApi for SessionManager {
             self.validate_jump_ref(&host, jid)?;
         }
         let id = self.center.vault.upsert_host(&host)?;
-        let _ = self.center.audit.append(
-            ctx,
-            "host_upsert",
-            None,
-            None,
-            serde_json::json!({"host": id, "name": host.name}),
-            None,
-        );
         Ok(id)
     }
 
-    async fn delete_host(&self, ctx: &Actor, id: HostId) -> Result<()> {
+    async fn delete_host(&self, _ctx: &Actor, id: HostId) -> Result<()> {
         if id == "local" {
             return Err(Error::LocalHostImmutable);
         }
@@ -2573,14 +1841,6 @@ impl SessionApi for SessionManager {
             });
         }
         self.center.vault.delete_host(&id)?;
-        let _ = self.center.audit.append(
-            ctx,
-            "host_delete",
-            None,
-            None,
-            serde_json::json!({"host": id}),
-            None,
-        );
         Ok(())
     }
 
@@ -2588,34 +1848,18 @@ impl SessionApi for SessionManager {
         self.center.vault.list_identities()
     }
 
-    async fn create_identity(&self, ctx: &Actor, req: IdentityReq) -> Result<IdentityMeta> {
+    async fn create_identity(&self, _ctx: &Actor, req: IdentityReq) -> Result<IdentityMeta> {
         let meta = self.center.vault.create_identity(&req)?;
-        let _ = self.center.audit.append(
-            ctx,
-            "identity_create",
-            None,
-            None,
-            serde_json::json!({"id": meta.id, "kind": format!("{:?}", meta.kind)}),
-            None,
-        );
         Ok(meta)
     }
 
-    async fn delete_identity(&self, ctx: &Actor, id: IdentityId) -> Result<()> {
+    async fn delete_identity(&self, _ctx: &Actor, id: IdentityId) -> Result<()> {
         // DF8.4：凭据被存活主机引用时拒绝（附主机名），不落删除
         let refs = self.center.vault.identity_host_refs(&id)?;
         if !refs.is_empty() {
             return Err(Error::IdentityInUse { host_names: refs });
         }
         self.center.vault.delete_identity(&id)?;
-        let _ = self.center.audit.append(
-            ctx,
-            "identity_delete",
-            None,
-            None,
-            serde_json::json!({"id": id}),
-            None,
-        );
         Ok(())
     }
 
@@ -2624,23 +1868,13 @@ impl SessionApi for SessionManager {
         self.center.vault.workspace()
     }
 
-    async fn set_workspace(&self, ctx: &Actor, ws: Workspace) -> Result<()> {
+    async fn set_workspace(&self, _ctx: &Actor, ws: Workspace) -> Result<()> {
         self.center.vault.set_workspace(&ws)?;
-        let _ = self.center.audit.append(ctx, "workspace_set", None, None,
-            serde_json::json!({"chrome": ws.chrome, "schema_version": ws.schema_version, "hostbar": ws.hostbar}), None);
         Ok(())
     }
 
-    async fn set_host_favorite(&self, ctx: &Actor, host_id: HostId, favorite: bool) -> Result<()> {
+    async fn set_host_favorite(&self, _ctx: &Actor, host_id: HostId, favorite: bool) -> Result<()> {
         self.center.vault.set_host_favorite(&host_id, favorite)?;
-        let _ = self.center.audit.append(
-            ctx,
-            "host_favorite",
-            None,
-            None,
-            serde_json::json!({"host": host_id, "favorite": favorite}),
-            None,
-        );
         Ok(())
     }
 
@@ -2673,10 +1907,8 @@ impl SessionApi for SessionManager {
                 host_name: h.host.name.clone(),
                 kind: h.kind.clone(),
                 state: *h.state.lock().await,
-                control_owner: *h.owner.lock().await,
                 created_at: h.created_at,
                 integration: *h.integration.lock().unwrap(),
-                ever_agent_owned: h.ever_agent_owned.load(std::sync::atomic::Ordering::SeqCst),
                 logging: h.log_path.lock().unwrap().is_some(),
                 tmux: if h.kind == "ssh" {
                     Some(h.tmux.lock().unwrap().clone())
@@ -2743,7 +1975,6 @@ impl SessionApi for SessionManager {
         .ok_or(Error::SessionNotFound)?;
         // 先取运行时态再组装：async 锁守卫不能跨到返回表达式末尾
         let state = *h.state.lock().await;
-        let owner = *h.owner.lock().await;
         let integration = *h.integration.lock().unwrap();
         Ok(session_api::SessionDetail {
             id: h.id.clone(),
@@ -2751,7 +1982,6 @@ impl SessionApi for SessionManager {
             host_name: h.host.name.clone(),
             kind: h.kind.clone(),
             state,
-            control_owner: owner,
             created_at: h.created_at,
             integration,
             address: h.host.address.clone(),
@@ -2810,7 +2040,7 @@ impl SessionApi for SessionManager {
 
     async fn set_session_logging(
         &self,
-        ctx: &Actor,
+        _ctx: &Actor,
         sid: SessionId,
         enabled: bool,
     ) -> Result<Option<String>> {
@@ -2851,14 +2081,6 @@ impl SessionApi for SessionManager {
                 .map_err(|e| Error::Io(e.to_string()))?;
             *h.log_path.lock().unwrap() = Some(path.clone());
             *h.log_file.lock().unwrap() = Some(handle::SessionLogFile::new(file, path.clone()));
-            let _ = self.center.audit.append(
-                ctx,
-                "session_logging_on",
-                Some(&sid),
-                Some(&h.host.name),
-                serde_json::json!({"path": path.to_string_lossy()}),
-                None,
-            );
             Ok(Some(path.to_string_lossy().into_owned()))
         } else {
             // 收口：先冲净 BufWriter 再关；路径一并清（SessionInfo.logging 归假）
@@ -2870,15 +2092,7 @@ impl SessionApi for SessionManager {
                 g.take()
             };
             let path = h.log_path.lock().unwrap().take();
-            if let (Some(_), Some(p)) = (closed, path) {
-                let _ = self.center.audit.append(
-                    ctx,
-                    "session_logging_off",
-                    Some(&sid),
-                    Some(&h.host.name),
-                    serde_json::json!({"path": p.to_string_lossy()}),
-                    None,
-                );
+            if let (Some(_), Some(_p)) = (closed, path) {
                 return Ok(None);
             }
             Ok(None)
@@ -2911,7 +2125,7 @@ impl SessionApi for SessionManager {
         self.center.shell_tx.subscribe()
     }
 
-    async fn close_session(&self, ctx: &Actor, sid: SessionId) -> Result<()> {
+    async fn close_session(&self, _ctx: &Actor, sid: SessionId) -> Result<()> {
         let h = self
             .sessions
             .lock()
@@ -2919,9 +2133,6 @@ impl SessionApi for SessionManager {
             .get(&sid)
             .cloned()
             .ok_or(Error::SessionNotFound)?;
-        if !ctx.is_human() && *h.owner.lock().await == ControlOwner::Human {
-            return Err(Error::ControlTakenByHuman);
-        }
         *h.state.lock().await = SessionState::Closed;
         // 泵代际+1：正在 on_transport_reconnect 重试环里的旧泵醒后即退，
         // 不再对已关闭会话续跑 3 轮重试（只置 Closed 时它要到重试结束才自检）。
@@ -2957,53 +2168,7 @@ impl SessionApi for SessionManager {
         self.sessions.lock().unwrap().remove(&sid);
         // P2-b：触发器引擎清该会话的滚动行缓冲与冷却记录（防缓慢泄漏）
         self.center.triggers.lock().unwrap().drop_session(&sid);
-        // 会话关闭即作废其待决审批卡（T44 复核中-1）：否则 Agent 的 forward 卡在
-        // 会话关闭后仍可被批准，而 transport 层 Local/Dynamic 分支 bind 不查会话
-        // 状态——会造出 forwards_list 已查不到、也无入口可停的僵尸监听（泄漏到进程
-        // 退出）。与接管的作废口径一致，只是触发源是关闭。
-        let voided: Vec<ApprovalId> = {
-            let items = self.center.items.lock().unwrap();
-            items
-                .iter()
-                .filter(|(_, it)| it.session_id == sid && it.status == ApprovalStatus::Pending)
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
-        for id in voided {
-            let it = self.center.items.lock().unwrap().get(&id).cloned();
-            if let Some(mut it) = it {
-                it.status = ApprovalStatus::Voided;
-                let _ = self.center.vault.save_approval(&it);
-                // 内存表同步写回（mark_status 同口径）——同 get().cloned() 只改副本的坑
-                if let Some(slot) = self.center.items.lock().unwrap().get_mut(&id) {
-                    slot.status = ApprovalStatus::Voided;
-                }
-                // 作废必须留痕（五人走查·老周）：卡片凭空消失而审计无对应条目，
-                // 事后无法回答「这张卡为何没了」。与接管的作废口径一致。
-                let _ = self.center.audit.append(
-                    ctx,
-                    "approval_voided",
-                    Some(&sid),
-                    Some(&it.command),
-                    serde_json::json!({"reason": "session_closed", "agent": it.agent_id}),
-                    Some(&id),
-                );
-                let _ = self.center.approvals_tx.send(ApprovalEvent::Updated(it));
-            }
-            // 唤醒等待方（wait_approval 的 Voided 臂即作废返回，Agent 不再空等 120s）
-            if let Some(tx) = self.center.decisions.lock().unwrap().remove(&id) {
-                let _ = tx.send(DecisionMsg::Voided);
-            }
-        }
         self.center.vault.close_session_row(&sid)?;
-        let _ = self.center.audit.append(
-            ctx,
-            "session_closed",
-            Some(&sid),
-            None,
-            serde_json::json!({}),
-            None,
-        );
         Ok(())
     }
 
@@ -3025,31 +2190,15 @@ impl SessionApi for SessionManager {
         opts: ExecOpts,
     ) -> Result<ExecResult> {
         let h = self.get(&sid)?;
-        // Agent 策略刷新（vault → 引擎）
-        if let Actor::Agent { client_id } = ctx {
-            // C9（R43）：协作 admission——停用期间拒绝外部 Agent 执行（副作用前）；
-            // 内置 Agent 由本进程模型配置驱动，不受 MCP 协作门约束。
-            self.center.admit_agent(client_id)?;
-            let policy = self.center.vault.load_policy(client_id);
-            self.center.engine.set_policy(client_id, policy);
-        }
         h.exec(ctx, cmd, opts).await
     }
 
-    async fn cancel_exec(&self, ctx: &Actor, sid: SessionId, exec_id: ExecId) -> Result<()> {
+    async fn cancel_exec(&self, _ctx: &Actor, sid: SessionId, exec_id: ExecId) -> Result<()> {
         let h = self.get(&sid)?;
         let found = h.live_execs.lock().unwrap().get(&exec_id).cloned();
         match found {
             Some(c) => {
                 c.cancel();
-                let _ = self.center.audit.append(
-                    ctx,
-                    "exec_cancel",
-                    Some(&sid),
-                    None,
-                    serde_json::json!({"exec": exec_id}),
-                    None,
-                );
                 Ok(())
             }
             None => Err(Error::InvalidInput("exec not found or finished".into())),
@@ -3139,100 +2288,6 @@ impl SessionApi for SessionManager {
                 }
                 r
             }
-            Actor::Agent { client_id } => {
-                // C9（R43）：协作 admission——停用期间拒绝外部 Agent 键入（副作用前）；
-                // 内置 Agent 不受 MCP 协作门约束。
-                self.center.admit_agent(client_id)?;
-                if *h.owner.lock().await == ControlOwner::Human {
-                    return Err(Error::ControlTakenByHuman);
-                }
-                // 重确认期间 Agent 仅开放 exec 白名单核实（与 exec 同口径，L1 §3.1）
-                if *h.state.lock().await == SessionState::Reconfirming {
-                    return Err(Error::ReconfirmingPending);
-                }
-                // 危险模式门与 exec 同口径（审计 S2）：会话级授权只免**审批**不免
-                // **检查**——首次键序良性不能推及后续任意键序（sudo/su 提示符处
-                // 键入、直接键入 `rm -rf …` 都会绕过 exec 侧 deny 引擎）。
-                // 键序可一次含多行/CR，必须逐行逐段检查，不能只看整串。
-                if let Some(reason) = self.center.engine.deny_reason_any(client_id, keys) {
-                    let _ = self.center.audit.append(
-                        ctx,
-                        "send_keys_denied",
-                        Some(&sid),
-                        Some(keys),
-                        serde_json::json!({"reason": reason}),
-                        None,
-                    );
-                    return Err(Error::ApprovalDenied {
-                        reason: DeniedReason::DangerousPattern,
-                    });
-                }
-                // 会话级授权：一次审批，接管或会话结束失效
-                if !h.send_keys_auth.lock().unwrap().contains(client_id) {
-                    let eval = tinyssh_approval::Evaluation {
-                        verdict: tinyssh_approval::SegmentVerdict::NeedsApproval,
-                        segments: vec![SegmentReport {
-                            segment: format!("send_keys {keys:?}"),
-                            verdict: "pending: 会话级授权（一次审批，本次会话内有效）".into(),
-                        }],
-                    };
-                    let (trace, edited) = h
-                        .wait_approval(
-                            ctx,
-                            client_id,
-                            &"send_keys".to_string(),
-                            &format!("send_keys {keys:?}"),
-                            &eval,
-                            false,
-                            false,
-                            None,
-                            CancellationToken::new(),
-                        )
-                        .await?;
-                    let _ = trace;
-                    // 键序列无法从编辑文本回解（复审②：静默按原文执行 = 审计失真）
-                    SessionManager::reject_edited_approval(
-                        &edited,
-                        &format!("send_keys {keys:?}"),
-                        "send_keys 审批",
-                    )?;
-                    let _ = trace;
-                    // 审批期间可能接管/重连：批准只对批准时的现场有效，现场已变则
-                    // 作废，且不把会话级授权落表（否则后续按键会绕过新现场核实）。
-                    if *h.owner.lock().await == ControlOwner::Human {
-                        return Err(Error::ControlTakenByHuman);
-                    }
-                    if *h.state.lock().await == SessionState::Reconfirming {
-                        return Err(Error::ReconfirmingPending);
-                    }
-                    h.send_keys_auth.lock().unwrap().insert(client_id.clone());
-                    // 授权后本次按键照常执行（逐次写入留痕）
-                }
-                // 人类输入优先：2s 内有人类输入 → 延迟排队
-                let wait = {
-                    let last = *h.last_human_input.lock().await;
-                    match last {
-                        Some(t) => HUMAN_INPUT_PRIORITY_WINDOW
-                            .checked_sub(t.elapsed())
-                            .unwrap_or_default(),
-                        None => std::time::Duration::ZERO,
-                    }
-                };
-                if !wait.is_zero() {
-                    tokio::time::sleep(wait).await;
-                }
-                let _ = self.center.audit.append(
-                    ctx,
-                    "send_keys",
-                    Some(&sid),
-                    Some(keys),
-                    serde_json::json!({}),
-                    None,
-                );
-                h.channel
-                    .write(&charset::encode(h.host.charset, keys))
-                    .await
-            }
         }
     }
 
@@ -3295,52 +2350,7 @@ impl SessionApi for SessionManager {
         }
     }
 
-    async fn set_control(
-        &self,
-        ctx: &Actor,
-        sid: SessionId,
-        owner: ControlOwner,
-        opts: ControlOpts,
-    ) -> Result<TakeoverReport> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
-        let h = self.get(&sid)?;
-        match owner {
-            ControlOwner::Human => h.takeover(opts).await,
-            ControlOwner::Agent => h.handback().await,
-        }
-    }
-
-    /// C2（DC2.2）：首次委托——人类把会话交 Agent 并附目标。内部走既有 handback
-    /// 受控转换（接管/作废语义不变）+ 独立审计 session_delegated；取消对话框不产生
-    /// 任何调用（无 cancel 路径依赖）。仅 Human 可调。
-    async fn delegate_session(
-        &self,
-        ctx: &Actor,
-        sid: SessionId,
-        goal: Option<String>,
-    ) -> Result<()> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
-        let h = self.get(&sid)?;
-        h.handback().await?;
-        if let Some(g) = &goal {
-            *h.goal.lock().unwrap() = Some(g.clone());
-        }
-        let _ = self.center.audit.append(
-            ctx,
-            "session_delegated",
-            Some(&sid),
-            None,
-            serde_json::json!({"goal_present": goal.is_some()}),
-            None,
-        );
-        Ok(())
-    }
-
-    /// C3（DC3.3）：能力只读快照，任何 Actor 可查。
+    /// C3（DC3.3）：能力只读快照。
     async fn shell_capability(&self, _ctx: &Actor, sid: SessionId) -> Result<ShellCapability> {
         let h = self.get(&sid)?;
         let s = h.screen.lock().await;
@@ -3360,32 +2370,16 @@ impl SessionApi for SessionManager {
         remote: &str,
         collision: Option<CollisionDecision>,
     ) -> Result<TransferHandle> {
-        // ③ 记录发起（actor 在手）；结局由 transfer_finish 另记（按 transfer id 关联）
-        let r = self
-            .transfer(
-                ctx,
-                sid.clone(),
-                local.to_path_buf(),
-                remote.to_string(),
-                true,
-                collision,
-                None,
-            )
-            .await;
-        let (status, err) = record_outcome(&r);
-        if let Ok(h) = self.get(&sid) {
-            h.record_action(
-                ctx,
-                tinyssh_records::RecordKind::Transfer,
-                &format!("upload {} → {}", local.display(), remote),
-                status,
-                None,
-                None,
-                None,
-                serde_json::json!({ "transfer": r.as_ref().ok().map(|h| h.id.clone()), "error": err }),
-            );
-        }
-        r
+        self.transfer(
+            ctx,
+            sid,
+            local.to_path_buf(),
+            remote.to_string(),
+            true,
+            collision,
+            None,
+        )
+        .await
     }
 
     async fn download(
@@ -3396,37 +2390,22 @@ impl SessionApi for SessionManager {
         local: &Path,
         collision: Option<CollisionDecision>,
     ) -> Result<TransferHandle> {
-        let r = self
-            .transfer(
-                ctx,
-                sid.clone(),
-                local.to_path_buf(),
-                remote.to_string(),
-                false,
-                collision,
-                None,
-            )
-            .await;
-        let (status, err) = record_outcome(&r);
-        if let Ok(h) = self.get(&sid) {
-            h.record_action(
-                ctx,
-                tinyssh_records::RecordKind::Transfer,
-                &format!("download {} → {}", remote, local.display()),
-                status,
-                None,
-                None,
-                None,
-                serde_json::json!({ "transfer": r.as_ref().ok().map(|h| h.id.clone()), "error": err }),
-            );
-        }
-        r
+        self.transfer(
+            ctx,
+            sid,
+            local.to_path_buf(),
+            remote.to_string(),
+            false,
+            collision,
+            None,
+        )
+        .await
     }
 
     async fn cancel_transfer(&self, _ctx: &Actor, t: TransferId) -> Result<()> {
         // 取句柄：终态幂等返回（重复点取消/晚到取消无害）；进行中 → Cancelling 可见
         // 再置位 token（传输循环尽快返回 Cancelled，终态由任务收尾统一落账）。
-        let (cancel, sid) = {
+        let (cancel, _sid) = {
             let reg = self.transfers.lock().unwrap();
             let e = reg
                 .get(&t)
@@ -3436,14 +2415,6 @@ impl SessionApi for SessionManager {
             }
             (e.cancel.clone(), e.task.session_id.clone())
         };
-        let _ = self.center.audit.append(
-            &Actor::Human,
-            "transfer_cancel",
-            Some(&sid),
-            None,
-            serde_json::json!({ "transfer": t }),
-            None,
-        );
         self.transfer_apply(&t, |task| {
             if !task.status.is_terminal() {
                 task.status = TransferStatus::Cancelling;
@@ -3503,14 +2474,6 @@ impl SessionApi for SessionManager {
             let _ = self.transfer_tx.send(e.task.clone());
             (e.task.clone(), tx)
         };
-        let _ = self.center.audit.append(
-            &Actor::Human,
-            "transfer_decision",
-            Some(&snapshot.session_id),
-            Some(&snapshot.dest),
-            serde_json::json!({ "transfer": t, "decision": decision }),
-            None,
-        );
         // 投递失败=等待端已消失（取消竞窗）：任务终态已落，本次提交按过期处置
         if tx.send(decision).is_err() {
             return Err(Error::StaleDecision {
@@ -3533,7 +2496,7 @@ impl SessionApi for SessionManager {
                 .ok_or(Error::InvalidInput("transfer not found".into()))?;
             return Err(Error::InvalidTransferState { task_id: t, state });
         }
-        let sid = {
+        let _sid = {
             let mut reg = self.transfers.lock().unwrap();
             let e = reg
                 .get_mut(&t)
@@ -3544,14 +2507,6 @@ impl SessionApi for SessionManager {
             e.decision_tx.take(); // 等待端收到通道关闭 → 作废收尾
             e.task.session_id.clone()
         };
-        let _ = self.center.audit.append(
-            &Actor::Human,
-            "transfer_decision_rejected",
-            Some(&sid),
-            None,
-            serde_json::json!({ "transfer": t }),
-            None,
-        );
         Ok(())
     }
 
@@ -3600,14 +2555,6 @@ impl SessionApi for SessionManager {
                     task.finished_at = Some(now);
                 }
             });
-            let _ = self.center.audit.append(
-                &Actor::Human,
-                "transfer_outcome_verified",
-                Some(&sid),
-                None,
-                serde_json::json!({ "transfer": t, "verified": true }),
-                None,
-            );
             // 十轮：已确认提交 → temp 冗余可清（与重启恢复 Succeeded{verified} 同
             // 口径）——上传=远端 temp（会话在场才清）；下载=本地 temp。顺带清重启
             // 登记的旧 temp。
@@ -3621,15 +2568,7 @@ impl SessionApi for SessionManager {
                     .map(|e| e.task.clone());
                 if let Some(task) = task {
                     if let Some(temp) = Self::remote_temp_of(&h, &task).await {
-                        if let Err(e) = h.channel.remove_file(&temp).await {
-                            let _ = self.center.audit.append(
-                                &Actor::Human,
-                                "transfer_temp_clean_failed",
-                                Some(&sid),
-                                Some(&temp),
-                                serde_json::json!({"transfer": t, "error": e.to_string()}),
-                                None,
-                            );
+                        if let Err(_e) = h.channel.remove_file(&temp).await {
                         }
                     } else if task.kind == TransferKind::Download {
                         Self::cleanup_local_temp(&task);
@@ -3651,14 +2590,6 @@ impl SessionApi for SessionManager {
                     let _ = self.transfer_tx.send(snapshot.clone());
                 }
             }
-            let _ = self.center.audit.append(
-                &Actor::Human,
-                "transfer_outcome_reverify",
-                Some(&sid),
-                None,
-                serde_json::json!({ "transfer": t, "verified": false }),
-                None,
-            );
         }
         let reg = self.transfers.lock().unwrap();
         reg.get(&t)
@@ -3714,14 +2645,6 @@ impl SessionApi for SessionManager {
         let h = self.get(&sid)?;
         let st = h.channel.stat_entry(&path).await?;
         if !ctx.is_human() {
-            let _ = self.center.audit.append(
-                ctx,
-                "sftp_stat",
-                Some(&sid),
-                Some(&path),
-                serde_json::json!({ "remote": path }),
-                None,
-            );
         }
         Ok(st)
     }
@@ -3741,14 +2664,6 @@ impl SessionApi for SessionManager {
         } else {
             h.channel.remove_file(&path).await
         };
-        let _ = self.center.audit.append(
-            ctx,
-            "sftp_delete",
-            Some(&sid),
-            Some(&path),
-            serde_json::json!({ "path": path, "is_dir": is_dir, "ok": r.is_ok() }),
-            None,
-        );
         r
     }
 
@@ -3778,14 +2693,6 @@ impl SessionApi for SessionManager {
         }
         let to = join_path_segment(dir, sep, n);
         let r = h.channel.rename_entry(trimmed, &to).await;
-        let _ = self.center.audit.append(
-            ctx,
-            "sftp_rename",
-            Some(&sid),
-            Some(trimmed),
-            serde_json::json!({ "from": trimmed, "to": to, "ok": r.is_ok() }),
-            None,
-        );
         r
     }
 
@@ -3829,14 +2736,6 @@ impl SessionApi for SessionManager {
             format!("{base}{sep}{n}")
         };
         let r = h.channel.make_dir(&to).await;
-        let _ = self.center.audit.append(
-            ctx,
-            "sftp_mkdir",
-            Some(&sid),
-            Some(&to),
-            serde_json::json!({ "path": to, "ok": r.is_ok() }),
-            None,
-        );
         r
     }
 
@@ -3849,383 +2748,21 @@ impl SessionApi for SessionManager {
 
     async fn start_forward(
         &self,
-        ctx: &Actor,
+        _ctx: &Actor,
         sid: SessionId,
         spec: ForwardSpec,
     ) -> Result<ForwardId> {
         let h = self.get(&sid)?;
-        // 审计可核对性（复核低-5）：forward_start 事件挂 approval_id（与 exec 同款）；
-        // 人类直建时为 None
-        let mut approval_id: Option<String> = None;
-        if let Actor::Agent { client_id } = ctx {
-            // C9（R43）：协作 admission——停用期间拒绝外部 Agent 新开隧道（副作用前）；
-            // 内置 Agent 不受 MCP 协作门约束。
-            self.center.admit_agent(client_id)?;
-            // 接管期间 Agent 不得新开隧道（复核低-6，与 exec 的 ControlTakenByHuman 同语义）
-            if *h.owner.lock().await == ControlOwner::Human {
-                return Err(Error::ControlTakenByHuman);
-            }
-            // Agent 建隧道 = 网络暴露面（T44 V1 收口）：与 exec/传输同款逐段审批，
-            // 单段即转发描述本身；拒绝/超时/接管作废由 wait_approval 语义统一处理
-            let desc = SessionManager::forward_desc(&spec);
-            let eval = tinyssh_approval::Evaluation {
-                verdict: tinyssh_approval::SegmentVerdict::NeedsApproval,
-                segments: vec![SegmentReport {
-                    segment: desc.clone(),
-                    verdict: "pending: 端口转发（建立网络隧道）".into(),
-                }],
-            };
-            let (trace, edited) = h
-                .wait_approval(
-                    ctx,
-                    client_id,
-                    &"forward_start".to_string(),
-                    &desc,
-                    &eval,
-                    false,
-                    false,
-                    None,
-                    CancellationToken::new(),
-                )
-                .await?;
-            approval_id = trace.approval_id;
-            // 编辑后批准不支持（复核中-2，复审②统一拦截）：ForwardSpec 无法从人类
-            // 编辑后的中文描述回解——出现编辑即拒绝，审计不会出现「记了 edited、
-            // 实建原始」的失真
-            SessionManager::reject_edited_approval(&edited, &desc, "端口转发审批")?;
-            // 审批等待期间会话被关闭的极窄竞窗（复核中-1 双保险；主修在 close_session
-            // 作废待决卡）：close 与 decide 并发时卡已生效、bind 仍会执行——此处复查
-            if !self.sessions.lock().unwrap().contains_key(&sid) {
-                return Err(Error::SessionNotFound);
-            }
-        }
-        let fid = h.channel.start_forward(spec.clone()).await?;
-        let _ = h.center.audit.append(
-            ctx,
-            "forward_start",
-            Some(&sid),
-            None,
-            serde_json::json!({ "forward": fid, "spec": spec }),
-            approval_id.as_deref(),
-        );
-        Ok(fid)
+        h.channel.start_forward(spec).await
     }
 
-    async fn stop_forward(&self, ctx: &Actor, sid: SessionId, fid: ForwardId) -> Result<()> {
+    async fn stop_forward(&self, _ctx: &Actor, sid: SessionId, fid: ForwardId) -> Result<()> {
         let h = self.get(&sid)?;
-        let mut approval_id: Option<String> = None;
-        if let Actor::Agent { client_id } = ctx {
-            // C9（R43）：协作 admission——停用期间拒绝外部 Agent 转发调用（含停止）；
-            // 内置 Agent 不受 MCP 协作门约束。
-            self.center.admit_agent(client_id)?;
-            // 接管期间 Agent 不得停隧道（复核低-6；停隧道可能断生产链路，人类主权）
-            if *h.owner.lock().await == ControlOwner::Human {
-                return Err(Error::ControlTakenByHuman);
-            }
-            // 停隧道可能断生产链路：Agent 同样走审批（人类停转发放行，风险自担）。
-            // 卡面 command 加「停止」前缀（复核低-5）：与建卡的 desc 同源文本在
-            // 审批时间线上不可区分建/停
-            let current = h.channel.list_forwards().await?;
-            let desc = match current.iter().find(|f| f.id == fid) {
-                Some(f) => format!("停止 {}", SessionManager::forward_desc(&f.spec)),
-                None => format!("停止端口转发 {fid}"),
-            };
-            let eval = tinyssh_approval::Evaluation {
-                verdict: tinyssh_approval::SegmentVerdict::NeedsApproval,
-                segments: vec![SegmentReport {
-                    segment: desc.clone(),
-                    verdict: "pending: 停止端口转发（可能中断链路）".into(),
-                }],
-            };
-            let (trace, edited) = h
-                .wait_approval(
-                    ctx,
-                    client_id,
-                    &"forward_stop".to_string(),
-                    &desc,
-                    &eval,
-                    false,
-                    false,
-                    None,
-                    CancellationToken::new(),
-                )
-                .await?;
-            approval_id = trace.approval_id;
-            SessionManager::reject_edited_approval(&edited, &desc, "停止端口转发审批")?;
-        }
-        h.channel.stop_forward(&fid).await?;
-        let _ = h.center.audit.append(
-            ctx,
-            "forward_stop",
-            Some(&sid),
-            None,
-            serde_json::json!({ "forward": fid }),
-            approval_id.as_deref(),
-        );
-        Ok(())
-    }
-
-    // ---- 审批 ----
-    async fn list_approvals(&self, _ctx: &Actor, f: ApprovalFilter) -> Result<Vec<ApprovalItem>> {
-        // R42（§6.7）「可用目的」按会话**当前**目标投影：人类在请求之后补写任务目标，
-        // 复核时也应看得到（目的缺失就是缺失，不拿旧快照冒充当前意图）。
-        let goals: HashMap<SessionId, Option<String>> = self
-            .sessions
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(sid, h)| (sid.clone(), h.goal.lock().unwrap().clone()))
-            .collect();
-        let items = self.center.items.lock().unwrap();
-        Ok(items
-            .values()
-            .filter(|it| {
-                f.session_id
-                    .as_ref()
-                    .map(|s| &it.session_id == s)
-                    .unwrap_or(true)
-                    && f.agent_id
-                        .as_ref()
-                        .map(|a| &it.agent_id == a)
-                        .unwrap_or(true)
-                    && (!f.pending_only || it.status == ApprovalStatus::Pending)
-            })
-            .map(|it| {
-                let mut out = it.clone();
-                // 严格按会话**当前**目标投影：会话已不在列表（已关闭）则无当前目标 → 明确缺失，
-                // 不拿创建期快照冒充当前意图。
-                out.purpose = goals.get(&it.session_id).cloned().flatten();
-                out
-            })
-            .collect())
-    }
-
-    fn subscribe_approvals(&self) -> broadcast::Receiver<ApprovalEvent> {
-        self.center.approvals_tx.subscribe()
+        h.channel.stop_forward(&fid).await
     }
 
     fn subscribe_forwards(&self) -> broadcast::Receiver<session_api::ForwardEvent> {
         self.center.forwards_tx.subscribe()
-    }
-
-    async fn decide_approval(&self, ctx: &Actor, id: ApprovalId, d: Decision) -> Result<()> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
-        let status = self.center.vault.approval_status(&id)?;
-        if matches!(status, Some(ApprovalStatus::Voided)) {
-            return Err(Error::InvalidInput(
-                "审批已作废（接管或会话关闭），不可再生效".into(),
-            ));
-        }
-        let tx = self.center.decisions.lock().unwrap().remove(&id);
-        match tx {
-            Some(tx) => {
-                // 审计必须自证「实际放行了什么」：编辑后批准以 edited 文本为准，
-                // 否则时间线上只有「审批决定」四个字，追责时无从核对（PV R1）。
-                let item = self.center.items.lock().unwrap().get(&id).cloned();
-                let (sid, cmd, decision_key) = match &d {
-                    Decision::Approve => (
-                        item.as_ref().map(|i| i.session_id.clone()),
-                        item.as_ref().map(|i| i.command.clone()),
-                        "approve",
-                    ),
-                    Decision::ApproveEdited(c) => (
-                        item.as_ref().map(|i| i.session_id.clone()),
-                        Some(c.clone()),
-                        "approve_edited",
-                    ),
-                    // 拒绝同样自证「拒的是什么」：审计留痕对称（五人走查·陈工）——
-                    // 只有批准带命令全文而拒绝不带，追责时无法核对被拒内容
-                    Decision::Deny => (
-                        item.as_ref().map(|i| i.session_id.clone()),
-                        item.as_ref().map(|i| i.command.clone()),
-                        "deny",
-                    ),
-                };
-                let _ = self.center.audit.append(
-                    ctx,
-                    "approval_decision",
-                    sid.as_deref(),
-                    cmd.as_deref(),
-                    serde_json::json!({"decision": decision_key}),
-                    Some(&id),
-                );
-                tx.send(DecisionMsg::Decide(d))
-                    .map_err(|_| Error::Storage("decision receiver dropped".into()))
-            }
-            None => Err(Error::InvalidInput(
-                "no pending approval with this id".into(),
-            )),
-        }
-    }
-
-    /// 「批准并记住」（审批减摩擦①）：只写 vault 策略，不动卡、不发决定——
-    /// 决定仍走 decide_approval。策略在 Agent 下次 exec 时由 exec 入口刷新进引擎，
-    /// 因此这里无需触碰 ApprovalEngine。
-    async fn remember_approval(
-        &self,
-        ctx: &Actor,
-        id: ApprovalId,
-        scope: RememberScope,
-    ) -> Result<Vec<String>> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
-        let item = self.center.items.lock().unwrap().get(&id).cloned();
-        let item = item.ok_or_else(|| Error::InvalidInput("no such approval".into()))?;
-        let scope_tag = match &scope {
-            RememberScope::Ttl { minutes } => format!("ttl_{minutes}m"),
-            RememberScope::Persistent { .. } => "persistent".to_string(),
-        };
-        let mut written = Vec::new();
-        match scope {
-            RememberScope::Ttl { minutes } => {
-                let minutes = minutes.clamp(1, 24 * 60);
-                // 只记未命中段（已命中 allow/TTL 的段重复记忆是噪音）；空报告退整条命令
-                let segs: Vec<String> = if item.segment_report.is_empty() {
-                    vec![item.command.trim().to_string()]
-                } else {
-                    item.segment_report
-                        .iter()
-                        .filter(|s| s.verdict.starts_with("pending:"))
-                        .map(|s| s.segment.clone())
-                        .collect()
-                };
-                if segs.is_empty() {
-                    return Err(Error::InvalidInput(
-                        "卡上没有待审段（全部已命中放行规则），无需记忆".into(),
-                    ));
-                }
-                let expires = chrono::Utc::now() + chrono::Duration::minutes(i64::from(minutes));
-                for seg in segs {
-                    self.center
-                        .vault
-                        .add_ttl_window(&item.agent_id, &seg, expires)?;
-                    written.push(seg);
-                }
-            }
-            RememberScope::Persistent { pattern } => {
-                let pattern = pattern.trim();
-                if pattern.is_empty() || pattern.len() > 512 {
-                    return Err(Error::InvalidInput("pattern 为空或超长（>512）".into()));
-                }
-                self.center
-                    .vault
-                    .add_allow_pattern(&item.agent_id, pattern, "审批卡快捷放行")?;
-                written.push(pattern.to_string());
-            }
-        }
-        let _ = self.center.audit.append(
-            ctx,
-            "approval_remember",
-            Some(&item.session_id),
-            Some(&item.command),
-            serde_json::json!({"scope": scope_tag, "patterns": written}),
-            Some(&id),
-        );
-        Ok(written)
-    }
-
-    // ---- 执行记录（③）----
-
-    async fn query_records(
-        &self,
-        ctx: &Actor,
-        mut f: tinyssh_records::RecordFilter,
-    ) -> Result<Vec<tinyssh_records::RecordEvent>> {
-        // 权限边界在查询面强制：Agent 恒只见自己的记录（不信任调用方传的过滤）
-        if let Actor::Agent { client_id } = ctx {
-            f.agent_id = Some(client_id.clone());
-        }
-        self.center
-            .records
-            .query(&f)
-            .map_err(|e| Error::Storage(format!("records query: {e}")))
-    }
-
-    async fn export_records(
-        &self,
-        ctx: &Actor,
-        f: tinyssh_records::RecordFilter,
-        to: &Path,
-    ) -> Result<u64> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
-        let n = self
-            .center
-            .records
-            .export_jsonl(&f, to)
-            .map_err(|e| Error::Storage(format!("records export: {e}")))?;
-        // 明文导出是敏感动作：审计留痕（导到哪、导了多少、按什么过滤）
-        let _ = self.center.audit.append(
-            ctx,
-            "records_export",
-            None,
-            None,
-            serde_json::json!({
-                "to": to.display().to_string(),
-                "count": n,
-                "agent_id": f.agent_id,
-                "kind": f.kind,
-            }),
-            None,
-        );
-        Ok(n)
-    }
-
-    // ---- 自主模式（②）----
-
-    async fn set_autonomy(
-        &self,
-        ctx: &Actor,
-        agent_id: AgentClientId,
-        enable: bool,
-        ttl_minutes: Option<u32>,
-    ) -> Result<()> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
-        let mut g = self.center.autonomy.lock().unwrap();
-        if enable {
-            let expires = ttl_minutes.map(|m| {
-                let m = m.clamp(1, 24 * 60);
-                chrono::Utc::now() + chrono::Duration::minutes(i64::from(m))
-            });
-            g.insert(agent_id.clone(), expires);
-        } else {
-            g.remove(&agent_id);
-        }
-        drop(g);
-        // 审批模型变更必须留痕（谁何时给的/收了什么权限）
-        let _ = self.center.audit.append(
-            ctx,
-            "autonomy_set",
-            None,
-            None,
-            serde_json::json!({"agent": agent_id, "enable": enable, "ttl_minutes": ttl_minutes}),
-            None,
-        );
-        Ok(())
-    }
-
-    async fn autonomy_list(&self, ctx: &Actor) -> Result<Vec<AutonomyGrant>> {
-        let g = self.center.autonomy.lock().unwrap();
-        let now = chrono::Utc::now();
-        let mut out: Vec<AutonomyGrant> = g
-            .iter()
-            .filter(|(_, exp)| exp.map_or(true, |e| e > now))
-            .map(|(a, e)| AutonomyGrant {
-                agent_id: a.clone(),
-                expires_at: *e,
-            })
-            .collect();
-        drop(g);
-        if let Actor::Agent { client_id } = ctx {
-            out.retain(|gr| &gr.agent_id == client_id);
-        }
-        Ok(out)
     }
 
     // ---- 主机指纹门（路线图⑤ TOFU）----
@@ -4244,20 +2781,13 @@ impl SessionApi for SessionManager {
         self.center.hk_tx.subscribe()
     }
 
-    async fn decide_host_key(&self, ctx: &Actor, id: &str, accept: bool) -> Result<()> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
+    async fn decide_host_key(&self, _ctx: &Actor, id: &str, accept: bool) -> Result<()> {
         let tx = self.center.hk_decisions.lock().unwrap().remove(id);
         let item = self.center.hk_pending.lock().unwrap().remove(id);
         match (tx, item) {
-            (Some(tx), Some(item)) => {
-                let _ = self.center.audit.append(
-                    ctx, "host_key_decision", None, Some(&item.host_name),
-                    serde_json::json!({"accept": accept, "issue": format!("{:?}", item.issue), "fingerprint": item.fingerprint}), None);
-                tx.send(accept)
-                    .map_err(|_| Error::Storage("host key gate receiver dropped".into()))
-            }
+            (Some(tx), Some(_item)) => tx
+                .send(accept)
+                .map_err(|_| Error::Storage("host key gate receiver dropped".into())),
             _ => Err(Error::InvalidInput(
                 "no pending host key with this id".into(),
             )),
@@ -4280,27 +2810,15 @@ impl SessionApi for SessionManager {
         self.center.ap_tx.subscribe()
     }
 
-    async fn answer_auth_prompt(&self, ctx: &Actor, id: &str, answer: &str) -> Result<()> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
-        let (item, tx) = self
+    async fn answer_auth_prompt(&self, _ctx: &Actor, id: &str, answer: &str) -> Result<()> {
+        let (_item, tx) = self
             .center
             .ap_pending
             .lock()
             .unwrap()
             .remove(id)
             .ok_or_else(|| Error::InvalidInput("no pending auth prompt with this id".into()))?;
-        // 空串 = 取消：oneshot 关闭让 gate 返回 None；非空送应答
         if answer.is_empty() {
-            let _ = self.center.audit.append(
-                ctx,
-                "auth_prompt_answered",
-                None,
-                Some(&item.host_name),
-                serde_json::json!({"id": item.id, "cancelled": true}),
-                None,
-            );
             drop(tx);
             Ok(())
         } else {
@@ -4309,23 +2827,13 @@ impl SessionApi for SessionManager {
         }
     }
 
-    // ---- 审计 ----
-    async fn query_audit(&self, _ctx: &Actor, f: AuditFilter) -> Result<AuditPage> {
-        self.center.audit.query(&f)
-    }
-
-    async fn export_audit(&self, _ctx: &Actor, f: AuditFilter, to: &Path) -> Result<()> {
-        self.center.audit.export(&f, to)?;
-        Ok(())
-    }
-
-    // ---- 简报 ----
-    async fn get_session_brief(&self, _ctx: &Actor, sid: SessionId) -> Result<SessionBrief> {
+    // ---- 会话当前工作目录 ----
+    async fn session_cwd(&self, _ctx: &Actor, sid: SessionId) -> Result<Option<String>> {
         let h = self.get(&sid)?;
-        Ok(brief::compute(&h).await)
+        Ok(h.current_cwd().await)
     }
 
-    // ---- 命令块（FR-10 V2 / P1-b：块面板与交接引用块的数据面）----
+    // ---- 命令块（FR-10 V2 / P1-b）----
     async fn read_blocks(
         &self,
         _ctx: &Actor,
@@ -4334,7 +2842,6 @@ impl SessionApi for SessionManager {
     ) -> Result<Vec<BlockInfo>> {
         let h = self.get(&sid)?;
         let s = h.screen.lock().await;
-        // 上限截断：面板/交接用不到更多；200 条天花板防误传大值拖序列化
         let n = limit.clamp(1, 200) as usize;
         Ok(s.blocks
             .last_blocks(n)
@@ -4346,19 +2853,14 @@ impl SessionApi for SessionManager {
                 exit_code: b.exit_code,
                 source: b.source.describe(),
                 exec_id: b.exec_id.clone(),
-                // 块输出文本（采集窗在 term-core Screen 内已保尾 8KB，这里直通；
-                // 空串 = 无输出源/空输出，如实透传不虚构）
                 output: b.output.clone(),
                 output_truncated: b.output_truncated,
             })
             .collect())
     }
 
-    // ---- P2-b 输出触发器（人类专属：规则能自动请求键序发送，Agent 无权）----
-    async fn read_triggers(&self, ctx: &Actor) -> Result<Vec<TriggerRule>> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
+    // ---- P2-b 输出触发器（通知型规则）----
+    async fn read_triggers(&self, _ctx: &Actor) -> Result<Vec<TriggerRule>> {
         match self
             .center
             .vault
@@ -4372,232 +2874,16 @@ impl SessionApi for SessionManager {
 
     async fn save_triggers(
         &self,
-        ctx: &Actor,
+        _ctx: &Actor,
         rules: Vec<TriggerRule>,
     ) -> Result<Vec<TriggerRule>> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
-        // 校验+归一+编译快照热更（任一规则非法即整体拒绝，旧快照不动）
         let norm = self.center.triggers.lock().unwrap().set_rules(rules)?;
         self.center.vault.set_setting(
             session_api::TRIGGERS_KV_KEY,
             &serde_json::to_string(&norm)
                 .map_err(|e| Error::Storage(format!("serialize triggers: {e}")))?,
         )?;
-        let _ = self.center.audit.append(
-            ctx,
-            "triggers_saved",
-            None,
-            None,
-            serde_json::json!({
-                "count": norm.len(),
-                "send_actions": norm.iter().filter(|r| r.action == TriggerAction::SendKeys).count(),
-            }),
-            None,
-        );
         Ok(norm)
-    }
-
-    // ---- 任务目标/交接留言（R9：人类→Agent 委托入口）----
-    async fn set_session_goal(
-        &self,
-        ctx: &Actor,
-        sid: SessionId,
-        goal: Option<String>,
-    ) -> Result<()> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
-        let h = self.get(&sid)?;
-        // 空串归一 None（清除语义）
-        let goal = goal.and_then(|g| {
-            let t = g.trim().to_string();
-            if t.is_empty() {
-                None
-            } else {
-                Some(t)
-            }
-        });
-        *h.goal.lock().unwrap() = goal.clone();
-        let _ = self.center.audit.append(
-            ctx,
-            "goal_set",
-            Some(&sid),
-            goal.as_deref(),
-            serde_json::json!({ "cleared": goal.is_none() }),
-            None,
-        );
-        h.note_transition(match &goal {
-            Some(_) => "人类更新任务目标（Agent 读简报可见）",
-            None => "人类清除任务目标",
-        })
-        .await;
-        Ok(())
-    }
-
-    // ---- C9（R43）协作启用生命周期 ----
-    async fn collab_status(&self, ctx: &Actor) -> Result<CollabStatus> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
-        let (state, generation) = {
-            let g = self.center.collab.lock().unwrap();
-            (g.state, g.generation)
-        };
-        let configured_agents = self
-            .center
-            .vault
-            .list_agents()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(_, _, revoked)| revoked.is_none())
-            .count();
-        let pending = {
-            let items = self.center.items.lock().unwrap();
-            items
-                .values()
-                .filter(|it| it.status == ApprovalStatus::Pending)
-                .count()
-        };
-        let agent_owned = self.count_agent_owned().await;
-        Ok(CollabStatus {
-            state,
-            generation,
-            configured_agents,
-            active_requests: pending + agent_owned,
-            // 仅 Enabled 才对外播报端点地址；停用/停用中/停用失败一律空串
-            //（不让「未启动」被误读为可用监听）。
-            endpoint: if state == CollabState::Enabled {
-                self.mcp_endpoint()
-            } else {
-                String::new()
-            },
-        })
-    }
-
-    async fn collab_disable_preview(&self, ctx: &Actor) -> Result<DisableImpact> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
-        let pending = {
-            let items = self.center.items.lock().unwrap();
-            items
-                .values()
-                .filter(|it| it.status == ApprovalStatus::Pending)
-                .count()
-        };
-        let configured_agents = self
-            .center
-            .vault
-            .list_agents()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(_, _, revoked)| revoked.is_none())
-            .count();
-        Ok(DisableImpact {
-            agent_owned_sessions: self.count_agent_owned().await,
-            pending_approvals: pending,
-            configured_agents,
-        })
-    }
-
-    async fn collab_disable(&self, ctx: &Actor) -> Result<DisableReport> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
-        // 1. 原子封 admission + 递增代次（先封新请求，再收敛存量——不等待逐个接管）
-        let gen = {
-            let mut g = self.center.collab.lock().unwrap();
-            if g.state == CollabState::Disabled {
-                return Ok(DisableReport::default());
-            }
-            g.state = CollabState::Disabling;
-            g.generation += 1;
-            g.generation
-        };
-        // 2. 作废全部尚未开始的请求（含无 session 的 create_session、已批准未执行、
-        //    排队传输/转发），留痕且不可复活
-        let voided = self.void_all_pending("collab_disabled");
-        // 3. 所有 Agent 持有会话转回 Human（不停止运行中任务）
-        let converted = self.convert_agent_sessions_to_human().await;
-        // 4. 持久化期望态=关闭（重启后仍停用）
-        let _ = self.center.vault.set_collab_enabled(false);
-        let _ = self.center.audit.append(
-            ctx,
-            "collab_disabled",
-            None,
-            None,
-            serde_json::json!({"generation": gen, "voided": voided, "converted": converted}),
-            None,
-        );
-        Ok(DisableReport {
-            voided_approvals: voided,
-            converted_sessions: converted,
-        })
-    }
-
-    async fn collab_mark_endpoint_stopped(&self, ctx: &Actor) -> Result<()> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
-        let mut g = self.center.collab.lock().unwrap();
-        if g.state == CollabState::Disabling {
-            g.state = CollabState::Disabled;
-        }
-        Ok(())
-    }
-
-    async fn collab_mark_disable_failed(&self, ctx: &Actor, reason: String) -> Result<()> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
-        {
-            let mut g = self.center.collab.lock().unwrap();
-            if g.state == CollabState::Disabling {
-                g.state = CollabState::DisableFailed;
-            }
-        }
-        let _ = self.center.audit.append(
-            ctx,
-            "collab_disable_failed",
-            None,
-            None,
-            serde_json::json!({"reason": reason}),
-            None,
-        );
-        Ok(())
-    }
-
-    async fn collab_enable(&self, ctx: &Actor) -> Result<()> {
-        if !ctx.is_human() {
-            return Err(Error::InvalidActor);
-        }
-        {
-            let mut g = self.center.collab.lock().unwrap();
-            if g.state == CollabState::Enabled {
-                return Ok(());
-            }
-            // 仅当旧停用处理已收敛（Disabled）方可重开；Disabling（收敛中）与
-            // DisableFailed（收敛失败）都**未收敛**，不得重开——§9「由核心确认旧
-            // 停用处理已收敛再重新开启 gate」。DisableFailed 请先「重试停用收敛」
-            // （再次 collab_disable），收敛为 Disabled 后再启用。
-            if g.state != CollabState::Disabled {
-                return Err(Error::InvalidInput("停用处理尚未收敛，无法重新启用".into()));
-            }
-            g.state = CollabState::Enabled;
-            g.generation += 1;
-        }
-        let _ = self.center.vault.set_collab_enabled(true);
-        let _ = self.center.audit.append(
-            ctx,
-            "collab_enabled",
-            None,
-            None,
-            serde_json::json!({}),
-            None,
-        );
-        Ok(())
     }
 }
 
@@ -4771,14 +3057,6 @@ impl SessionManager {
             h.emit_state(SessionState::Reconfirming, None, None, None)
                 .await;
         }
-        let _ = self.center.audit.append(
-            &Actor::Human,
-            "session_reconnect",
-            Some(sid),
-            None,
-            serde_json::json!({}),
-            None,
-        );
         Ok(())
     }
 
@@ -4789,14 +3067,6 @@ impl SessionManager {
         let h = self.get(sid)?;
         h.retry_stop
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let _ = self.center.audit.append(
-            &Actor::Human,
-            "session_reconnect_stop",
-            Some(sid),
-            None,
-            serde_json::json!({}),
-            None,
-        );
         Ok(())
     }
 
@@ -5599,14 +3869,6 @@ impl SessionManager {
                 if rc == "0" {
                     // 审计与 tmux_attach 同级对齐（创建是一次远端变更动作；demo
                     // 镜像早就有此事件——审计对账口径一致）
-                    let _ = self.center.audit.append(
-                        &Actor::Human,
-                        "tmux_session_create",
-                        Some(sid),
-                        Some(name.as_str()),
-                        serde_json::json!({}),
-                        None,
-                    );
                     Ok(())
                 } else {
                     Err(Error::InvalidInput(if rc.is_empty() {
@@ -5944,14 +4206,6 @@ impl SessionManager {
                 v.bound = None;
             }
         }
-        let _ = self.center.audit.append(
-            &Actor::Human,
-            "tmux_restore",
-            Some(sid),
-            target.as_ref().map(|t| t.name.as_str()),
-            serde_json::json!({ "sessions": status.sessions.len() }),
-            None,
-        );
         Ok(session_api::TmuxRestorePlan {
             sessions: status.sessions,
             target,
@@ -6526,7 +4780,7 @@ impl SessionManager {
                 // 已在目标上（含用户在 tmux 里自己切过来的）：记录对齐事实即无事可做
                 let fact = Self::tmux_client_fact(&h, c);
                 let out = Self::tmux_landed(&h, &fact);
-                self.tmux_audit_attach(sid, &out, auto);
+                let _ = auto;
                 return Ok(out);
             }
         }
@@ -6569,19 +4823,8 @@ impl SessionManager {
                     .await?
             }
         };
-        self.tmux_audit_attach(sid, &out, auto);
+        let _ = auto;
         Ok(out)
-    }
-
-    fn tmux_audit_attach(&self, sid: &str, out: &session_api::TmuxAttachOutcome, auto: bool) {
-        let _ = self.center.audit.append(
-            &Actor::Human,
-            "tmux_attach",
-            Some(sid),
-            Some(out.session.as_str()),
-            serde_json::json!({ "auto": auto, "confirmed": out.confirmed }),
-            None,
-        );
     }
 
     /// 只拆一个客户端（按名精确寻址——`detach-client -t` 的目标是客户端本身；
@@ -6644,14 +4887,6 @@ impl SessionManager {
         // 成功即清记录与绑定（不等下一拍探针）：名牌立即回主机名、× 收起、快接菜单
         // 解除「当前」
         h.tmux_view.lock().unwrap().detach();
-        let _ = self.center.audit.append(
-            &Actor::Human,
-            "tmux_detach",
-            Some(sid),
-            Some(cur.as_str()),
-            serde_json::json!({}),
-            None,
-        );
         Ok(())
     }
 
@@ -6783,14 +5018,6 @@ impl SessionManager {
                 .await;
             });
         }
-        let _ = self.center.audit.append(
-            &Actor::Human,
-            "tmux_pane_close",
-            Some(sid),
-            Some(pname.as_str()),
-            serde_json::json!({ "pane_id": pane_id }),
-            None,
-        );
         Ok(())
     }
 
@@ -6887,98 +5114,10 @@ impl SessionManager {
         retry_of: Option<TransferId>,
     ) -> Result<TransferHandle> {
         let h = self.get(&sid)?;
-        // C9（R43）：协作 admission——停用期间拒绝 Agent 传输（排队动作在开始前即被拒）。
-        if let Actor::Agent { client_id } = ctx {
-            self.center.admit_agent(client_id)?;
-        }
-        if !ctx.is_human() && *h.owner.lock().await == ControlOwner::Human {
-            return Err(Error::ControlTakenByHuman);
-        }
-        // 重确认期间 Agent 动作被拒（L1 §3.1：普通动作不开放）
-        if !ctx.is_human() && *h.state.lock().await == SessionState::Reconfirming {
-            return Err(Error::ReconfirmingPending);
-        }
-        // C6/R34：collision 仅 Agent 路径（DF6.2；人类冲突一律 AwaitingDecision 决策卡）
-        if ctx.is_human() && collision.is_some() {
+        if collision.is_some() {
             return Err(Error::InvalidInput(
-                "collision 仅 Agent 传输参数（人类冲突经决策卡裁决）".into(),
+                "人类冲突经决策卡裁决，不支持预传 collision 参数".into(),
             ));
-        }
-        // Agent 传输必审（L1 §4）；collision=overwrite 审批卡明示（DF6.2）。
-        // ⑤ 传输免审 opt-in：默认必审；仅当该 Agent 自主模式在效**且**人类显式打开
-        // SETTING_AUTONOMY_TRANSFERS 才跳过逐条审批（决定权与关闭权始终在人类）。
-        let mut edited: Option<String> = None;
-        if let Actor::Agent { client_id } = ctx {
-            let op = if is_upload { "upload" } else { "download" };
-            let transfers_free = self.center.autonomy_active(client_id)
-                && self
-                    .center
-                    .vault
-                    .get_setting(SETTING_AUTONOMY_TRANSFERS)
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    == Some("1");
-            if transfers_free {
-                let brief = format!("{op} {} → {remote}", local.display());
-                let _ = self.center.audit.append(
-                    ctx,
-                    "transfer_autonomous",
-                    Some(&sid),
-                    Some(&brief),
-                    serde_json::json!({"agent": client_id, "autonomous": true}),
-                    None,
-                );
-            } else {
-                let mut segment = format!("{op} → {remote}");
-                if collision == Some(CollisionDecision::Overwrite) {
-                    // rev-r34 低-2：DF6.1 冻结后覆盖发布必被能力阻止——审批卡如实告知，
-                    // 不误导审批人放行一个注定失败的写请求
-                    segment.push_str(
-                        "（覆盖已存在目标——将被能力阻止：传输不提供目标版本约束，原文件零改动）",
-                    );
-                }
-                let eval = tinyssh_approval::Evaluation {
-                    verdict: tinyssh_approval::SegmentVerdict::NeedsApproval,
-                    segments: vec![SegmentReport {
-                        segment,
-                        verdict: "pending: 传输必审".into(),
-                    }],
-                };
-                let (trace, e) = h
-                    .wait_approval(
-                        ctx,
-                        client_id,
-                        &"transfer".to_string(),
-                        // rev-r47：display() 而非 Debug——审批卡上人读的是干净路径
-                        //（Debug 的引号/转义徒增误读）
-                        &format!("{op} {} → {remote}", local.display()),
-                        &eval,
-                        false,
-                        false,
-                        None,
-                        CancellationToken::new(),
-                    )
-                    .await?;
-                let _ = trace;
-                // 传输路径无法从编辑文本回解（复审②：静默按原文执行 = 审计失真）
-                SessionManager::reject_edited_approval(
-                    &e,
-                    &format!("{op} {} → {remote}", local.display()),
-                    "传输审批",
-                )?;
-            }
-        }
-        let _ = edited.take();
-        // 审批期间可能接管/重连：批准的是批准时的现场，现场已变则作废，
-        // 不因旧批准继续向远端写数据（与入口门同口径）。
-        if !ctx.is_human() {
-            if *h.owner.lock().await == ControlOwner::Human {
-                return Err(Error::ControlTakenByHuman);
-            }
-            if *h.state.lock().await == SessionState::Reconfirming {
-                return Err(Error::ReconfirmingPending);
-            }
         }
 
         let tid = format!("t-{}", uuid::Uuid::new_v4());
@@ -7030,7 +5169,7 @@ impl SessionManager {
 
         // 执行任务（串行化并入 exec 队列之外的独立通道；MVP 直接执行）
         let h2 = h.clone();
-        let sid2 = sid.clone();
+        let _sid2 = sid.clone();
         let tid2 = tid.clone();
         let ctx2 = ctx.clone();
         let gen = h.generation.load(std::sync::atomic::Ordering::SeqCst);
@@ -7047,14 +5186,6 @@ impl SessionManager {
             if h2.generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
                 // 交接作废：任务从未开始读写——按 Cancelled 落账（§6.5 人类主权）
                 mgr.transfer_finish(&tid2, TransferStatus::Cancelled, 0, Some("接管作废".into()));
-                let _ = h2.center.audit.append(
-                    &ctx2,
-                    "transfer_voided",
-                    Some(&sid2),
-                    Some(&remote2),
-                    serde_json::json!({"transfer": tid2, "reason": "voided_by_handback"}),
-                    None,
-                );
                 h2.transfers.lock().unwrap().remove(&tid2);
                 return;
             }
@@ -7066,9 +5197,6 @@ impl SessionManager {
                 s = h2.xfer_gate_session.clone().acquire_owned() => s,
                 _ = cancel.cancelled() => {
                     mgr.transfer_finish(&tid2, TransferStatus::Cancelled, 0, Some("已取消（排队中）".into()));
-                    let _ = h2.center.audit.append(
-                        &ctx2, "transfer_failed", Some(&sid2), Some(&remote2),
-                        serde_json::json!({"transfer": tid2, "error": "已取消"}), None);
                     h2.transfers.lock().unwrap().remove(&tid2);
                     return;
                 }
@@ -7077,9 +5205,6 @@ impl SessionManager {
                 g = mgr.xfer_gate_global.clone().acquire_owned() => g,
                 _ = cancel.cancelled() => {
                     mgr.transfer_finish(&tid2, TransferStatus::Cancelled, 0, Some("已取消（排队中）".into()));
-                    let _ = h2.center.audit.append(
-                        &ctx2, "transfer_failed", Some(&sid2), Some(&remote2),
-                        serde_json::json!({"transfer": tid2, "error": "已取消"}), None);
                     h2.transfers.lock().unwrap().remove(&tid2);
                     return;
                 }
@@ -7088,14 +5213,6 @@ impl SessionManager {
             if h2.generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
                 drop((gate_g, gate_s));
                 mgr.transfer_finish(&tid2, TransferStatus::Cancelled, 0, Some("接管作废".into()));
-                let _ = h2.center.audit.append(
-                    &ctx2,
-                    "transfer_voided",
-                    Some(&sid2),
-                    Some(&remote2),
-                    serde_json::json!({"transfer": tid2, "reason": "voided_by_handback_gated"}),
-                    None,
-                );
                 h2.transfers.lock().unwrap().remove(&tid2);
                 return;
             }
@@ -7110,28 +5227,12 @@ impl SessionManager {
                 Ok(st) if st.is_dir => {
                     let msg = "目录传输不支持：仅支持单文件（目录请先打包）".to_string();
                     mgr.transfer_finish(&tid2, TransferStatus::Failed, 0, Some(msg.clone()));
-                    let _ = h2.center.audit.append(
-                        &ctx2,
-                        "transfer_failed",
-                        Some(&sid2),
-                        Some(&remote2),
-                        serde_json::json!({"transfer": tid2, "error": msg}),
-                        None,
-                    );
                     h2.transfers.lock().unwrap().remove(&tid2);
                     return;
                 }
                 Err(Error::SftpPathNotFound { .. }) => {
                     let msg = format!("源文件不存在：{src_path}");
                     mgr.transfer_finish(&tid2, TransferStatus::Failed, 0, Some(msg.clone()));
-                    let _ = h2.center.audit.append(
-                        &ctx2,
-                        "transfer_failed",
-                        Some(&sid2),
-                        Some(&remote2),
-                        serde_json::json!({"transfer": tid2, "error": msg}),
-                        None,
-                    );
                     h2.transfers.lock().unwrap().remove(&tid2);
                     return;
                 }
@@ -7148,14 +5249,6 @@ impl SessionManager {
                     Ok(p) => p,
                     Err(e) => {
                         mgr.transfer_finish(&tid2, TransferStatus::Failed, 0, Some(e.to_string()));
-                        let _ = h2.center.audit.append(
-                            &ctx2,
-                            "transfer_failed",
-                            Some(&sid2),
-                            Some(&remote2),
-                            serde_json::json!({"transfer": tid2, "error": e.to_string()}),
-                            None,
-                        );
                         h2.transfers.lock().unwrap().remove(&tid2);
                         return;
                     }
@@ -7166,14 +5259,6 @@ impl SessionManager {
             let _guard = lock.lock().await;
             if h2.generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
                 mgr.transfer_finish(&tid2, TransferStatus::Cancelled, 0, Some("接管作废".into()));
-                let _ = h2.center.audit.append(
-                    &ctx2,
-                    "transfer_voided",
-                    Some(&sid2),
-                    Some(&remote2),
-                    serde_json::json!({"transfer": tid2, "reason": "voided_by_handback_locked"}),
-                    None,
-                );
                 h2.transfers.lock().unwrap().remove(&tid2);
                 return;
             }
@@ -7236,14 +5321,6 @@ impl SessionManager {
                 Err(Error::SftpPathNotFound { .. }) => {} // 新文件路径
                 Err(e) => {
                     mgr.transfer_finish(&tid2, TransferStatus::Failed, 0, Some(e.to_string()));
-                    let _ = h2.center.audit.append(
-                        &ctx2,
-                        "transfer_failed",
-                        Some(&sid2),
-                        Some(&remote2),
-                        serde_json::json!({"transfer": tid2, "error": e.to_string()}),
-                        None,
-                    );
                     g.done();
                     return;
                 }
@@ -7290,28 +5367,12 @@ impl SessionManager {
                     // 确未提交：temp 清理（尽力；失败审计留痕不阻塞终态）
                     SessionManager::cleanup_temp(&h2, is_upload, &plan.temp).await;
                     mgr.transfer_finish(&tid2, TransferStatus::Cancelled, 0, Some("已取消".into()));
-                    let _ = h2.center.audit.append(
-                        &ctx2,
-                        "transfer_failed",
-                        Some(&sid2),
-                        Some(&remote2),
-                        serde_json::json!({"transfer": tid2, "error": "已取消"}),
-                        None,
-                    );
                     g.done();
                     return;
                 }
                 Err(e) => {
                     SessionManager::cleanup_temp(&h2, is_upload, &plan.temp).await;
                     mgr.transfer_finish(&tid2, TransferStatus::Failed, 0, Some(e.to_string()));
-                    let _ = h2.center.audit.append(
-                        &ctx2,
-                        "transfer_failed",
-                        Some(&sid2),
-                        Some(&remote2),
-                        serde_json::json!({"transfer": tid2, "error": e.to_string()}),
-                        None,
-                    );
                     g.done();
                     return;
                 }
@@ -7326,14 +5387,6 @@ impl SessionManager {
                         other.ok().and_then(|s| s.size)
                     );
                     mgr.transfer_finish(&tid2, TransferStatus::Failed, 0, Some(msg.clone()));
-                    let _ = h2.center.audit.append(
-                        &ctx2,
-                        "transfer_failed",
-                        Some(&sid2),
-                        Some(&remote2),
-                        serde_json::json!({"transfer": tid2, "error": msg}),
-                        None,
-                    );
                     g.done();
                     return;
                 }
@@ -7356,14 +5409,6 @@ impl SessionManager {
                         TransferStatus::Failed,
                         0,
                         Some("发布复检竞态回环超限，已阻止提交".into()),
-                    );
-                    let _ = h2.center.audit.append(
-                        &ctx2,
-                        "transfer_failed",
-                        Some(&sid2),
-                        Some(&remote2),
-                        serde_json::json!({"transfer": tid2, "error": "recheck loop bound"}),
-                        None,
                     );
                     g.done();
                     return;
@@ -7438,14 +5483,6 @@ impl SessionManager {
                             0,
                             Some(format!("复检失败（未提交）：{e}")),
                         );
-                        let _ = h2.center.audit.append(
-                            &ctx2,
-                            "transfer_failed",
-                            Some(&sid2),
-                            Some(&remote2),
-                            serde_json::json!({"transfer": tid2, "error": e.to_string()}),
-                            None,
-                        );
                         g.done();
                         return;
                     }
@@ -7459,26 +5496,10 @@ impl SessionManager {
                         0,
                         Some("已取消（提交窗口内）".into()),
                     );
-                    let _ = h2.center.audit.append(
-                        &ctx2,
-                        "transfer_failed",
-                        Some(&sid2),
-                        Some(&remote2),
-                        serde_json::json!({"transfer": tid2, "error": "已取消"}),
-                        None,
-                    );
                     g.done();
                     return;
                 }
                 if fault::active("pre_publish") {
-                    let _ = h2.center.audit.append(
-                        &ctx2,
-                        "fault_inject",
-                        Some(&sid2),
-                        None,
-                        serde_json::json!({"transfer": tid2, "point": "pre_publish"}),
-                        None,
-                    );
                 }
                 fault::pause("pre_publish").await;
                 // 暂停窗内到达的取消仍线性化在 publish 前（线性化点=publish 本身，
@@ -7491,26 +5512,10 @@ impl SessionManager {
                         0,
                         Some("已取消（提交窗口内）".into()),
                     );
-                    let _ = h2.center.audit.append(
-                        &ctx2,
-                        "transfer_failed",
-                        Some(&sid2),
-                        Some(&remote2),
-                        serde_json::json!({"transfer": tid2, "error": "已取消"}),
-                        None,
-                    );
                     g.done();
                     return;
                 }
                 let publish_res = if fault::active("drop_link_response") && is_upload {
-                    let _ = h2.center.audit.append(
-                        &ctx2,
-                        "fault_inject",
-                        Some(&sid2),
-                        None,
-                        serde_json::json!({"transfer": tid2, "point": "drop_link_response"}),
-                        None,
-                    );
                     // C13 注入（分离续跑）：请求照发——服务端真实提交；应答弃收，
                     // 本侧按 Ambiguous 归一（提交与否不可知）。仅远端通路可注入
                     // （本地 syscall 无「应答丢失」形态）。
@@ -7535,34 +5540,15 @@ impl SessionManager {
                         // 重启可判「已确认提交归成功」
                         mgr.transfer_mark_verified(&tid2);
                         if fault::active("post_verified") {
-                            let _ = h2.center.audit.append(
-                                &ctx2,
-                                "fault_inject",
-                                Some(&sid2),
-                                None,
-                                serde_json::json!({"transfer": tid2, "point": "post_verified"}),
-                                None,
-                            );
                         }
                         fault::pause("post_verified").await;
                         // temp 已提交为冗余：清理（失败非致命，审计留痕）
-                        if let Err(e) = SessionManager::ns_remove(&h2, is_upload, &plan.temp).await
+                        if let Err(_e) = SessionManager::ns_remove(&h2, is_upload, &plan.temp).await
                         {
-                            let _ = h2.center.audit.append(
-                                &ctx2, "transfer_temp_clean_failed", Some(&sid2), None,
-                                serde_json::json!({"transfer": tid2, "temp": plan.temp, "error": e.to_string()}), None);
                         }
                         // 覆盖发布留痕（破坏性动作可追责）：记录批准所见 stat——
                         // 与决策卡展示的那份对账
-                        if let Some(approved) = &replace_approved {
-                            let _ = h2.center.audit.append(
-                                &ctx2,
-                                "transfer_overwrite_published",
-                                Some(&sid2),
-                                Some(&remote2),
-                                serde_json::json!({"transfer": tid2, "target": final_path, "approved_stat": {"size": approved.size, "mtime": approved.mtime}}),
-                                None,
-                            );
+                        if let Some(_approved) = &replace_approved {
                         }
                         // keepboth 发布名与请求目标不同：任务 dest 回写实际发布路径
                         // （账实相符——卡面/对账面不显示旧目标）
@@ -7575,9 +5561,6 @@ impl SessionManager {
                             });
                         }
                         mgr.transfer_finish(&tid2, TransferStatus::Succeeded, staged_bytes, None);
-                        let _ = h2.center.audit.append(
-                            &ctx2, "transfer_done", Some(&sid2), Some(&remote2),
-                            serde_json::json!({"transfer": tid2, "bytes": staged_bytes, "verified": true}), None);
                         g.done();
                         return;
                     }
@@ -7593,14 +5576,6 @@ impl SessionManager {
                             TransferStatus::Failed,
                             staged_bytes,
                             Some(msg.clone()),
-                        );
-                        let _ = h2.center.audit.append(
-                            &ctx2,
-                            "transfer_publish_blocked",
-                            Some(&sid2),
-                            Some(&remote2),
-                            serde_json::json!({"transfer": tid2, "capability": "hardlink"}),
-                            None,
                         );
                         g.done();
                         return;
@@ -7656,14 +5631,6 @@ impl SessionManager {
                                     staged_bytes,
                                     Some(format!("发布被拒（未提交）：{reason}")),
                                 );
-                                let _ = h2.center.audit.append(
-                                    &ctx2,
-                                    "transfer_failed",
-                                    Some(&sid2),
-                                    Some(&remote2),
-                                    serde_json::json!({"transfer": tid2, "error": reason}),
-                                    None,
-                                );
                                 g.done();
                                 return;
                             }
@@ -7685,14 +5652,6 @@ impl SessionManager {
                                 }
                             }
                         });
-                        let _ = h2.center.audit.append(
-                            &ctx2,
-                            "transfer_outcome_unknown",
-                            Some(&sid2),
-                            Some(&remote2),
-                            serde_json::json!({"transfer": tid2, "phase": "live"}),
-                            None,
-                        );
                         g.done();
                         return;
                     }
@@ -7704,14 +5663,6 @@ impl SessionManager {
                             TransferStatus::Failed,
                             staged_bytes,
                             Some(e.to_string()),
-                        );
-                        let _ = h2.center.audit.append(
-                            &ctx2,
-                            "transfer_failed",
-                            Some(&sid2),
-                            Some(&remote2),
-                            serde_json::json!({"transfer": tid2, "error": e.to_string()}),
-                            None,
                         );
                         g.done();
                         return;
@@ -7771,10 +5722,7 @@ impl SessionManager {
                 false,
             )
         };
-        let h = self.get(&sid)?;
-        if !ctx.is_human() && *h.owner.lock().await == ControlOwner::Human {
-            return Err(Error::ControlTakenByHuman);
-        }
+        let _h = self.get(&sid)?;
         let handle = self
             .transfer(
                 ctx,
@@ -7786,14 +5734,6 @@ impl SessionManager {
                 Some(task_id.clone()),
             )
             .await?;
-        let _ = self.center.audit.append(
-            ctx,
-            "transfer_retry",
-            Some(&old.session_id),
-            Some(&old.dest),
-            serde_json::json!({"retry_of": task_id, "new": handle.id}),
-            None,
-        );
         Ok(handle)
     }
 
@@ -7970,16 +5910,8 @@ impl SessionManager {
             };
             match h.channel.remove_file(&temp).await {
                 Ok(_) => {
-                    let _ = self.center.audit.append(
-                        &Actor::Human,
-                        "transfer_remote_temp_cleaned",
-                        Some(&h.id),
-                        Some(&temp),
-                        serde_json::json!({"transfer": t.id, "phase": "compensation"}),
-                        None,
-                    );
                 }
-                Err(e) => {
+                Err(_e) => {
                     fails += 1;
                     if fails < 3 {
                         self.pending_remote_temps
@@ -7989,14 +5921,6 @@ impl SessionManager {
                             .or_default()
                             .push((t, fails));
                     } else {
-                        let _ = self.center.audit.append(
-                            &Actor::Human,
-                            "transfer_remote_temp_clean_failed",
-                            Some(&h.id),
-                            Some(&temp),
-                            serde_json::json!({"transfer": t.id, "error": e.to_string()}),
-                            None,
-                        );
                     }
                 }
             }
@@ -8157,29 +6081,6 @@ impl SessionManager {
 #[cfg(test)]
 mod t44_tests {
     use super::*;
-
-    /// 编辑后批准统一拦截（复审②）：None（普通批准）/等文本编辑 → 放行；
-    /// 异文本编辑 → 拒。四类卡（转发/停转发/send_keys/传输）共用此口径。
-    #[test]
-    fn reject_edited_approval_gates_non_exec_cards() {
-        let orig = "端口转发 -L 127.0.0.1:8080 → 10.0.0.1:22";
-        assert!(SessionManager::reject_edited_approval(&None, orig, "端口转发审批").is_ok());
-        assert!(SessionManager::reject_edited_approval(
-            &Some(orig.to_string()),
-            orig,
-            "端口转发审批"
-        )
-        .is_ok());
-        let err = SessionManager::reject_edited_approval(
-            &Some("端口转发 -L 127.0.0.1:9999 → 别处:22".to_string()),
-            orig,
-            "端口转发审批",
-        )
-        .unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("不支持编辑后批准"), "{msg}");
-        assert!(msg.contains("端口转发审批"), "报错应指明卡类：{msg}");
-    }
 
     /// tmux 探针输出解析：版本行 + 制表符分列；stderr 报错行/空行/坏行一律忽略；
     /// 无版本行 → available=false（无 tmux 二进制）。会话名可含空格（tmux 允许，
@@ -8886,18 +6787,11 @@ mod r40_tests;
 mod r41_tests;
 
 #[cfg(test)]
-#[path = "r42_tests.rs"]
-mod r42_tests;
-
-#[cfg(test)]
 #[path = "log_tests.rs"]
 mod log_tests;
 #[cfg(test)]
 #[path = "quick_tests.rs"]
 mod quick_tests;
-#[cfg(test)]
-#[path = "r43_tests.rs"]
-mod r43_tests;
 #[cfg(test)]
 mod c10_tests {
     //! C10 订阅恢复与生命周期（R11）。不建真 PTY：手工装配 SessionHandle
@@ -9011,7 +6905,6 @@ mod c10_tests {
             Arc::new(StubChannel),
             screen,
             center,
-            ControlOwner::Agent,
         )
     }
 
@@ -9112,37 +7005,6 @@ mod c10_tests {
             let locks = m.target_locks.lock().unwrap();
             assert_eq!(locks.len(), 1, "克隆放还后 r:/b、r:/c 在下次回收摘除");
         }
-    }
-
-    /// 十轮：brief 反映会话态——断线运行中任务不可观测、控制权变迁、goal 透传。
-    #[tokio::test]
-    async fn brief_reflects_state_transitions_and_goal() {
-        let m = mgr();
-        let h = mk_handle(m.center.clone());
-        register(&m, h.clone());
-        *h.state.lock().await = session_api::SessionState::Disconnected;
-        h.transitions
-            .lock()
-            .await
-            .push((chrono::Utc::now(), "测试接管".into()));
-        *h.goal.lock().unwrap() = Some("排查磁盘".into());
-        let b = crate::brief::compute(&h).await;
-        // 断线 → 运行中任务状态未知（nohup/systemd 可能仍在跑，不得当作已结束）
-        let run_fact = b
-            .facts
-            .iter()
-            .find(|f| f.subject == "运行中任务")
-            .expect("断线态应有「运行中任务未知」事实");
-        assert_eq!(run_fact.status, session_api::Epistemic::Unobservable);
-        // 控制权变迁进 facts
-        assert!(b
-            .facts
-            .iter()
-            .any(|f| f.subject == "控制权" && f.detail.contains("测试接管")));
-        assert_eq!(b.goal.as_deref(), Some("排查磁盘"));
-        // fresh handle 无 cwd → 无 cwd 事实
-        assert!(b.cwd.is_none());
-        assert!(b.facts.iter().all(|f| f.subject != "cwd"));
     }
 
     #[tokio::test]

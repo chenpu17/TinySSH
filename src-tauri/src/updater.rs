@@ -3,8 +3,6 @@
 //! 从 main.rs 抽出（第二波结构拆分）：更新链路是独立的安全敏感面
 //! （验签、防降级重定向、换身重启），与命令接线分开后更容易单独审阅与测试。
 
-#[cfg(not(feature = "mobile"))]
-use crate::commands::refresh_endpoint_file;
 use crate::{ApiState, CmdResult, WireError};
 #[cfg(not(feature = "mobile"))]
 use tauri::Emitter;
@@ -461,10 +459,9 @@ pub(crate) async fn updater_install(app: tauri::AppHandle, state: ApiState<'_>) 
         if !swapped {
             return Ok(false);
         }
-        // 受控重启：与 quit_app 同一套收口（撤端点文件/现场快照/会话收口），
+        // 受控重启：与 quit_app 同一套收口（现场快照/会话收口），
         // 随后带 relaunch 旗标拉起新版再退出——vault 独占锁的交接竞态由启动期
         // 限时重试兜住（TINYSSH_UPDATE_RELAUNCH=1 时启动等待锁最长 15s）。
-        refresh_endpoint_file(&state.api, None);
         let n = state.api.capture_restore_snapshots().await;
         if n > 0 {
             tracing::info!("更新重启：已存 {n} 个会话现场");

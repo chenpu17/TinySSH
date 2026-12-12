@@ -110,29 +110,19 @@ module.exports = {
     const after = await probe(page, "#term");
     ck.check("退出专注后暗幕恢复", after.paneDim !== "transparent" && after.paneDim.includes("color-mix"), after.paneDim);
 
-    // 自动隐藏形态走真实路径：demo 预置了两条待审批，zenPin 会钉住标签条、浮标本就
-    // 不渲染。先经 demo 收口拒绝掉，等协作徽标清空，再进专注——此时才是真正的
-    // 绝对定位藏条 + 迷你浮标（GitHub #73 审核：不再用合成节点自证）。
+    // 自动隐藏形态走真实路径：绝对定位藏条 + 迷你浮标。
     await setBoot(page, { "ui.focus": "0", "ui.zenStrip": "auto" });
     await reloadAndWait(page, { expectTerm: false });
     await connectHost(page, "本机");
-    const cleared = await page.evaluate(async () => {
-      const items = await window.__demoInvoke("list_approvals", { pendingOnly: true });
-      for (const item of items) await window.__demoInvoke("decide_approval", { id: item.id, decision: "deny" });
-      return items.length;
-    });
-    const unPinned = await page.waitForFunction(() =>
-      !document.querySelector('[data-testid="collab-entry"]')?.textContent?.includes("待审批"),
-      undefined, { timeout: 6000 }).then(() => true).catch(() => false);
     await page.evaluate(() => document.querySelector('[data-testid="focus-toggle"]')?.click());
     await page.waitForTimeout(900);
     ck.check("自动隐藏形态就位且未被 zenPin 钉住（真实浮标路径）",
-      unPinned && cleared > 0 && await page.evaluate(() =>
+      await page.evaluate(() =>
         document.querySelector(".app-shell")?.classList.contains("focus-mode")
           && document.querySelector(".app-shell")?.classList.contains("zen-auto")
           && !document.querySelector(".tabbar-row")?.classList.contains("zen-pin")
           && getComputedStyle(document.querySelector(".zen-pill")).display !== "none"),
-      `拒绝 ${cleared} 条待审批`);
+      "");
     const strip = await probe(page, ".zen-auto .tabbar-row");
     ck.check("藏态贴顶条绝对定位、实色 --bg、无毛玻璃",
       strip && strip.position === "absolute" && strip.transform !== "none"

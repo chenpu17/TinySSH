@@ -125,8 +125,8 @@ module.exports = {
     ck.check("大屏开：rail-monitor 点亮 + monitor-view 可见",
       (await openCls(page, "rail-monitor")) && (await vis(page, '[data-testid="monitor-view"]')));
     ck.check("覆盖层盖住终端/标签（elementFromPoint 落在大屏内）", await dashCovers(page));
-    ck.check("四向互斥：主机栏/Agent/Fleet 全收起",
-      !(await openCls(page, "rail-hosts")) && !(await openCls(page, "rail-agent")) && !(await openCls(page, "rail-fleet")));
+    ck.check("双向互斥：主机栏收起",
+      !(await openCls(page, "rail-hosts")));
 
     // ── 大屏开着时设置必须可开（开关轮修复：设置 pop-mask 41 曾被大屏 46 盖住，
     // 点了看不见=「打不开」；家族抬到 55-58 后命中测试必须落在设置面板内）──

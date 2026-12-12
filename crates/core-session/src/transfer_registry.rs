@@ -191,49 +191,7 @@ impl SessionManager {
                 t.finished_at = Some(now);
             }
         });
-        // ③ 传输结局记录（发起时已记 actor，这里补终态；agent_id=None 可辨）
-        let task = self
-            .transfers
-            .lock()
-            .unwrap()
-            .get(tid)
-            .map(|e| e.task.clone());
-        if let Some(t) = task {
-            let (status_s, exit) = match status {
-                TransferStatus::Succeeded => ("ok", Some(0)),
-                TransferStatus::Failed => ("error", None),
-                TransferStatus::Cancelled => ("cancelled", None),
-                _ => return,
-            };
-            let duration_ms: Option<u64> = t
-                .finished_at
-                .map(|f| (f.saturating_sub(t.created_at)).saturating_mul(1000))
-                .map(|d| u64::try_from(d).unwrap_or(0));
-            let _ = self.center.records.append(tinyssh_records::RecordEvent {
-                seq: 0,
-                ts: chrono::Utc::now(),
-                kind: tinyssh_records::RecordKind::Transfer,
-                session_id: Some(t.session_id.clone()),
-                agent_id: None,
-                summary: format!(
-                    "{} {} → {}",
-                    match t.kind {
-                        TransferKind::Upload => "upload",
-                        TransferKind::Download => "download",
-                    },
-                    t.source,
-                    t.dest
-                ),
-                status: status_s.into(),
-                exit_code: exit,
-                duration_ms,
-                output_excerpt: None,
-                meta: serde_json::json!({
-                    "transfer": t.id, "bytes": bytes, "error": t.error,
-                    "initiated_at": t.created_at,
-                }),
-            });
-        }
+        let _ = (tid, bytes);
     }
 
     /// C6/R34 DF5.2：发布原语成功 → verified 证据即时落 journal（先于收尾帧与

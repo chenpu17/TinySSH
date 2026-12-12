@@ -1,4 +1,4 @@
-// 03 右侧任务面板：四视图互斥（文件 / 端口转发 / 活动记录 / 协作），标题与关闭。
+// 03 右侧任务面板：三视图互斥（文件 / 端口转发 / 命令块），标题与关闭。
 
 const openTools = async (page, label) => {
   await page.click('.session-toolbar button:has-text("工具")');
@@ -11,7 +11,7 @@ const tpTitle = (page) => page.evaluate(() => (document.querySelector("[data-tes
 const panelCount = (page) => page.evaluate(() => document.querySelectorAll(".task-panel").length);
 
 module.exports = {
-  title: "任务面板四视图互斥",
+  title: "任务面板三视图互斥",
   async run({ page, ck }) {
     const card = await page.$('.host-card:has(.host-name:text-is("本机"))');
     await card.hover();
@@ -52,13 +52,8 @@ module.exports = {
     ck.eq("切到端口转发（同一面板换视图）", await tpTitle(page), "端口转发");
     ck.eq("面板仍只有一个", await panelCount(page), 1);
 
-    await openTools(page, "活动记录");
-    ck.eq("切到活动记录", await tpTitle(page), "活动记录");
-    ck.eq("面板仍只有一个", await panelCount(page), 1);
-
-    await page.click("[data-testid=rb-collab]");
-    await page.waitForTimeout(700);
-    ck.eq("切到协作", await tpTitle(page), "协作");
+    await openTools(page, "命令块");
+    ck.eq("切到命令块", await tpTitle(page), "命令块");
     ck.eq("面板仍只有一个", await panelCount(page), 1);
 
     await page.click("[data-testid=tp-close]");

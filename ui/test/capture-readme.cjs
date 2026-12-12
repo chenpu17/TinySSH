@@ -200,74 +200,7 @@ async function main() {
   await page.click('[data-testid="sb-blocks"]').catch(() => {});
   await sleep(400);
 
-  // ═══ b. Agent 演练视图 + 审批卡在场（spec 51 同款驱动）═══
-  await activateTab(page, "prod-1");
-  await sleep(600);
-  await page.click('[data-testid="rail-agent"]');
-  await sleep(400);
-  await page.waitForSelector('[data-testid="agent-view"]', { timeout: 5000 });
-  await hintGone(page);
-  await page.fill('[data-testid="agent-input"]', "检查 nginx 服务与磁盘水位");
-  await page.click('[data-testid="agent-send"]');
-  await page.waitForFunction(() => document.querySelectorAll(".bubble-user").length >= 1, null, { timeout: 5000 });
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="agent-tool"]')?.textContent?.includes("待审批") ?? false,
-    null, { timeout: 12000 },
-  );
-  await page.evaluate(() => {
-    document.querySelector('[data-testid="agent-tool"]')?.scrollIntoView({ block: "center" });
-  });
-  await sleep(800);
-  await page.mouse.move(720, 850);
-  await shot(page, "readme-agent.png", "Agent 演练·审批卡");
-
-  // ═══ e. 批准 → 摘要流式结束后 mermaid SVG + KaTeX（spec 54 同款）═══
-  await page.click('[data-testid="agent-approve"]');
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="agent-tool"]')?.textContent?.includes("完成") ?? false,
-    null, { timeout: 12000 },
-  );
-  await page.waitForFunction(() => !document.querySelector(".ag-cursor"), null, { timeout: 25000 });
-  // mermaid 动态 chunk 首次加载（vite 依赖预构建）可能十几秒——等待从宽
-  await page.waitForFunction(
-    () => !!document.querySelector('[data-testid="agent-md"] .mermaid-wrap.mm-ok svg'),
-    null, { timeout: 60000 },
-  );
-  await page.evaluate(() => {
-    document.querySelector('[data-testid="agent-md"] .mermaid-wrap')?.scrollIntoView({ block: "center" });
-  });
-  await sleep(1000);
-  await page.mouse.move(720, 850);
-  await shot(page, "readme-md.png", "Agent 富渲染·mermaid+KaTeX");
-
-  // ═══ f. Fleet 编排视图：跨主机编排对话 + 工具卡完成态（spec 53 同款）═══
-  await page.click('[data-testid="rail-fleet"]');
-  await sleep(500);
-  await page.waitForSelector('[data-testid="agent-view"]', { timeout: 5000 });
-  await hintGone(page);
-  await page.fill('[data-testid="agent-input"]', "盘点所有机器的磁盘");
-  await page.click('[data-testid="agent-send"]');
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="agent-tool"]')?.textContent?.includes("待审批") ?? false,
-    null, { timeout: 12000 },
-  );
-  await page.click('[data-testid="agent-approve"]');
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="agent-tool"]')?.textContent?.includes("完成") ?? false,
-    null, { timeout: 12000 },
-  );
-  await page.waitForFunction(() => !document.querySelector(".ag-cursor"), null, { timeout: 25000 });
-  // 滚到工具卡居中（派发→完成的故事），与 md 图的 mermaid 居中区分
-  await page.evaluate(() => {
-    document.querySelector('[data-testid="agent-tool"]')?.scrollIntoView({ block: "center" });
-  });
-  await sleep(600);
-  await page.mouse.move(720, 850);
-  await shot(page, "readme-fleet.png", "Fleet 编排·跨主机派发");
-
-  // ═══ g. 文件面板：回主机栏连「本机」→ 开文件浏览（spec 05 同款）═══
-  await page.click('[data-testid="rail-hosts"]');
-  await sleep(600);
+  // ═══ b. 文件面板：回主机栏连「本机」→ 开文件浏览（spec 05 同款）═══
   const localCard = await page.$('.host-card:has(.host-name:text-is("本机"))');
   await localCard.hover();
   await sleep(300);
@@ -357,34 +290,6 @@ async function main() {
   await shot(page, "readme-monitor.png", "监控大屏·多卡+NPU");
   await page.click('[data-testid="monitor-close"]').catch(() => {});
   await sleep(500);
-
-  // ═══ h. 设置 → 记录审计：泳道时间线 + 200 行明细（spec 59 同款）═══
-  // 用全新 context：左栏视图开关持久化会让监控大屏在 reload 后自动续开、藏掉
-  // 主机栏（.hb-settings 不可达），干净 context 才是 spec 59 的初始态
-  const ctx2 = await browser.newContext({
-    viewport: { width: 1440, height: 900 },
-    deviceScaleFactor: 1,
-    locale: "zh-CN",
-    colorScheme: "dark",
-  });
-  const page2 = await ctx2.newPage();
-  await page2.goto(`${BASE}/`, { waitUntil: "networkidle" });
-  await page2.waitForSelector(".hostbar", { timeout: 15000 });
-  await sleep(800);
-  await page2.click(".hb-settings");
-  await page2.waitForTimeout(700);
-  await page2.click('[data-testid="settings-cat-records"]');
-  await page2.waitForFunction(
-    () => document.querySelectorAll('[data-testid="records-row"]').length >= 200,
-    null, { timeout: 12000 },
-  );
-  await sleep(800);
-  await page2.evaluate(() => document.activeElement?.blur?.());
-  await page2.mouse.move(720, 850);
-  const recDest = path.join(OUT, "readme-records.png");
-  await page2.screenshot({ path: recDest });
-  console.log(`ok readme-records.png  ${fs.statSync(recDest).size}B  (记录审计·泳道时间线)`);
-  await ctx2.close();
 
   // ═══ i. tmux 面板：主视图 attach work + logs/build 两格并排 ═══
   const ctx3 = await browser.newContext({

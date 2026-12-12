@@ -53,9 +53,6 @@ async fn manager() -> Arc<SessionManager> {
     // dir 泄漏以覆盖测试生命周期（含 tokio 任务）
     std::mem::forget(dir);
     let m = SessionManager::open(&db).unwrap();
-    // C9（R43）：新装默认关闭协作；本组集成测试模拟「已启用协作的既有安装」，
-    // 走真实 API 显式启用（开 admission 门），以便驱动 Agent 审批路径。
-    m.collab_enable(&Actor::Human).await.unwrap();
     m
 }
 
@@ -99,16 +96,13 @@ async fn local_exec_and_shell_persistence() {
         r2.stdout
     );
 
-    // 简报：cwd Confirmed
-    let brief = m.get_session_brief(&human(), sid.clone()).await.unwrap();
-    let cwd_fact = brief.facts.iter().find(|f| f.subject == "cwd");
-    assert!(cwd_fact.is_some());
-    assert_eq!(cwd_fact.unwrap().status, Epistemic::Confirmed);
-    assert!(brief.cwd.as_deref().unwrap_or("").starts_with("/tmp"));
+    // session_cwd：当前工作目录同步反映 cd 变更
+    let cwd = m.session_cwd(&human(), sid.clone()).await.unwrap();
+    assert!(cwd.as_deref().unwrap_or("").starts_with("/tmp"), "cwd={cwd:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fresh_mode_real_exit_and_replay() {
+async fn fresh_mode_real_exit_code() {
     let m = manager().await;
     let sid = m
         .create_session(
@@ -134,495 +128,6 @@ async fn fresh_mode_real_exit_and_replay() {
         .unwrap();
     assert_eq!(r.exit_code, Some(7));
     assert_eq!(r.stdout.trim(), "fresh_out");
-
-    // 镜像回放：屏幕可见
-    let snap = m.read_screen(&human(), sid.clone()).await.unwrap();
-    assert!(snap.text.contains("fresh_out"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn approval_flow_deny_and_approve() {
-    let m = manager().await;
-    // 注册 agent token
-    let token = m.center.vault.create_agent("test-agent", "Test").unwrap();
-    let _ = token;
-    let sid = m
-        .create_session(
-            &human(),
-            CreateSessionReq {
-                host_id: "local".into(),
-            },
-        )
-        .await
-        .unwrap();
-    // C2（B01/R24）：人建会话初始 Human-owned，Agent 动作前须委托（契约 C2 首次委托）
-    m.delegate_session(&human(), sid.clone(), None)
-        .await
-        .unwrap();
-    let _agent = Actor::Agent {
-        client_id: "test-agent".into(),
-    };
-
-    // agent exec → 待审批（本地会话不经 create 审批；exec 每条必审）
-    let m2 = m.clone();
-    let sid2 = sid.clone();
-    let jh = tokio::spawn(async move {
-        m2.exec(
-            &agent_actor(),
-            sid2,
-            "echo approved_cmd",
-            ExecOpts::default(),
-        )
-        .await
-    });
-
-    // 等待审批卡片出现
-    let mut approval_id = None;
-    for _ in 0..100 {
-        let items = m
-            .list_approvals(
-                &human(),
-                ApprovalFilter {
-                    pending_only: true,
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        if let Some(it) = items.first() {
-            approval_id = Some(it.id.clone());
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let approval_id = approval_id.expect("审批卡片未出现");
-
-    // 拒绝 → ApprovalDenied{Denied}
-    m.decide_approval(&human(), approval_id.clone(), Decision::Deny)
-        .await
-        .unwrap();
-    let r = jh.await.unwrap();
-    assert!(matches!(
-        r,
-        Err(Error::ApprovalDenied {
-            reason: DeniedReason::Denied
-        })
-    ));
-
-    // 拒绝审计必须带命令全文（五人走查·陈工：批准带、拒绝不带 = 留痕不对称）
-    let page = m
-        .center
-        .audit
-        .query(&AuditFilter {
-            action: Some("approval_decision".into()),
-            ..Default::default()
-        })
-        .unwrap();
-    let deny_ev = page
-        .events
-        .iter()
-        .find(|e| e.approval_id.as_deref() == Some(approval_id.as_str()))
-        .expect("deny 未留 approval_decision 审计");
-    assert_eq!(
-        deny_ev.command.as_deref(),
-        Some("echo approved_cmd"),
-        "拒绝审计缺命令全文"
-    );
-    assert_eq!(deny_ev.payload_json["decision"], "deny");
-
-    // 再提交 → 批准 → 执行成功
-    let m3 = m.clone();
-    let sid3 = sid.clone();
-    let jh2 = tokio::spawn(async move {
-        m3.exec(
-            &agent_actor(),
-            sid3,
-            "echo approved_cmd",
-            ExecOpts::default(),
-        )
-        .await
-    });
-    let mut approval_id = None;
-    for _ in 0..100 {
-        let items = m
-            .list_approvals(
-                &human(),
-                ApprovalFilter {
-                    pending_only: true,
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        if let Some(it) = items.first() {
-            approval_id = Some(it.id.clone());
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    m.decide_approval(&human(), approval_id.unwrap(), Decision::Approve)
-        .await
-        .unwrap();
-    let r = jh2.await.unwrap().unwrap();
-    assert_eq!(r.approval.outcome, ApprovalOutcome::Approved);
-    assert!(r.stdout.contains("approved_cmd"));
-}
-
-fn agent_actor() -> Actor {
-    Actor::Agent {
-        client_id: "test-agent".into(),
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn allow_rule_skips_approval() {
-    let m = manager().await;
-    let _ = m.center.vault.create_agent("test-agent", "Test");
-    m.center
-        .vault
-        .add_allow_pattern("test-agent", "echo *", "echo 放行")
-        .unwrap();
-    let sid = m
-        .create_session(
-            &human(),
-            CreateSessionReq {
-                host_id: "local".into(),
-            },
-        )
-        .await
-        .unwrap();
-    // C2（B01/R24）：人建会话初始 Human-owned，Agent 动作前须委托（契约 C2 首次委托）
-    m.delegate_session(&human(), sid.clone(), None)
-        .await
-        .unwrap();
-    let r = m
-        .exec(&agent_actor(), sid, "echo direct", ExecOpts::default())
-        .await
-        .unwrap();
-    assert_eq!(r.approval.outcome, ApprovalOutcome::Auto);
-    assert!(r.stdout.contains("direct"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn dangerous_pattern_never_approved() {
-    let m = manager().await;
-    m.center.engine.set_policy(
-        "test-agent",
-        Policy {
-            allow_rules: vec![AllowRule {
-                pattern: "*".into(),
-                note: "全放行".into(),
-            }],
-            ..Default::default()
-        },
-    );
-    let sid = m
-        .create_session(
-            &human(),
-            CreateSessionReq {
-                host_id: "local".into(),
-            },
-        )
-        .await
-        .unwrap();
-    // C2（B01/R24）：人建会话初始 Human-owned，Agent 动作前须委托（契约 C2 首次委托）
-    m.delegate_session(&human(), sid.clone(), None)
-        .await
-        .unwrap();
-    let r = m
-        .exec(&agent_actor(), sid, "reboot", ExecOpts::default())
-        .await;
-    assert!(matches!(
-        r,
-        Err(Error::ApprovalDenied {
-            reason: DeniedReason::DangerousPattern
-        })
-    ));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn takeover_voids_pending_approval_and_card_cannot_revive() {
-    let m = manager().await;
-    let sid = m
-        .create_session(
-            &human(),
-            CreateSessionReq {
-                host_id: "local".into(),
-            },
-        )
-        .await
-        .unwrap();
-    // C2（B01/R24）：人建会话初始 Human-owned，Agent 动作前须委托（契约 C2 首次委托）
-    m.delegate_session(&human(), sid.clone(), None)
-        .await
-        .unwrap();
-
-    // agent 提交 exec → 卡片待审批；agent 阻塞中
-    let m2 = m.clone();
-    let sid2 = sid.clone();
-    let jh = tokio::spawn(async move {
-        m2.exec(
-            &agent_actor(),
-            sid2,
-            "echo old_request",
-            ExecOpts::default(),
-        )
-        .await
-    });
-
-    let mut approval_id = None;
-    for _ in 0..200 {
-        let items = m
-            .list_approvals(
-                &human(),
-                ApprovalFilter {
-                    pending_only: true,
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        if let Some(it) = items.first() {
-            approval_id = Some(it.id.clone());
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let approval_id = approval_id.expect("卡片未出现");
-
-    // 人接管（旧请求待审批 → 接管生效即作废）
-    let report = m
-        .set_control(
-            &human(),
-            sid.clone(),
-            ControlOwner::Human,
-            ControlOpts::default(),
-        )
-        .await
-        .unwrap();
-    assert!(report.frozen);
-    // 被作废的待审批卡片应已移出 pending 队列（接管即作废）
-    let pending = m
-        .list_approvals(
-            &human(),
-            ApprovalFilter {
-                pending_only: true,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    assert!(
-        pending.iter().all(|it| it.id != approval_id),
-        "作废卡片不得仍为 pending"
-    );
-
-    // agent 阻塞调用返回 VoidedByHandback{brief}
-    let r = jh.await.unwrap();
-    match r {
-        Err(Error::VoidedByHandback { brief }) => {
-            // 简报应反映接管
-            assert!(brief
-                .facts
-                .iter()
-                .any(|f| f.subject == "控制权" || f.subject == "SSH 现场"));
-        }
-        other => panic!("期望 VoidedByHandback，得到 {other:?}"),
-    }
-
-    // 卡片状态 voided；再次 decide → 拒绝（卡片不可再生效）
-    let items = m
-        .list_approvals(&human(), ApprovalFilter::default())
-        .await
-        .unwrap();
-    let card = items.iter().find(|it| it.id == approval_id).unwrap();
-    assert_eq!(card.status, ApprovalStatus::Voided);
-    let audit = m
-        .query_audit(
-            &human(),
-            AuditFilter {
-                action: Some("approval_voided".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    let voided = audit
-        .events
-        .iter()
-        .filter(|e| e.approval_id.as_deref() == Some(approval_id.as_str()))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        voided.len(),
-        1,
-        "接管作废必须恰好留一条审计，不得竞态漏记/重复"
-    );
-    assert_eq!(
-        voided[0].payload_json.get("reason"),
-        Some(&serde_json::json!("takeover"))
-    );
-    let decide = m
-        .decide_approval(&human(), approval_id.clone(), Decision::Approve)
-        .await;
-    assert!(decide.is_err(), "作废卡片不得再生效");
-
-    // 控制权在人类：agent 动作被拒
-    let r = m
-        .exec(
-            &agent_actor(),
-            sid.clone(),
-            "echo blocked",
-            ExecOpts::default(),
-        )
-        .await;
-    assert!(matches!(r, Err(Error::ControlTakenByHuman)));
-
-    // 人类交还 → agent 先读简报再重新提交（核实后成功）
-    m.set_control(
-        &human(),
-        sid.clone(),
-        ControlOwner::Agent,
-        ControlOpts::default(),
-    )
-    .await
-    .unwrap();
-    let brief = m.get_session_brief(&human(), sid.clone()).await.unwrap();
-    assert!(!brief.facts.is_empty());
-
-    // Agent 核实现场后重新提交（等价旅程 0.1 的“核实后重新提交”）
-    let m4 = m.clone();
-    let sid4 = sid.clone();
-    let jh3 = tokio::spawn(async move {
-        m4.exec(
-            &agent_actor(),
-            sid4,
-            "echo resubmitted",
-            ExecOpts::default(),
-        )
-        .await
-    });
-    let mut new_card = None;
-    for _ in 0..200 {
-        let items = m
-            .list_approvals(
-                &human(),
-                ApprovalFilter {
-                    pending_only: true,
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        if let Some(it) = items.first() {
-            new_card = Some(it.id.clone());
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    m.decide_approval(
-        &human(),
-        new_card.expect("重新提交的审批卡片未出现"),
-        Decision::Approve,
-    )
-    .await
-    .unwrap();
-    let r = jh3.await.unwrap().unwrap();
-    assert!(r.stdout.contains("resubmitted"));
-
-    // 接管作废必须留痕（五人走查·老周）：reason=takeover、命令全文、approval_id 可核对
-    let page = m
-        .center
-        .audit
-        .query(&AuditFilter {
-            action: Some("approval_voided".into()),
-            session_id: Some(sid.clone()),
-            ..Default::default()
-        })
-        .unwrap();
-    let void_ev = page
-        .events
-        .iter()
-        .find(|e| e.approval_id.is_some())
-        .expect("接管作废未留 approval_voided 审计");
-    assert_eq!(void_ev.command.as_deref(), Some("echo old_request"));
-    assert_eq!(void_ev.payload_json["reason"], "takeover");
-    assert_eq!(void_ev.payload_json["agent"], "test-agent");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn close_session_voided_approval_leaves_audit_trail() {
-    // 会话关闭作废同款留痕（五人走查·老周）：卡片消失但审计要能回答「作废了什么、为何作废」
-    let m = manager().await;
-    let _ = m.center.vault.create_agent("test-agent", "Test");
-    let sid = m
-        .create_session(
-            &human(),
-            CreateSessionReq {
-                host_id: "local".into(),
-            },
-        )
-        .await
-        .unwrap();
-    // C2（B01/R24）：人建会话初始 Human-owned，Agent 动作前须委托（契约 C2 首次委托）
-    m.delegate_session(&human(), sid.clone(), None)
-        .await
-        .unwrap();
-
-    let m2 = m.clone();
-    let sid2 = sid.clone();
-    let jh = tokio::spawn(async move {
-        m2.exec(
-            &agent_actor(),
-            sid2,
-            "echo pending_when_closed",
-            ExecOpts::default(),
-        )
-        .await
-    });
-    let mut approval_id = None;
-    for _ in 0..200 {
-        let items = m
-            .list_approvals(
-                &human(),
-                ApprovalFilter {
-                    pending_only: true,
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        if let Some(it) = items.first() {
-            approval_id = Some(it.id.clone());
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let approval_id = approval_id.expect("卡片未出现");
-
-    m.close_session(&human(), sid.clone()).await.unwrap();
-    // agent 阻塞调用被唤醒（不得空等 120s）
-    let r = jh.await.unwrap();
-    assert!(matches!(
-        r,
-        Err(Error::VoidedByHandback { .. }) | Err(Error::ApprovalDenied { .. })
-    ));
-
-    let page = m
-        .center
-        .audit
-        .query(&AuditFilter {
-            action: Some("approval_voided".into()),
-            session_id: Some(sid.clone()),
-            ..Default::default()
-        })
-        .unwrap();
-    let void_ev = page
-        .events
-        .iter()
-        .find(|e| e.approval_id.as_deref() == Some(approval_id.as_str()))
-        .expect("关闭作废未留 approval_voided 审计");
-    assert_eq!(void_ev.command.as_deref(), Some("echo pending_when_closed"));
-    assert_eq!(void_ev.payload_json["reason"], "session_closed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -698,16 +203,12 @@ async fn human_meta_sequence_not_registered_as_command_text() {
     m.send_keys(&human(), sid.clone(), "Z").await.unwrap();
     m.send_keys(&human(), sid.clone(), "\r").await.unwrap();
 
-    // 等命令块闭合进入简报（命令（human）事实）
+    // 等命令块闭合进入块索引
     let mut detail = String::new();
     for _ in 0..100 {
-        let brief = m.get_session_brief(&human(), sid.clone()).await.unwrap();
-        if let Some(f) = brief
-            .facts
-            .iter()
-            .find(|f| f.subject.starts_with("命令") && f.detail.contains("T14META"))
-        {
-            detail = f.detail.clone();
+        let blocks = m.read_blocks(&human(), sid.clone(), 20).await.unwrap();
+        if let Some(b) = blocks.iter().find(|b| b.command.contains("T14META")) {
+            detail = b.command.clone();
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -853,13 +354,9 @@ async fn queue_busy_backpressure() {
         )
         .await
         .unwrap();
-    // C2（B01/R24）：人建会话初始 Human-owned，Agent 动作前须委托（契约 C2 首次委托）
-    m.delegate_session(&human(), sid.clone(), None)
-        .await
-        .unwrap();
     // 占住队列：一条长命令 + 8 条排队 → 第 9 条 QueueBusy。
     // CI 三档轮硬化：阻塞器必须长于满载 starvation 窗（实测本共享 VM 1082s
-    // 二进制饥饿、6s 阻塞器被拖穿→队列排空→第 9 条级联进审批门假红）——
+    // 二进制饥饿、6s 阻塞器被拖穿→队列排空）——
     // sleep 300（超时 310s）+ 头部等待 1s 保 blocker 先持槽；manager 落幕关
     // PTY，abort() 收尾不受影响
     let m2 = m.clone();
@@ -882,28 +379,16 @@ async fn queue_busy_backpressure() {
         let sid3 = sid.clone();
         tokio::spawn(async move {
             let _ = m3
-                .exec(
-                    &agent_actor(),
-                    sid3,
-                    &format!("echo q{i}"),
-                    ExecOpts::default(),
-                )
+                .exec(&human(), sid3, &format!("echo q{i}"), ExecOpts::default())
                 .await;
         });
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
-    // 第 9 条=单发探针（CI 三档轮 starvation 根治；审查三轮起改单次 match，
-    // 不再轮询重探）：slot 被阻塞器钉死时，探针只有两种合法归宿——立即
-    // QueueBusy（队列满）或挂进队列不返回（排队等槽；审批门在取槽之后，
-    // 不可能先到）。5s 未返回=已排队=判定成立；返回 Ok/其他错误=队列未满
-    // （满载下 spawn 迟 poll 计数未齐），单次判定如实落败走 assert。
-    // 阻塞器 sleep 300（此前 6s 被实测饥饿拖穿→队列排空→级联审批假红），
-    // manager 落幕关 PTY 不留残进程。
     let probe_fut = || {
         let m9 = m.clone();
         let sid9 = sid.clone();
         tokio::spawn(async move {
-            m9.exec(&agent_actor(), sid9, "echo overflow", ExecOpts::default())
+            m9.exec(&human(), sid9, "echo overflow", ExecOpts::default())
                 .await
         })
     };
@@ -985,32 +470,6 @@ async fn local_sftp_mkdir_lands_in_the_panel_directory() {
     assert!(hit.is_dir);
     assert_eq!(hit.kind, Some(EntryKind::Dir));
 
-    // 审计记下的全路径 = 规范目录 + 平台分隔符 + 名（本机通路的分隔符随平台，
-    // 不随远端 SFTP 的 `/`）
-    let sep = std::path::MAIN_SEPARATOR;
-    let page = m
-        .query_audit(
-            &human(),
-            AuditFilter {
-                action: Some("sftp_mkdir".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    let created: Vec<&str> = page
-        .events
-        .iter()
-        .filter(|e| e.payload_json.get("ok") == Some(&serde_json::json!(true)))
-        .map(|e| e.command.as_deref().unwrap())
-        .collect();
-    let want = format!("{dir}{sep}新目录");
-    assert_eq!(
-        created,
-        vec![want.as_str()],
-        "审计路径：目录 + 平台分隔符 + 名"
-    );
-
     let again = m
         .sftp_mkdir(&human(), sid.clone(), dir.clone(), "新目录".into())
         .await;
@@ -1057,7 +516,6 @@ async fn local_sftp_rename_uses_panel_canonical_separator() {
         .canonical;
     let sep = std::path::MAIN_SEPARATOR;
     let old = join_path_segment(&dir, sep, "old.txt");
-    let new = join_path_segment(&dir, sep, "new.txt");
 
     m.sftp_rename(&human(), sid.clone(), old.clone(), "new.txt".into())
         .await
@@ -1068,24 +526,6 @@ async fn local_sftp_rename_uses_panel_canonical_separator() {
         b"rename me",
         "新名保留原内容"
     );
-
-    let page = m
-        .query_audit(
-            &human(),
-            AuditFilter {
-                action: Some("sftp_rename".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    let event = page
-        .events
-        .iter()
-        .find(|e| e.command.as_deref() == Some(old.as_str()))
-        .expect("重命名应留下成功审计");
-    assert_eq!(event.payload_json.get("to"), Some(&serde_json::json!(new)));
-    assert_eq!(event.payload_json.get("ok"), Some(&serde_json::json!(true)));
 
     m.close_session(&human(), sid).await.unwrap();
 }
@@ -1393,12 +833,6 @@ async fn npu_probe_human_gate_and_local_ok() {
         .await
         .expect("human probe must not error even on non-POSIX local shell");
     let _ = base; // Windows 本地无 npu-smi：内容形状由 sshd e2e / live 测试锁
-
-    let err = m
-        .probe_npu_metrics(&agent_actor(), &sid)
-        .await
-        .expect_err("agent must be rejected");
-    assert!(matches!(err, Error::InvalidInput(_)), "got: {err:?}");
     m.close_session(&human(), sid).await.unwrap();
 }
 

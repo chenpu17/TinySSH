@@ -183,9 +183,8 @@ module.exports = {
     ck.check("十一族色板芯片在场", chipCount === 11, `${chipCount}/11`);
     const navDescs = await page.evaluate(() =>
       [...document.querySelectorAll(".settings-nav .set-nav-desc")].map((e) => e.textContent.trim()));
-    // 键位配置轮：设置分类 5→6（快捷键）；④ 记录审计轮 6→7（记录审计——时间线 · 导出）；
-    // P2-b 输出触发器轮 7→8（输出触发器——输出正则 → 通知 / 键序）
-    ck.check("导航八类各带一句定位", navDescs.length === 8 && navDescs.every((d) => d.length > 0), JSON.stringify(navDescs));
+    // 6 类：外观 / 快捷键 / 终端 / 输出触发器 / 凭据 / 关于
+    ck.check("导航六类各带一句定位", navDescs.length === 6 && navDescs.every((d) => d.length > 0), JSON.stringify(navDescs));
     // 二十二轮：外观两卡（应用外观/字号与缩放——终端配色卡随主题统一退役）
     // 用户反馈 #21：新增专注模式卡（底部主机资源开关）。
     // #40 延伸：新增助力球卡（「在桌面端显示助力球」，手机远程桌面触控场景），现为四卡。

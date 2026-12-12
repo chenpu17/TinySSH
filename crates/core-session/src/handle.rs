@@ -1,47 +1,23 @@
-//! 会话句柄：控制权状态机、exec 串行队列与执行管线、审批联动、尽力停止。
-//! 作废契约（L1 §3.1 v0.5）：接管生效时，交接前未开始的全部请求作废
-//! （待审批 / 已批准待执行 / 排队传输），阻塞调用返回 VoidedByHandback{brief}。
+//! 会话句柄：exec 串行队列与执行管线、重连恢复、tmux 面板与输出订阅。
 
 use crate::ApprovalCenter;
 use session_api::transport::tokio_util_sync::CancellationToken;
-use session_api::transport::{ChannelHandle, TransportSignal};
+use session_api::transport::ChannelHandle;
 use session_api::*;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::Write as IoWrite;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use term_core::Screen;
-use tokio::sync::{broadcast, oneshot, Mutex as AsyncMutex};
+use tokio::sync::{broadcast, Mutex as AsyncMutex};
 
-/// 重确认白名单（L1 §3.1：内置只读核实命令，Agent 不可自选）。
+/// 重确认白名单（内置只读核实命令）。
 pub const RECONFIRM_WHITELIST: &[&str] = &["pwd", "printenv", "which", "ps", "systemctl status"];
 
 /// R35 §366 并行传输上限：每会话默认 2、窗口全局 4（其余排队保持 Queued）。
 pub const TRANSFER_PER_SESSION: usize = 2;
 pub const TRANSFER_GLOBAL: usize = 4;
-
-/// 内存审批表容量上限：未被人类裁决就终结的审批（超时/取消/接管）曾与已裁决
-/// 条目一起永久滞留；历史真相在 vault/audit，内存只留最近窗口（超出按
-/// created_at 淘汰最旧的已终态条目，Pending 永不淘汰）。
-pub const APPROVAL_ITEMS_CAP: usize = 500;
-
-/// 超限淘汰：按 created_at 摘最旧的已终态条目至容量内（Pending 保留）。
-fn evict_approval_items(items: &mut HashMap<String, ApprovalItem>, cap: usize) {
-    if items.len() <= cap {
-        return;
-    }
-    let mut done: Vec<(String, chrono::DateTime<chrono::Utc>)> = items
-        .iter()
-        .filter(|(_, it)| it.status != ApprovalStatus::Pending)
-        .map(|(id, it)| (id.clone(), it.created_at))
-        .collect();
-    done.sort_by_key(|(_, ts)| *ts);
-    let excess = items.len() - cap;
-    for (id, _) in done.into_iter().take(excess) {
-        items.remove(&id);
-    }
-}
 
 /// 会话日志单文件轮转阈值（超限改名 .old 重开，只留一代）。
 pub const SESSION_LOG_ROTATE_BYTES: u64 = 64 * 1024 * 1024;
@@ -161,12 +137,6 @@ pub(crate) fn split_tmux_exec_out(text: &str) -> Option<(String, i32)> {
 /// **之后**发生——`mv` 的原子出现即「输出已完整」的完成信号，无竞态窗口。
 pub(crate) fn tmux_window_shell(cmd: &str, out: &str, rc: &str) -> String {
     format!("{{ {cmd} 2>&1; echo \"$?\" > {rc}.tmp; }} | tee {out}; mv {rc}.tmp {rc}")
-}
-
-/// 决策消息（Decision 之外还有作废路径）。
-pub enum DecisionMsg {
-    Decide(Decision),
-    Voided,
 }
 
 #[derive(Debug, Clone)]
@@ -312,8 +282,6 @@ pub struct SessionHandle {
     pub screen: AsyncMutex<Screen>,
     pub output_tx: broadcast::Sender<OutputEvent>,
 
-    // 控制权（短临界区）
-    pub owner: AsyncMutex<ControlOwner>,
     pub state: AsyncMutex<SessionState>,
     pub generation: AtomicU64,
     pub transitions: AsyncMutex<Vec<(chrono::DateTime<chrono::Utc>, String)>>,
@@ -379,15 +347,6 @@ pub struct SessionHandle {
     pub transfers: StdMutex<HashMap<TransferId, CancellationToken>>,
     /// R35 §366 每会话并行传输闸（默认 2；排队者保持 Queued，先于同目标锁获取）。
     pub xfer_gate_session: Arc<tokio::sync::Semaphore>,
-    /// send_keys 会话级授权（接管即失效）。
-    pub send_keys_auth: StdMutex<HashSet<String>>,
-
-    /// 任务目标/交接留言（R9：人类写给 Agent；随会话存亡，经 SessionBrief.goal 暴露）。
-    pub goal: StdMutex<Option<String>>,
-
-    /// R42（§6.7）：该会话是否曾被 Agent 持有控制权。构造期按 owner 定初值，
-    /// `handback` 置真。UI 据此把「首次委托」与「曾被接管后交还」的入口措辞分开。
-    pub ever_agent_owned: AtomicBool,
 
     // ---- C10 输出订阅（R11）----
     /// 字节事件序号（每 session 单调递增；仅在 pump 持 screen 锁的临界区内推进，
@@ -455,7 +414,6 @@ impl SessionHandle {
         channel: Arc<dyn ChannelHandle>,
         screen: Screen,
         center: Arc<ApprovalCenter>,
-        owner: ControlOwner,
     ) -> Arc<Self> {
         let (output_tx, _) = broadcast::channel(4096);
         // 转发状态事件桥（T44 真机冒烟补口）：transport 写口回调 → Changed 广播。
@@ -480,8 +438,6 @@ impl SessionHandle {
             channel,
             screen: AsyncMutex::new(screen),
             output_tx,
-            // C2（B01）：构造期定 owner——无「建完再接管」窗口
-            owner: AsyncMutex::new(owner),
             state: AsyncMutex::new(SessionState::Connected),
             generation: AtomicU64::new(0),
             transitions: AsyncMutex::new(Vec::new()),
@@ -494,9 +450,6 @@ impl SessionHandle {
             running: StdMutex::new(HashMap::new()),
             transfers: StdMutex::new(HashMap::new()),
             xfer_gate_session: Arc::new(tokio::sync::Semaphore::new(TRANSFER_PER_SESSION)),
-            send_keys_auth: StdMutex::new(HashSet::new()),
-            goal: StdMutex::new(None),
-            ever_agent_owned: AtomicBool::new(matches!(owner, ControlOwner::Agent)),
             output_seq: AtomicU64::new(0),
             last_ckpt_seq: AtomicU64::new(0),
             replay: StdMutex::new(ReplayRing::default()),
@@ -524,8 +477,23 @@ impl SessionHandle {
         })
     }
 
-    async fn gen_brief(&self) -> Box<SessionBrief> {
-        Box::new(crate::brief::compute(self).await)
+    /// 返回归一化后的会话当前工作目录（Windows 本地会话做盘符路径归一）。
+    pub async fn current_cwd(&self) -> Option<String> {
+        let raw = self.screen.lock().await.cwd().cloned()?;
+        #[cfg(windows)]
+        {
+            let b = raw.as_bytes();
+            if self.kind == "local" && b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() {
+                if b[2] == b':' {
+                    return Some(raw[1..].to_string());
+                }
+                if b[2] == b'/' {
+                    let drive = (b[1] as char).to_ascii_uppercase();
+                    return Some(format!("{drive}:{}", &raw[2..]));
+                }
+            }
+        }
+        Some(raw)
     }
 
     pub(crate) async fn note_transition(&self, what: &str) {
@@ -606,7 +574,6 @@ impl SessionHandle {
         opts: &ExecOpts,
         deadline: std::time::Instant,
         cancel: CancellationToken,
-        trace: ApprovalTrace,
         started: Instant,
     ) -> Result<ExecResult> {
         // C3（R24）：无集成 → 副作用前拒绝 Shell 模式（禁止自动 Fresh 降级——DC3.1/契约
@@ -701,30 +668,6 @@ impl SessionHandle {
                 return Err(Error::Cancelled);
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-
-        // 人类输入优先（agent 路径）：块空闲只保证上一条命令已收口；人类可能正在
-        // 敲半行命令（还没回车，块尚未开启），此刻写入 Agent 命令会把两段拼成一条。
-        // 等最近一次人类输入静默 HUMAN_INPUT_PRIORITY_WINDOW 再登记写入（可取消）。
-        if !actor.is_human() {
-            loop {
-                let wait = {
-                    let last = *self.last_human_input.lock().await;
-                    match last {
-                        Some(t) => HUMAN_INPUT_PRIORITY_WINDOW
-                            .checked_sub(t.elapsed())
-                            .unwrap_or_default(),
-                        None => Duration::ZERO,
-                    }
-                };
-                if wait.is_zero() {
-                    break;
-                }
-                if cancel.is_cancelled() {
-                    return Err(Error::Cancelled);
-                }
-                tokio::time::sleep(wait).await;
-            }
         }
 
         // 登记：键入归因 + 捕获 + 受管 exec_id。
@@ -856,24 +799,21 @@ impl SessionHandle {
             exec_id: exec_id.clone(),
             exit_code,
             stdout: text,
-            stderr: String::new(), // PTY 合并流：stderr 与 stdout 同源（L1 §3.1 如实标注）
+            stderr: String::new(),
             has_binary,
             truncated,
             duration: started.elapsed(),
-            approval: trace,
         })
     }
 
-    /// Fresh 模式执行（独立通道；真实退出码；镜像回放）。
+    /// Fresh 模式执行（独立通道；真实退出码）。
     async fn run_fresh(
         &self,
-        actor: &Actor,
         exec_id: &ExecId,
         cmd: &str,
         opts: &ExecOpts,
         deadline: std::time::Instant,
         cancel: CancellationToken,
-        trace: ApprovalTrace,
         started: Instant,
     ) -> Result<ExecResult> {
         self.running.lock().unwrap().insert(
@@ -888,22 +828,6 @@ impl SessionHandle {
         self.running.lock().unwrap().remove(exec_id);
         self.live_execs.lock().unwrap().remove(exec_id);
         let outcome = outcome?;
-
-        // 镜像回放桥：Fresh 结果写回屏幕，带 Agent 标注（L1 §3.1 不可省略）。
-        // 经线性化点：回放字节与传输字节同一 seq/重放环/订阅广播机制（rev-r11 发现 1 修复）
-        {
-            let client = match actor {
-                Actor::Agent { client_id } => Some(client_id.clone()),
-                _ => None,
-            };
-            let stdout = String::from_utf8_lossy(&outcome.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&outcome.stderr).into_owned();
-            let exit = outcome.exit_code.unwrap_or(-1);
-            self.feed_output_fn(|s| {
-                s.replay_fresh(cmd, client.as_deref(), &stdout, &stderr, exit, exec_id)
-            })
-            .await;
-        }
 
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
@@ -930,15 +854,10 @@ impl SessionHandle {
             has_binary: so_bin || se_bin,
             truncated: so_trunc || se_trunc,
             duration: started.elapsed(),
-            approval: trace,
         })
     }
 
-    /// tmux 联动二（Agent 分窗）：Shell 模式在已 attach 的会话上的执行基座。
-    /// 命令落进 attach 会话的 `tinyssh-agent` 专用窗口（`-d` 不切换用户视角），
-    /// 输出经 tee 落盘、rc 文件的 mv 出现为完成信号；收割走 `RC=/OUT` 分隔协议。
-    /// 与 run_fresh 的关键差异：**不镜像回放屏幕**——旁观靠 tmux 窗口本身，
-    /// 往用户当前窗口回放反而是污染（设计使然，非遗漏）。
+    /// tmux 联动：Shell 模式在已 attach 的会话上的执行基座。
     async fn run_tmux_window(
         self: &Arc<Self>,
         exec_id: &ExecId,
@@ -946,7 +865,6 @@ impl SessionHandle {
         opts: &ExecOpts,
         deadline: std::time::Instant,
         cancel: CancellationToken,
-        trace: ApprovalTrace,
         started: Instant,
         tmux_session: &str,
     ) -> Result<ExecResult> {
@@ -965,7 +883,6 @@ impl SessionHandle {
                 opts,
                 deadline,
                 cancel.clone(),
-                trace,
                 started,
                 tmux_session,
             )
@@ -982,7 +899,6 @@ impl SessionHandle {
         opts: &ExecOpts,
         deadline: std::time::Instant,
         cancel: CancellationToken,
-        trace: ApprovalTrace,
         started: Instant,
         tmux_session: &str,
     ) -> Result<ExecResult> {
@@ -1092,24 +1008,11 @@ impl SessionHandle {
             exec_id: exec_id.clone(),
             exit_code: Some(exit_code),
             stdout: so,
-            // 2>&1 已合流；stderr 通道恒空（模型侧与 Fresh 合流语义一致）
             stderr: String::new(),
             has_binary: so_bin,
             truncated: so_trunc,
             duration: started.elapsed(),
-            approval: trace,
         })
-    }
-
-    /// C9（R43）：协作 admission 的会话侧包装——**仅** Agent 受此门（人类是主权者，
-    /// 不经协作 gate）。停用/停用中/停用失败一律 `CollabDisabled`。
-    fn admit_agent_actor(&self, actor: &Actor) -> Result<()> {
-        match actor {
-            Actor::Human => Ok(()),
-            // 内置 Agent 由本进程模型配置驱动，不受 MCP 协作 admission 门约束；
-            // 外部 Agent 仍按协作状态放行/拒绝。
-            Actor::Agent { client_id } => self.center.admit_agent(client_id),
-        }
     }
 
     /// exec 管线（SessionApi::exec 的实现体）。
@@ -1119,96 +1022,13 @@ impl SessionHandle {
         cmd: &str,
         opts: ExecOpts,
     ) -> Result<ExecResult> {
-        // ③ 执行记录：包住全路径（含审批拒绝/超时/危险拦截等早退），失败吞——
-        // 记录不得使动作失败。人类动作同样入记录（agent_id=None 侧可辨）。
-        let started = Instant::now();
-        let mode_dbg = format!("{:?}", opts.mode);
-        let r = self.exec_inner(actor, cmd, opts).await;
-        let (status, exit_code, output) = match &r {
-            Ok(res) => ("ok", res.exit_code, Some(res.stdout.as_str())),
-            Err(Error::ApprovalDenied { reason }) => match reason {
-                DeniedReason::Denied => ("denied", None, None),
-                DeniedReason::ApprovalTimeout => ("timeout", None, None),
-                DeniedReason::DangerousPattern => ("dangerous", None, None),
-            },
-            Err(Error::Cancelled) => ("cancelled", None, None),
-            Err(_) => ("error", None, None),
-        };
-        self.record_action(
-            actor,
-            tinyssh_records::RecordKind::Exec,
-            cmd,
-            status,
-            exit_code,
-            Some(started.elapsed()),
-            output,
-            serde_json::json!({ "mode": mode_dbg }),
-        );
-        r
-    }
-
-    /// ③ 动作记录（exec/传输/转发共用出口）：输出摘录截断 + 脱敏后入库。
-    pub(crate) fn record_action(
-        self: &Arc<Self>,
-        actor: &Actor,
-        kind: tinyssh_records::RecordKind,
-        summary: &str,
-        status: &str,
-        exit_code: Option<i32>,
-        duration: Option<Duration>,
-        output: Option<&str>,
-        meta: serde_json::Value,
-    ) {
-        let ev = tinyssh_records::RecordEvent {
-            seq: 0,
-            ts: chrono::Utc::now(),
-            kind,
-            session_id: Some(self.id.clone()),
-            agent_id: match actor {
-                Actor::Agent { client_id } => Some(client_id.clone()),
-                Actor::Human => None,
-            },
-            summary: summary.to_string(),
-            status: status.to_string(),
-            exit_code,
-            duration_ms: duration.map(|d| d.as_millis() as u64),
-            output_excerpt: output
-                .map(|o| tinyssh_records::redact::excerpt(o, tinyssh_records::OUTPUT_EXCERPT_CAP)),
-            meta,
-        };
-        let _ = self.center.records.append(ev);
-    }
-
-    async fn exec_inner(
-        self: &Arc<Self>,
-        actor: &Actor,
-        cmd: &str,
-        opts: ExecOpts,
-    ) -> Result<ExecResult> {
         if cmd.trim().is_empty() {
             return Err(Error::InvalidInput("empty command".into()));
         }
-        // tmux 联动二（Agent 分窗）：会话 attach 在 tmux 里时外壳已被 tmux client
-        // 取代、OSC 133 不再回流，Shell 模式原本必然 ShellIntegrationUnavailable。
-        // 此时不拒绝，改把命令落进 attach 会话的专用窗口（tinyssh-agent）执行：
-        // 用户切过去可旁观、当前窗口零污染、断线命令不死（tmux 服务端托管）。
-        // 仅 SSH 会话且确已 attach 才分流；未 attach 的世界一行行为不变。
         let tmux_target = if opts.mode == ExecMode::Shell && self.kind == "ssh" {
             self.tmux_view.lock().unwrap().session.clone()
         } else {
             None
-        };
-        // 1) 控制权与重确认检查（人类是主权者，永不被拦；限制只作用于 Agent）
-        let reconfirm_verify = {
-            let owner = *self.owner.lock().await;
-            let state = *self.state.lock().await;
-            if owner == ControlOwner::Human && !actor.is_human() {
-                return Err(Error::ControlTakenByHuman);
-            }
-            if state == SessionState::Reconfirming && !actor.is_human() && !is_whitelisted(cmd) {
-                return Err(Error::ReconfirmingPending);
-            }
-            state == SessionState::Reconfirming && is_whitelisted(cmd)
         };
 
         let exec_id = format!("e-{}", uuid::Uuid::new_v4());
@@ -1218,7 +1038,7 @@ impl SessionHandle {
             .unwrap()
             .insert(exec_id.clone(), cancel.clone());
 
-        // 2) 串行队列（背压：超上限立即 QueueBusy）
+        // 串行队列（背压：超上限立即 QueueBusy）
         let pos = self.queue_waiters.fetch_add(1, Ordering::SeqCst) + 1;
         if pos > MAX_EXEC_QUEUE {
             self.queue_waiters.fetch_sub(1, Ordering::SeqCst);
@@ -1228,126 +1048,16 @@ impl SessionHandle {
             });
         }
         self.pending.lock().unwrap().push(exec_id.clone());
-        let gen_at_entry = self.generation.load(Ordering::SeqCst);
         let _slot = self.exec_slot.lock().await;
         self.queue_waiters.fetch_sub(1, Ordering::SeqCst);
         self.pending.lock().unwrap().retain(|e| e != &exec_id);
-        if self.generation.load(Ordering::SeqCst) != gen_at_entry {
-            self.live_execs.lock().unwrap().remove(&exec_id);
-            return Err(Error::VoidedByHandback {
-                brief: self.gen_brief().await,
-            });
-        }
-        // C9（R43）：排队等槽期间协作被停用 → 本动作作废（连审批卡都不生成）。
-        if let Err(e) = self.admit_agent_actor(actor) {
-            self.live_execs.lock().unwrap().remove(&exec_id);
-            return Err(e);
-        }
         let _cancel_guard = CancelOnDrop(exec_id.clone(), cancel.clone(), &self.live_execs);
 
-        // 3) 审批门（ADR-5：核心层强制；人类短路）
         let started = Instant::now();
-        let mut effective_cmd = cmd.to_string();
-        let mut edited_cmd: Option<String> = None;
-        let trace = match actor {
-            Actor::Human => ApprovalTrace {
-                approval_id: None,
-                outcome: ApprovalOutcome::HumanActor,
-            },
-            Actor::Agent { client_id } => {
-                // 重确认白名单：内置只读核实命令，不进审批（核心自动判定完成）
-                if reconfirm_verify {
-                    ApprovalTrace {
-                        approval_id: None,
-                        outcome: ApprovalOutcome::Auto,
-                    }
-                } else {
-                    let eval = self.center.engine.evaluate(client_id, &effective_cmd);
-                    match eval.verdict {
-                        tinyssh_approval::SegmentVerdict::Dangerous => {
-                            self.center.audit.append(
-                                actor,
-                                "exec_denied",
-                                Some(&self.id),
-                                Some(&effective_cmd),
-                                serde_json::json!({"reason": "dangerous_pattern"}),
-                                None,
-                            )?;
-                            return Err(Error::ApprovalDenied {
-                                reason: DeniedReason::DangerousPattern,
-                            });
-                        }
-                        tinyssh_approval::SegmentVerdict::AutoAllow => ApprovalTrace {
-                            approval_id: None,
-                            outcome: ApprovalOutcome::Auto,
-                        },
-                        tinyssh_approval::SegmentVerdict::NeedsApproval => {
-                            // ② 自主模式：人类按 Agent 显式授权期间跳过逐条审批。
-                            // deny 名单已在上面 Dangerous 分支硬拦（先于本分支）；
-                            // 传输仍逐条审批；记录/审计照常（本动作 outcome=Autonomous 可辨）。
-                            if self.center.autonomy_active(client_id) {
-                                ApprovalTrace {
-                                    approval_id: None,
-                                    outcome: ApprovalOutcome::Autonomous,
-                                }
-                            } else {
-                                let (t, edited) = self
-                                    .wait_approval(
-                                        actor,
-                                        client_id,
-                                        &exec_id,
-                                        &effective_cmd,
-                                        &eval,
-                                        true,
-                                        opts.mode == ExecMode::Fresh,
-                                        tmux_target
-                                            .as_deref()
-                                            .map(|_| "【tmux：命令将进远端专属窗口（tinyssh-agent）执行，不延续当前终端现场】"),
-                                        cancel.clone(),
-                                    )
-                                    .await?;
-                                edited_cmd = edited;
-                                t
-                            }
-                        }
-                    }
-                }
-            }
-        };
-        if let Some(c) = edited_cmd {
-            effective_cmd = c;
-        }
-
-        // 4) 开始前再查作废（已批准未开始 → 同样作废）
-        if self.generation.load(Ordering::SeqCst) != gen_at_entry {
-            return Err(Error::VoidedByHandback {
-                brief: self.gen_brief().await,
-            });
-        }
-        // 审批期间人类可能接管、会话可能重连进入 Reconfirming：批准的是批准时的
-        // 现场，现场已变则非人类动作一律作废（与入口门同口径）。唯一放行的是重确认
-        // 核实本身：入口即在重确认态、命令在白名单内（reconfirm_verify，不进审批）
-        // 的只读命令，正是拿来核实新现场的，执行成功即据此退出重确认（L1 §3.1）。
-        // Connected 下提交、审批期间才进入重确认的动作不在此列——reconfirm_verify
-        // 为假，批准的不是新现场，照旧作废。
-        if !actor.is_human() {
-            let owner = *self.owner.lock().await;
-            let state = *self.state.lock().await;
-            if owner == ControlOwner::Human {
-                return Err(Error::ControlTakenByHuman);
-            }
-            if state == SessionState::Reconfirming && !reconfirm_verify {
-                return Err(Error::ReconfirmingPending);
-            }
-        }
-        // C9（R43）：执行开始前复核协作 admission——停用期间（含排队/审批期间被停用）
-        // 的 Agent 动作在此作废，不因排队或旧批准继续执行（§9 line 562-568）。
-        self.admit_agent_actor(actor)?;
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
 
-        // 5) 执行
         let timeout_d = opts.timeout.unwrap_or(DEFAULT_EXEC_TIMEOUT);
         let deadline = Instant::now() + timeout_d;
         let result = match opts.mode {
@@ -1355,11 +1065,10 @@ impl SessionHandle {
                 if let Some(sess) = &tmux_target {
                     self.run_tmux_window(
                         &exec_id,
-                        &effective_cmd,
+                        cmd,
                         &opts,
                         deadline,
                         cancel.clone(),
-                        trace.clone(),
                         started,
                         sess,
                     )
@@ -1368,480 +1077,27 @@ impl SessionHandle {
                     self.run_shell(
                         actor,
                         &exec_id,
-                        &effective_cmd,
+                        cmd,
                         &opts,
                         deadline,
                         cancel.clone(),
-                        trace.clone(),
                         started,
                     )
                     .await
                 }
             }
             ExecMode::Fresh => {
-                self.run_fresh(
-                    actor,
-                    &exec_id,
-                    &effective_cmd,
-                    &opts,
-                    deadline,
-                    cancel.clone(),
-                    trace.clone(),
-                    started,
-                )
-                .await
+                self.run_fresh(&exec_id, cmd, &opts, deadline, cancel.clone(), started)
+                    .await
             }
         };
 
-        // 6) 重确认推进：人类任意成功命令 / Agent 只读白名单 → 退出 Reconfirming。
-        // 必须 emit State：否则 UI 只能等 3s 轮询，标签红点会滞后甚至看起来不消失。
-        if result.is_ok() && reconfirm_done(actor, &effective_cmd) {
+        // 重确认推进：人类任意成功命令 → 退出 Reconfirming。
+        if result.is_ok() && reconfirm_done(actor, cmd) {
             self.complete_reconfirm().await;
         }
 
-        // 7) 审计
-        let audit_payload = match &result {
-            Ok(r) => serde_json::json!({
-                "exit_code": r.exit_code, "duration_ms": r.duration.as_millis() as u64,
-                "truncated": r.truncated, "mode": format!("{:?}", opts.mode),
-                "autonomous": matches!(trace.outcome, ApprovalOutcome::Autonomous),
-            }),
-            Err(e) => serde_json::json!({
-                "error": e.to_string(),
-                "autonomous": matches!(trace.outcome, ApprovalOutcome::Autonomous),
-            }),
-        };
-        let _ = self.center.audit.append(
-            actor,
-            "exec",
-            Some(&self.id),
-            Some(&effective_cmd),
-            audit_payload,
-            trace.approval_id.as_deref(),
-        );
-
         result
-    }
-
-    /// 创建并等待审批决策（120s 超时 → ApprovalTimeout；接管 → Voided）。
-    /// `editable`：该卡是否支持编辑后批准（exec true；转发/传输 false——
-    /// 参数无法从编辑文本回解，T44 复核中-2）。`fresh`：Fresh 模式卡标注
-    /// 「不继承当前终端目录/环境」（C3 契约）。`scene_note`：场景注记追加在
-    /// 卡面摘要尾部（tmux 联动二的专窗执行同属「不延续现场」，如实标注）。
-    pub async fn wait_approval(
-        &self,
-        actor: &Actor,
-        client_id: &AgentClientId,
-        _exec_id: &ExecId,
-        cmd: &str,
-        eval: &tinyssh_approval::Evaluation,
-        editable: bool,
-        fresh: bool,
-        scene_note: Option<&str>,
-        cancel: CancellationToken,
-    ) -> Result<(ApprovalTrace, Option<String>)> {
-        let mut summary = target_summary(cmd);
-        if fresh {
-            summary.push_str("【Fresh：不继承当前终端目录/环境】");
-        }
-        if let Some(note) = scene_note {
-            summary.push_str(note);
-        }
-        let item = ApprovalItem {
-            id: format!("a-{}", uuid::Uuid::new_v4()),
-            session_id: self.id.clone(),
-            agent_id: client_id.clone(),
-            command: cmd.to_string(),
-            edited_command: None,
-            target_summary: summary,
-            segment_report: eval.segments.clone(),
-            session_busy: self.screen.lock().await.blocks.has_open_block(),
-            editable,
-            created_at: chrono::Utc::now(),
-            status: ApprovalStatus::Pending,
-            attempt_id: None,
-            // R42（§6.7）：请求发起时的「可用目的」快照（读取路径会再按当前目标投影刷新）。
-            purpose: self.goal.lock().unwrap().clone(),
-        };
-        let gen_at_entry = self.generation.load(Ordering::SeqCst);
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut decisions = self.center.decisions.lock().unwrap();
-            decisions.insert(item.id.clone(), tx);
-        }
-        {
-            let mut items = self.center.items.lock().unwrap();
-            items.insert(item.id.clone(), item.clone());
-            evict_approval_items(&mut items, APPROVAL_ITEMS_CAP);
-        }
-        if let Err(e) = self.center.vault.save_approval(&item) {
-            tracing::warn!("save approval: {e}");
-        }
-        let _ = self
-            .center
-            .approvals_tx
-            .send(ApprovalEvent::New(item.clone()));
-        let _ = self.center.audit.append(
-            actor,
-            "approval_requested",
-            Some(&self.id),
-            Some(cmd),
-            serde_json::json!({"segments": eval.segments}),
-            Some(&item.id),
-        );
-
-        // 卡片登记与代际捕获之间发生接管 → 登记后复查一次，即时作废返回
-        // （否则该请求会空等到 120s 超时而非立即 VoidedByHandback）
-        if self.generation.load(Ordering::SeqCst) != gen_at_entry {
-            let _ = self.void_pending_approval(&item.id, "takeover");
-            self.forget_decision(&item.id);
-            return Err(Error::VoidedByHandback {
-                brief: self.gen_brief().await,
-            });
-        }
-        let decision: DecisionMsg = tokio::select! {
-            r = rx => match r {
-                Ok(msg) => msg,
-                Err(_) => return Err(Error::Storage("decision channel dropped".into())),
-            },
-            _ = tokio::time::sleep(DEFAULT_APPROVAL_TIMEOUT) => {
-                self.mark_status(&item.id, ApprovalStatus::Timeout);
-                self.forget_decision(&item.id);
-                // 超时也必须持久化 + 推 Updated：此前只改内存表，FE 依赖 3s 轮询
-                // 才看到卡片消失，重启后甚至可能回读成 Pending；审批卡没有任何
-                // 「已超时」的即时反馈，用户以为按钮只是消失了。
-                let timed_out = self.center.items.lock().unwrap().get(&item.id).cloned();
-                if let Some(mut it) = timed_out {
-                    it.status = ApprovalStatus::Timeout;
-                    let _ = self.center.vault.save_approval(&it);
-                    let _ = self.center.approvals_tx.send(ApprovalEvent::Updated(it));
-                }
-                return Err(Error::ApprovalDenied { reason: DeniedReason::ApprovalTimeout });
-            }
-            _ = cancel.cancelled() => {
-                // 取消（cancel_exec）与 timeout/接管同责收尾（审计 R4）：不置 Voided
-                // 则卡片永久 Pending、decisions 的 oneshot 滞留，人类后续决定报
-                // "receiver dropped" 且卡仍是 Pending
-                self.mark_status(&item.id, ApprovalStatus::Voided);
-                self.forget_decision(&item.id);
-                let voided_item = self.center.items.lock().unwrap().get(&item.id).cloned();
-                if let Some(mut it) = voided_item {
-                    it.status = ApprovalStatus::Voided;
-                    let _ = self.center.vault.save_approval(&it);
-                    let _ = self.center.approvals_tx.send(ApprovalEvent::Updated(it));
-                }
-                return Err(Error::Cancelled);
-            }
-            // 接管发生 → 本请求作废（含待审批卡片）
-            _ = async {
-                loop {
-                    if self.generation.load(Ordering::SeqCst) != gen_at_entry { break; }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            } => {
-                let _ = self.void_pending_approval(&item.id, "takeover");
-                self.forget_decision(&item.id);
-                return Err(Error::VoidedByHandback { brief: self.gen_brief().await });
-            }
-        };
-
-        // C9（R43）：批准（**含编辑后批准**）后、执行前复核 admission——停用期间
-        // 已批准未执行的请求作废（不因旧审批决定继续执行）。两臂对称：只挡直接
-        // 批准会漏掉「保存并批准」（ApproveEdited）这条 UI 可达路径。
-        if matches!(
-            decision,
-            DecisionMsg::Decide(Decision::Approve)
-                | DecisionMsg::Decide(Decision::ApproveEdited(_))
-        ) {
-            if let Err(e) = self.admit_agent_actor(actor) {
-                self.mark_status(&item.id, ApprovalStatus::Voided);
-                self.forget_decision(&item.id);
-                let snap = self.center.items.lock().unwrap().get(&item.id).cloned();
-                if let Some(mut it) = snap {
-                    it.status = ApprovalStatus::Voided;
-                    let _ = self.center.vault.save_approval(&it);
-                    let _ = self.center.approvals_tx.send(ApprovalEvent::Updated(it));
-                }
-                return Err(e);
-            }
-        }
-        match decision {
-            DecisionMsg::Decide(Decision::Approve) => {
-                self.mark_status(&item.id, ApprovalStatus::Approved);
-                Ok((
-                    ApprovalTrace {
-                        approval_id: Some(item.id),
-                        outcome: ApprovalOutcome::Approved,
-                    },
-                    None,
-                ))
-            }
-            DecisionMsg::Decide(Decision::ApproveEdited(c)) => {
-                if !self.center.engine.is_editable_decision(client_id, &c) {
-                    self.mark_status(&item.id, ApprovalStatus::Denied);
-                    return Err(Error::ApprovalDenied {
-                        reason: DeniedReason::DangerousPattern,
-                    });
-                }
-                self.mark_edited(&item.id, &c);
-                Ok((
-                    ApprovalTrace {
-                        approval_id: Some(item.id),
-                        outcome: ApprovalOutcome::ApprovedEdited,
-                    },
-                    Some(c),
-                ))
-            }
-            DecisionMsg::Decide(Decision::Deny) => {
-                self.mark_status(&item.id, ApprovalStatus::Denied);
-                let _ = self.center.audit.append(
-                    actor,
-                    "approval_denied",
-                    Some(&self.id),
-                    Some(cmd),
-                    serde_json::json!({}),
-                    Some(&item.id),
-                );
-                Err(Error::ApprovalDenied {
-                    reason: DeniedReason::Denied,
-                })
-            }
-            DecisionMsg::Voided => {
-                self.mark_status(&item.id, ApprovalStatus::Voided);
-                return Err(Error::VoidedByHandback {
-                    brief: self.gen_brief().await,
-                });
-            }
-        }
-    }
-
-    fn mark_status(&self, id: &str, status: ApprovalStatus) {
-        let mut items = self.center.items.lock().unwrap();
-        if let Some(it) = items.get_mut(id) {
-            it.status = status;
-        }
-        // 注意：这里**不动 decisions**。外部作废方（takeover/close_session）与本
-        // future 的 select 多臂存在竞态——若在此摘除 oneshot 且不发送，rx 臂同时
-        // 变 ready（Err(Canceled)），随机选中即把本应 VoidedByHandback 的路径污染
-        // 成 Storage 错。oneshot 的清理归 wait_approval 自己的出口（forget_decision）
-        // 与显式 send(Voided) 的收口方（close_session）。
-    }
-
-    /// 原子作废一张仍为 Pending 的审批卡，并持久化 + 推送 + 审计。
-    ///
-    /// 接管循环与 wait_approval 的代际轮询臂会并发收尾同一张卡；状态迁移必须在
-    /// 同一把锁内完成且只允许一方拿到卡片，避免两边都以为对方会写审计而漏记。
-    /// 返回 false 表示卡片已被别处收尾，调用方只需继续清理自己的 oneshot。
-    fn void_pending_approval(&self, id: &str, reason: &str) -> bool {
-        let voided = {
-            let mut items = self.center.items.lock().unwrap();
-            match items.get_mut(id) {
-                Some(it) if it.status == ApprovalStatus::Pending => {
-                    it.status = ApprovalStatus::Voided;
-                    Some(it.clone())
-                }
-                _ => None,
-            }
-        };
-        let Some(it) = voided else { return false };
-        let _ = self.center.vault.save_approval(&it);
-        let _ = self.center.audit.append(
-            &Actor::Human,
-            "approval_voided",
-            Some(&self.id),
-            Some(&it.command),
-            serde_json::json!({"reason": reason, "agent": it.agent_id}),
-            Some(id),
-        );
-        let _ = self.center.approvals_tx.send(ApprovalEvent::Updated(it));
-        true
-    }
-
-    /// wait_approval 出口自清：摘除本卡仍挂着的 oneshot Sender（仅超时/取消/
-    /// 接管返回等 waiter 自己退出时调用；无人再需要它，留着即泄漏）。
-    fn forget_decision(&self, id: &str) {
-        self.center.decisions.lock().unwrap().remove(id);
-    }
-
-    fn mark_edited(&self, id: &str, edited: &str) {
-        let mut items = self.center.items.lock().unwrap();
-        if let Some(it) = items.get_mut(id) {
-            it.status = ApprovalStatus::ApprovedEdited;
-            it.edited_command = Some(edited.to_string());
-        }
-    }
-
-    /// 尽力停止：SIGINT→SIGQUIT 升级（Shell）；通道取消（Fresh）。逐条真实结果。
-    /// pub(crate)：Agent「停止」按钮（SessionManager::cancel_agent_work）复用，
-    /// 否则 Shell 命令只取消本地等待、远端进程照跑。
-    pub(crate) async fn stop_one(
-        &self,
-        exec_id: &ExecId,
-        running: &RunningExec,
-    ) -> (ExecId, StopOutcome) {
-        match running.mode {
-            ExecMode::Shell => {
-                let _ = self.channel.signal(TransportSignal::Interrupt).await;
-                if self.wait_exec_exit(exec_id, Duration::from_secs(2)).await {
-                    let code = self
-                        .screen
-                        .lock()
-                        .await
-                        .blocks
-                        .last_blocks(1)
-                        .last()
-                        .and_then(|b| b.exit_code)
-                        .unwrap_or(0);
-                    return (exec_id.clone(), StopOutcome::Exited(code));
-                }
-                let _ = self.channel.signal(TransportSignal::Quit).await;
-                if self.wait_exec_exit(exec_id, Duration::from_secs(2)).await {
-                    return (exec_id.clone(), StopOutcome::Escalated);
-                }
-                (exec_id.clone(), StopOutcome::Unresponsive)
-            }
-            ExecMode::Fresh => {
-                running.cancel.cancel();
-                (exec_id.clone(), StopOutcome::Escalated)
-            }
-        }
-    }
-
-    async fn wait_exec_exit(&self, exec_id: &str, wait: Duration) -> bool {
-        let deadline = Instant::now() + wait;
-        loop {
-            if !self.running.lock().unwrap().contains_key(exec_id) {
-                return true; // 已从 running 移除 = 已退出
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    }
-
-    /// 接管契约（PRD FR-6 v0.5）。
-    pub async fn takeover(self: &Arc<Self>, opts: ControlOpts) -> Result<TakeoverReport> {
-        let mut owner = self.owner.lock().await;
-        if *owner == ControlOwner::Human {
-            drop(owner);
-            // 幂等：重复接管直接返回当前状态
-            return Ok(TakeoverReport {
-                frozen: true,
-                paused_queue: Vec::new(),
-                stopped: Vec::new(),
-                brief: *self.gen_brief().await,
-            });
-        }
-        // 1) 冻结：控制权原子切换 + 代际 +1（所有交接前未开始请求作废）
-        *owner = ControlOwner::Human;
-        drop(owner);
-        self.generation.fetch_add(1, Ordering::SeqCst);
-        self.note_transition("人类接管（交接前未开始的请求全部作废）")
-            .await;
-
-        // 2) 作废待审批卡片（不可再生效）
-        let voided_ids: Vec<ApprovalId> = {
-            let items = self.center.items.lock().unwrap();
-            items
-                .iter()
-                .filter(|(_, it)| it.session_id == self.id && it.status == ApprovalStatus::Pending)
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
-        for id in &voided_ids {
-            // 与 wait_approval 的代际轮询臂竞争同一张卡：由原子 helper 决定唯一
-            // 收尾方，保证“接管作废”审计不因调度顺序丢失。
-            let _ = self.void_pending_approval(id, "takeover");
-        }
-
-        // 3) 排队（未开始）exec 作废并列出
-        let paused_queue: Vec<ExecId> = std::mem::take(&mut *self.pending.lock().unwrap());
-        for id in &paused_queue {
-            if let Some(c) = self.live_execs.lock().unwrap().get(id) {
-                c.cancel();
-            }
-        }
-        // 4) 排队传输作废
-        {
-            let mut transfers = self.transfers.lock().unwrap();
-            for (_, t) in transfers.iter_mut() {
-                t.cancel();
-            }
-        }
-        // 5) send_keys 会话级授权失效（expires: 接管）
-        self.send_keys_auth.lock().unwrap().clear();
-
-        // 6) 尽力停止运行中任务（显式选项）
-        let mut stopped = Vec::new();
-        if opts.stop_running == StopPolicy::BestEffort {
-            let running: Vec<(ExecId, RunningExec)> = self
-                .running
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        k.clone(),
-                        RunningExec {
-                            mode: v.mode,
-                            cancel: v.cancel.clone(),
-                            started: v.started,
-                        },
-                    )
-                })
-                .collect();
-            for (id, r) in &running {
-                let outcome = self.stop_one(id, r).await;
-                stopped.push(outcome);
-            }
-        }
-
-        let brief = self.gen_brief().await;
-        let _ = self.center.audit.append(
-            &Actor::Human,
-            "takeover",
-            Some(&self.id),
-            None,
-            serde_json::json!({"voided_approvals": voided_ids, "paused_queue": paused_queue, "stopped": stopped.iter().map(|(e, o)| (e, format!("{o:?}"))).collect::<Vec<_>>()}),
-            None,
-        );
-        Ok(TakeoverReport {
-            frozen: true,
-            paused_queue,
-            stopped,
-            brief: *brief,
-        })
-    }
-
-    /// 交还契约：恢复 Agent 控制权；旧请求不自动执行（已在接管时作废）。
-    pub async fn handback(self: &Arc<Self>) -> Result<TakeoverReport> {
-        {
-            let mut owner = self.owner.lock().await;
-            if *owner == ControlOwner::Agent {
-                return Err(Error::InvalidInput("control already owned by agent".into()));
-            }
-            *owner = ControlOwner::Agent;
-        }
-        // R42（§6.7）：控制权一旦到过 Agent，此后 Human-owned 的入口措辞即「交还 Agent」。
-        self.ever_agent_owned.store(true, Ordering::SeqCst);
-        self.note_transition("人类交还（Agent 先读简报，再重新决定动作）")
-            .await;
-        let brief = self.gen_brief().await;
-        let _ = self.center.audit.append(
-            &Actor::Human,
-            "handback",
-            Some(&self.id),
-            None,
-            serde_json::json!({}),
-            None,
-        );
-        Ok(TakeoverReport {
-            frozen: false,
-            paused_queue: Vec::new(),
-            stopped: Vec::new(),
-            brief: *brief,
-        })
     }
 
     /// 断线 → 尽力重连（不含注入；注入由 pump 在"先订阅"之后调用 reinject_integration）。
@@ -2249,14 +1505,7 @@ impl SessionHandle {
             return Err(PaneOpenError::Fatal(Error::SessionClosed));
         }
         crate::spawn_pane_pump(self.clone(), pane, rx);
-        let _ = self.center.audit.append(
-            &Actor::Human,
-            "tmux_pane_open",
-            Some(&self.id),
-            Some(&cmd),
-            serde_json::json!({"tmux_session": cur_name, "pane_id": pane_id, "rebuild": rebuild}),
-            None,
-        );
+        let _ = (cmd, cur_name, rebuild);
         Ok(pane_id)
     }
 
@@ -2595,9 +1844,6 @@ impl<'a> Drop for CancelOnDrop<'a> {
 pub fn source_of(actor: &Actor) -> term_core::BlockSource {
     match actor {
         Actor::Human => term_core::BlockSource::Human,
-        Actor::Agent { client_id } => term_core::BlockSource::Agent {
-            client_id: client_id.clone(),
-        },
     }
 }
 
@@ -2606,22 +1852,6 @@ pub fn sanitize_utf8(text: &str) -> (bool, String) {
     // from_utf8_lossy 已在转换处处理；这里检查是否有替换符
     let has_binary = text.contains('\u{fffd}');
     (has_binary, text.to_string())
-}
-
-/// 审批卡片的目标摘要（命令本身的破坏性提示）。
-pub fn target_summary(cmd: &str) -> String {
-    let t = cmd.trim();
-    let first = t.split_whitespace().next().unwrap_or("");
-    match first {
-        "rm" => "删除文件/目录".into(),
-        "mv" => "移动/覆盖文件".into(),
-        "systemctl" => "服务管理".into(),
-        "docker" => "容器操作".into(),
-        "kill" | "pkill" => "终止进程".into(),
-        "chmod" | "chown" => "权限变更".into(),
-        "dd" => "块设备写入".into(),
-        _ => format!("执行命令（{first}）"),
-    }
 }
 
 #[cfg(test)]
@@ -2712,16 +1942,10 @@ mod tests {
     }
 
     #[test]
-    fn human_any_command_finishes_reconfirm_but_agent_stays_whitelisted() {
+    fn human_any_command_finishes_reconfirm() {
         let human = Actor::Human;
-        let agent = Actor::Agent {
-            client_id: "agent-a".into(),
-        };
         assert!(reconfirm_done(&human, "ls -la"));
         assert!(reconfirm_done(&human, "cd /tmp"));
-        assert!(reconfirm_done(&agent, "pwd"));
-        assert!(!reconfirm_done(&agent, "ls"));
-        assert!(!reconfirm_done(&agent, "rm -rf /tmp/x"));
     }
 
     #[test]
@@ -2755,53 +1979,6 @@ mod tests {
 #[cfg(test)]
 mod stability_tests {
     use super::*;
-
-    /// 稳定轮：审批内存表超限淘汰——最旧的已终态条目被摘、Pending 保留、
-    /// 容量收至上限；未超限不动。
-    #[test]
-    fn approval_items_eviction_keeps_pending_and_newest() {
-        fn mk(id: &str, age_secs: i64, status: ApprovalStatus) -> ApprovalItem {
-            ApprovalItem {
-                id: id.into(),
-                session_id: "s-1".into(),
-                agent_id: "cc".into(),
-                command: "ls".into(),
-                edited_command: None,
-                target_summary: String::new(),
-                segment_report: vec![],
-                session_busy: false,
-                editable: false,
-                created_at: chrono::Utc::now() + chrono::Duration::seconds(age_secs),
-                status,
-                attempt_id: None,
-                purpose: None,
-            }
-        }
-        let mut items: HashMap<String, ApprovalItem> = HashMap::new();
-        // 10 条已终态（age 递增 = 0 最旧）+ 2 条 Pending（更老也必须保留）
-        for i in 0..10 {
-            let it = mk(&format!("a-{i}"), i, ApprovalStatus::Denied);
-            items.insert(it.id.clone(), it);
-        }
-        for i in 0..2 {
-            let it = mk(&format!("p-{i}"), -100 - i, ApprovalStatus::Pending);
-            items.insert(it.id.clone(), it);
-        }
-        evict_approval_items(&mut items, 6);
-        assert_eq!(items.len(), 6, "淘汰后容量收至上限：{:?}", items.keys());
-        assert!(
-            items.contains_key("p-0") && items.contains_key("p-1"),
-            "Pending 永不淘汰"
-        );
-        assert!(
-            !items.contains_key("a-0") && !items.contains_key("a-1"),
-            "最旧终态先走"
-        );
-        assert!(items.contains_key("a-9"), "最新终态保留");
-        // 未超限：不动
-        evict_approval_items(&mut items, 6);
-        assert_eq!(items.len(), 6);
-    }
 
     /// 稳定轮：会话日志轮转——超限改名 .old（覆盖上一代）重开，内容两边分对。
     #[test]

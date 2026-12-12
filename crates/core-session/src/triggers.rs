@@ -14,16 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use session_api::{
-    ApprovalItem, ApprovalStatus, Decision, SegmentReport, TriggerAction, TriggerEvent,
-    TriggerRule, DEFAULT_APPROVAL_TIMEOUT, TRIGGERS_KV_KEY,
-};
+use session_api::{TriggerAction, TriggerEvent, TriggerRule, TRIGGERS_KV_KEY};
 
-use crate::{
-    charset::encode,
-    handle::{DecisionMsg, SessionHandle},
-    ApprovalCenter, Error, Result,
-};
+use crate::{handle::SessionHandle, ApprovalCenter, Error, Result};
 
 /// 规则条数上限（设置卡是有意的小工具，不是规则引擎平台）。
 pub const MAX_RULES: usize = 32;
@@ -33,34 +26,6 @@ const ROLLING_CAP: usize = 8192;
 const MAX_LINES_PER_CHUNK: usize = 64;
 /// 审批卡摘要里引用的命中行长度。
 const EXCERPT_CHARS: usize = 160;
-
-/// 键序转义解码：`\r` `\n` `\t` `\0` `\\` → 控制字符；其余 `\x` 形态拒绝。
-/// 规则里存**转义原文**（HTML 输入框装不下真实 CR；存原文才能保真回显/再编辑），
-/// 发送前才解码。
-fn decode_keys(s: &str) -> Result<String> {
-    let mut out = String::with_capacity(s.len());
-    let mut it = s.chars();
-    while let Some(c) = it.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match it.next() {
-            Some('r') => out.push('\r'),
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('0') => out.push('\0'),
-            Some('\\') => out.push('\\'),
-            other => {
-                return Err(Error::InvalidInput(format!(
-                    "无法识别的键序转义 \\{}（支持 \\r \\n \\t \\0 \\\\）",
-                    other.map(String::from).unwrap_or_default()
-                )));
-            }
-        }
-    }
-    Ok(out)
-}
 
 pub struct CompiledRule {
     pub rule: TriggerRule,
@@ -110,17 +75,6 @@ impl TriggerEngine {
             let re = regex::Regex::new(&pattern)
                 .map_err(|e| Error::InvalidInput(format!("规则「{name}」正则无效：{e}")))?;
             let keys = match &r.action {
-                TriggerAction::SendKeys => {
-                    let k = r.keys.clone().unwrap_or_default();
-                    if k.is_empty() {
-                        return Err(Error::InvalidInput(format!(
-                            "规则「{name}」动作为「发送键序」，必须填写要发送的键序"
-                        )));
-                    }
-                    // 存转义原文；此处只校验可解码（坏转义整体拒绝）
-                    decode_keys(&k)?;
-                    Some(k)
-                }
                 TriggerAction::Notify => None,
             };
             let rule = TriggerRule {
@@ -254,8 +208,7 @@ pub fn strip_ansi(s: &str) -> String {
     out
 }
 
-/// pump tap：喂引擎并对命中执行动作（notify 直发事件；send 建审批卡异步等裁决）。
-/// 全程同步、无锁跨 await——审批等待在独立任务里。
+/// pump tap：喂引擎并对命中执行通知动作（直发事件，无副作用）。
 pub(crate) fn on_output(center: &Arc<ApprovalCenter>, h: &Arc<SessionHandle>, text: &str) {
     if text.is_empty() {
         return;
@@ -267,19 +220,7 @@ pub(crate) fn on_output(center: &Arc<ApprovalCenter>, h: &Arc<SessionHandle>, te
     for f in fires {
         let action = match f.rule.action {
             TriggerAction::Notify => "notify",
-            TriggerAction::SendKeys => "send",
         };
-        let actor = session_api::Actor::Agent {
-            client_id: "trigger".to_string(),
-        };
-        let _ = center.audit.append(
-            &actor,
-            "trigger_fired",
-            Some(&h.id),
-            Some(&f.rule.name),
-            serde_json::json!({"action": action, "matched": f.matched}),
-            None,
-        );
         let _ = center.trigger_tx.send(TriggerEvent {
             sid: h.id.clone(),
             rule_id: f.rule.id.clone(),
@@ -287,182 +228,7 @@ pub(crate) fn on_output(center: &Arc<ApprovalCenter>, h: &Arc<SessionHandle>, te
             action: action.to_string(),
             matched: f.matched.clone(),
         });
-        if let TriggerAction::SendKeys = f.rule.action {
-            let keys = f.rule.keys.clone().unwrap_or_default();
-            spawn_send_approval(center, h, &f.rule.name, &keys, &f.matched);
-        }
     }
-}
-
-/// SendKeys 命中：装配审批卡（人类裁决，可编辑键序），批准后直写通道。
-/// 键序**不** register_outgoing——它不是命令文本，记块会伪造归因
-///（孤儿 C/D 由块索引忽略，见 term-core block 测试）。
-fn spawn_send_approval(
-    center: &Arc<ApprovalCenter>,
-    h: &Arc<SessionHandle>,
-    rule_name: &str,
-    keys: &str,
-    excerpt: &str,
-) {
-    let item = ApprovalItem {
-        id: format!("a-{}", uuid::Uuid::new_v4()),
-        session_id: h.id.clone(),
-        agent_id: "trigger".to_string(),
-        command: format!("send_keys {keys:?}（触发器「{rule_name}」自动请求）"),
-        edited_command: None,
-        target_summary: "输出命中触发器——请求向会话发送键序".to_string(),
-        segment_report: vec![SegmentReport {
-            segment: format!("发送键序 {keys:?} → {}", h.host.name),
-            verdict: format!("触发器「{rule_name}」命中输出行：{excerpt}"),
-        }],
-        session_busy: false,
-        editable: true, // 「编辑后批准」的文本即最终键序
-        created_at: chrono::Utc::now(),
-        status: ApprovalStatus::Pending,
-        attempt_id: None,
-        purpose: None,
-    };
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    center.decisions.lock().unwrap().insert(item.id.clone(), tx);
-    center
-        .items
-        .lock()
-        .unwrap()
-        .insert(item.id.clone(), item.clone());
-    let _ = center.vault.save_approval(&item);
-    let _ = center
-        .approvals_tx
-        .send(session_api::ApprovalEvent::New(item.clone()));
-    let _ = center.audit.append(
-        &session_api::Actor::Agent {
-            client_id: "trigger".to_string(),
-        },
-        "approval_requested",
-        Some(&h.id),
-        Some(&item.command),
-        serde_json::json!({}),
-        Some(&item.id),
-    );
-    let weak = Arc::downgrade(h);
-    let center2 = center.clone();
-    let item_id = item.id.clone();
-    let keys_owned = keys.to_string();
-    tokio::spawn(async move {
-        match tokio::time::timeout(DEFAULT_APPROVAL_TIMEOUT, rx).await {
-            Ok(Ok(DecisionMsg::Decide(Decision::Approve))) => {
-                settle_item(&center2, &item_id, ApprovalStatus::Approved);
-                do_trigger_send(&center2, &weak, &item_id, keys_owned.clone()).await;
-            }
-            Ok(Ok(DecisionMsg::Decide(Decision::ApproveEdited(ed)))) => {
-                settle_item(&center2, &item_id, ApprovalStatus::ApprovedEdited);
-                do_trigger_send(&center2, &weak, &item_id, ed).await;
-            }
-            Ok(Ok(DecisionMsg::Decide(Decision::Deny))) => {
-                settle_item(&center2, &item_id, ApprovalStatus::Denied);
-                let _ = center2.audit.append(
-                    &session_api::Actor::Agent {
-                        client_id: "trigger".to_string(),
-                    },
-                    "trigger_send_denied",
-                    None,
-                    Some(&keys_owned),
-                    serde_json::json!({"approval": item_id}),
-                    Some(&item_id),
-                );
-            }
-            Ok(Ok(DecisionMsg::Voided)) | Ok(Err(_)) => {
-                // 接管/停用协作/通道撤销：卡已被作废方更新，这里不重复落状态。
-            }
-            Err(_) => {
-                // 120s 无人裁决：卡转 Voided（防永久 Pending），等待方（本任务）退出。
-                void_expired(center2.clone(), item_id, keys_owned);
-            }
-        }
-    });
-}
-
-/// 决策收尾：卡状态落内存 + vault + Updated 事件（请求方职责，与建会话审批同口径）。
-fn settle_item(center: &Arc<ApprovalCenter>, item_id: &str, status: ApprovalStatus) {
-    if let Some(it) = center.items.lock().unwrap().get_mut(item_id) {
-        it.status = status;
-    }
-    let snap = center.items.lock().unwrap().get(item_id).cloned();
-    if let Some(it) = snap {
-        let _ = center.vault.save_approval(&it);
-        let _ = center
-            .approvals_tx
-            .send(session_api::ApprovalEvent::Updated(it));
-    }
-}
-
-async fn do_trigger_send(
-    center: &Arc<ApprovalCenter>,
-    weak: &std::sync::Weak<SessionHandle>,
-    approval_id: &str,
-    keys_raw: String,
-) {
-    let Some(h) = weak.upgrade() else {
-        return; // 会话已关：卡在 close 路径已作废
-    };
-    // set_rules 已校验过可解码；此处的失败面只防御旧配置/手工改档——不发送、如实留痕
-    let keys = match decode_keys(&keys_raw) {
-        Ok(k) => k,
-        Err(e) => {
-            let _ = center.audit.append(
-                &session_api::Actor::Agent {
-                    client_id: "trigger".to_string(),
-                },
-                "trigger_send_failed",
-                Some(&h.id),
-                Some(&keys_raw),
-                serde_json::json!({"approval": approval_id, "error": e.to_string()}),
-                Some(approval_id),
-            );
-            return;
-        }
-    };
-    let bytes = encode(h.host.charset, &keys);
-    match h.channel.write(&bytes).await {
-        Ok(_) => {
-            let _ = center.audit.append(
-                &session_api::Actor::Agent {
-                    client_id: "trigger".to_string(),
-                },
-                "trigger_send",
-                Some(&h.id),
-                Some(&keys),
-                serde_json::json!({"approval": approval_id}),
-                Some(approval_id),
-            );
-        }
-        Err(e) => {
-            let _ = center.audit.append(
-                &session_api::Actor::Agent {
-                    client_id: "trigger".to_string(),
-                },
-                "trigger_send_failed",
-                Some(&h.id),
-                Some(&keys),
-                serde_json::json!({"approval": approval_id, "error": e.to_string()}),
-                Some(approval_id),
-            );
-        }
-    }
-}
-
-fn void_expired(center: Arc<ApprovalCenter>, item_id: String, keys: String) {
-    center.decisions.lock().unwrap().remove(&item_id);
-    settle_item(&center, &item_id, ApprovalStatus::Voided);
-    let _ = center.audit.append(
-        &session_api::Actor::Agent {
-            client_id: "trigger".to_string(),
-        },
-        "trigger_send_expired",
-        None,
-        Some(&keys),
-        serde_json::json!({"approval": item_id}),
-        Some(&item_id),
-    );
 }
 
 /// 启动装载：读 KV → 引擎快照。坏配置不阻断启动（引擎空转，UI 读取显原样，

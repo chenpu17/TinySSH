@@ -162,40 +162,6 @@ pub(crate) async fn exec_human(
 }
 
 #[tauri::command]
-pub(crate) async fn set_control(
-    state: ApiState<'_>,
-    sid: String,
-    owner: ControlOwner,
-    stop_running: Option<bool>,
-) -> CmdResult<TakeoverReport> {
-    let opts = ControlOpts {
-        stop_running: if stop_running.unwrap_or(false) {
-            StopPolicy::BestEffort
-        } else {
-            StopPolicy::None
-        },
-    };
-    state
-        .api
-        .set_control(&human(), sid, owner, opts)
-        .await
-        .map_err(WireError::from)
-}
-
-#[tauri::command]
-pub(crate) async fn delegate_session(
-    state: ApiState<'_>,
-    sid: String,
-    goal: Option<String>,
-) -> CmdResult<()> {
-    state
-        .api
-        .delegate_session(&human(), sid, goal)
-        .await
-        .map_err(WireError::from)
-}
-
-#[tauri::command]
 pub(crate) async fn shell_capability(
     state: ApiState<'_>,
     sid: String,

@@ -93,7 +93,7 @@ module.exports = {
     // ── ④ 工具栏直系钮统一 26px（按钮美化轮收紧一档，菜单项仍 28px）──
     const tbH = await page.evaluate(() => [...document.querySelectorAll(".session-toolbar > button, .session-toolbar > .st-tools > button")]
       .map((b) => `${(b.textContent || b.getAttribute("aria-label") || "").trim().slice(0, 8)}:${Math.round(b.getBoundingClientRect().height)}`));
-    ck.check("工具栏直系钮统一 26px 高（此前 27/28/30 混排）", tbH.length >= 5 && tbH.every((x) => x.endsWith(":26")), tbH.join(" "));
+    ck.check("工具栏直系钮统一 26px 高（此前 27/28/30 混排）", tbH.length >= 4 && tbH.every((x) => x.endsWith(":26")), tbH.join(" "));
 
     // ── 工具菜单：项无描边无阴影 28px、危险项红字、悬停有反馈（此前悬停底=菜单底）──
     const tools = await page.evaluate(() => {

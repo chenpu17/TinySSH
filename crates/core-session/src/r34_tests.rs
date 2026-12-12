@@ -239,10 +239,7 @@ fn mgr() -> Arc<SessionManager> {
     }
     let dir = std::env::temp_dir().join(format!("r34-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    let m = SessionManager::open(&dir.join("t.db")).unwrap();
-    // C9（R43）：新装默认关闭协作；本组用例模拟「已启用协作的既有安装」，显式开 admission 门。
-    *m.center.collab.lock().unwrap() = CollabGate::new(true);
-    m
+    SessionManager::open(&dir.join("t.db")).unwrap()
 }
 
 /// 装配（通道与句柄并列返回——竞态/发布脚本由测试直接驱动）。
@@ -298,38 +295,12 @@ fn mk(
         c.clone(),
         screen,
         center,
-        ControlOwner::Agent,
     );
     (h, c)
 }
 
 fn register(m: &SessionManager, h: Arc<SessionHandle>) {
     m.sessions.lock().unwrap().insert(h.id.clone(), h.clone());
-}
-
-/// Agent 传输必审（L1 §4）——测试自动以人类身份批准全部待审条目。
-/// 订阅必须同步先建（broadcast 只投递订阅之后的帧；spawn 首轮轮询晚于
-/// wait_approval 的 New 事件会漏收）。
-fn spawn_auto_approve(m: &Arc<SessionManager>) {
-    let mut rx = m.subscribe_approvals();
-    let m2 = m.clone();
-    tokio::spawn(async move {
-        loop {
-            match rx.recv().await {
-                Ok(ApprovalEvent::New(item)) => {
-                    if let Err(e) = m2
-                        .decide_approval(&Actor::Human, item.id.clone(), Decision::Approve)
-                        .await
-                    {
-                        eprintln!("[r34-auto-approve] FAIL {}: {e:?}", item.id);
-                    }
-                }
-                Ok(_) => {}
-                Err(broadcast::error::RecvError::Closed) => break,
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-            }
-        }
-    });
 }
 
 async fn wait_terminal(m: &SessionManager, tid: &str) -> TransferTask {
@@ -558,14 +529,6 @@ async fn r34_decision_guards() {
         .find(|t| t.id == t_id(t))
         .unwrap();
     assert_eq!(still.status, TransferStatus::AwaitingDecision);
-    let agent = Actor::Agent {
-        client_id: "mcp-1".into(),
-    };
-    let e2 = m
-        .submit_collision_decision(&agent, t.id.clone(), CollisionDecision::Skip, card.revision)
-        .await
-        .unwrap_err();
-    assert!(matches!(e2, Error::InvalidTransferState { .. }), "{e2:?}");
     m.submit_collision_decision(
         &Actor::Human,
         t.id.clone(),
@@ -907,47 +870,6 @@ async fn r34_download_overwrite_published() {
             .exists(),
         "temp 随 rename 提交消失（无双重清理残留）"
     );
-    // 审计留痕：破坏性动作可追责（覆盖发布 + 批准所见 stat）
-    let page = m
-        .center
-        .audit
-        .query(&session_api::AuditFilter {
-            session_id: None,
-            agent_id: None,
-            actor_kind: None,
-            action: Some("transfer_overwrite_published".into()),
-            before_seq: None,
-            after_seq: None,
-            since: None,
-            until: None,
-            offset: 0,
-            limit: 50,
-        })
-        .unwrap();
-    assert!(
-        page.events.iter().any(|e| {
-            let target_ok = e
-                .payload_json
-                .get("target")
-                .and_then(|v| v.as_str())
-                // stage_plan 的 dir 走 canonicalize：Windows 产 \\?\ 前缀且 TEMP 短名
-                // （ADMINI~1）被解析成长名——按分隔符归一后以文件名后缀对账
-                .map(|t| t.replace('\\', "/").ends_with("/out.bin"))
-                .unwrap_or(false);
-            let stat_ok = e
-                .payload_json
-                .get("approved_stat")
-                .and_then(|s| s.get("size"))
-                .and_then(|v| v.as_u64())
-                == Some(14);
-            target_ok && stat_ok
-        }),
-        "覆盖发布审计须含目标与批准所见 stat: {:?}",
-        page.events
-            .iter()
-            .map(|e| &e.payload_json)
-            .collect::<Vec<_>>()
-    );
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -1128,30 +1050,6 @@ async fn r34_overwrite_then_keepboth_no_overwrite_audit() {
         "任务 dest 回写实际发布路径（账实相符）：{}",
         done.dest
     );
-    let page = m
-        .center
-        .audit
-        .query(&session_api::AuditFilter {
-            session_id: None,
-            agent_id: None,
-            actor_kind: None,
-            action: Some("transfer_overwrite_published".into()),
-            before_seq: None,
-            after_seq: None,
-            since: None,
-            until: None,
-            offset: 0,
-            limit: 50,
-        })
-        .unwrap();
-    assert!(
-        page.events.is_empty(),
-        "keep-both 换道不得留覆盖发布审计（授权只属于被批准的那份）: {:?}",
-        page.events
-            .iter()
-            .map(|e| &e.payload_json)
-            .collect::<Vec<_>>()
-    );
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -1213,116 +1111,9 @@ async fn r34_overwrite_blocked() {
     );
 }
 
-/// Agent 路径永不进入待决态：fail（None）→ ConflictDetected 结构化失败（含目标
-/// 路径与 stat）；skip → Skipped；overwrite → ReplaceUnsupported；人类带
-/// collision 参数 → InvalidInput。
+/// 人类带 collision 参数 → InvalidInput。
 #[tokio::test]
-async fn r34_agent_collision_paths() {
-    let agent = Actor::Agent {
-        client_id: "mcp-1".into(),
-    };
-    // fail
-    let m = mgr();
-    spawn_auto_approve(&m);
-    let (h, c) = mk(
-        m.center.clone(),
-        TxPlan::Succeed {
-            total: T,
-            chunk: T,
-            pause_ms: 1,
-        },
-        TxPlan::Fail { total: 1 },
-        LinkPlan::Committed,
-    );
-    register(&m, h);
-    c.seed("/root/dst.bin", 1234);
-    let t = m
-        .upload(
-            &agent,
-            "s-r34".into(),
-            std::path::Path::new("/tmp/src.bin"),
-            "/root/dst.bin",
-            None,
-        )
-        .await
-        .unwrap();
-    let done = wait_terminal(&m, &t.id).await;
-    assert_eq!(done.status, TransferStatus::Failed);
-    let msg = done.error.as_deref().unwrap_or_default();
-    assert!(
-        msg.contains("目标已存在") && msg.contains("/root/dst.bin"),
-        "{msg}"
-    );
-    assert_ne!(
-        done.status,
-        TransferStatus::AwaitingDecision,
-        "Agent 永不待决"
-    );
-
-    // skip
-    let m2 = mgr();
-    spawn_auto_approve(&m2);
-    let (h2, c2) = mk(
-        m2.center.clone(),
-        TxPlan::Succeed {
-            total: T,
-            chunk: T,
-            pause_ms: 1,
-        },
-        TxPlan::Fail { total: 1 },
-        LinkPlan::Committed,
-    );
-    register(&m2, h2);
-    c2.seed("/root/dst.bin", 1234);
-    let t2 = m2
-        .upload(
-            &agent,
-            "s-r34".into(),
-            std::path::Path::new("/tmp/src.bin"),
-            "/root/dst.bin",
-            Some(CollisionDecision::Skip),
-        )
-        .await
-        .unwrap();
-    let done2 = wait_terminal(&m2, &t2.id).await;
-    assert_eq!(done2.status, TransferStatus::Skipped);
-    assert_eq!(c2.get("/root/dst.bin").map(|s| s.0), Some(1234));
-
-    // overwrite → 阻止
-    let m3 = mgr();
-    spawn_auto_approve(&m3);
-    let (h3, c3) = mk(
-        m3.center.clone(),
-        TxPlan::Succeed {
-            total: T,
-            chunk: T,
-            pause_ms: 1,
-        },
-        TxPlan::Fail { total: 1 },
-        LinkPlan::Committed,
-    );
-    register(&m3, h3);
-    c3.seed("/root/dst.bin", 1234);
-    let t3 = m3
-        .upload(
-            &agent,
-            "s-r34".into(),
-            std::path::Path::new("/tmp/src.bin"),
-            "/root/dst.bin",
-            Some(CollisionDecision::Overwrite),
-        )
-        .await
-        .unwrap();
-    let done3 = wait_terminal(&m3, &t3.id).await;
-    assert_eq!(done3.status, TransferStatus::Failed);
-    assert!(done3
-        .error
-        .as_deref()
-        .unwrap_or_default()
-        .contains("发布能力不足"));
-    assert_eq!(c3.get("/root/dst.bin").map(|s| s.0), Some(1234));
-
-    // 人类带 collision 参数 → InvalidInput
+async fn r34_human_collision_param_rejected() {
     let m4 = mgr();
     let (h4, _c4) = mk(
         m4.center.clone(),
@@ -1644,15 +1435,6 @@ async fn r34_ambiguous_outcome_unknown_and_reverify() {
         .unwrap_or_default()
         .contains("无绑定证据"));
     assert!(v.revision > before);
-    // Agent 复核 → InvalidTransferState（仅人类 UI）
-    let agent = Actor::Agent {
-        client_id: "mcp-1".into(),
-    };
-    let e = m
-        .verify_transfer_outcome(&agent, t.id.clone())
-        .await
-        .unwrap_err();
-    assert!(matches!(e, Error::InvalidTransferState { .. }), "{e:?}");
     // 非未知态复核 → InvalidTransferState
     let m2 = mgr();
     let (h2, _c2) = mk(

@@ -215,24 +215,11 @@ async function shootPair(page, palette, chrome, shot, errors) {
 async function shootAutoHide(page, palette, chrome, shot, errors) {
   await boot(page, palette, chrome, "auto");
   await openSession(page);
-  // demo 预置的 prod-1 会话归 Agent 所有（协作徽标「Agent 活动中」），zenPin 会按
-  // agent-owned 钉住标签条——这不是自动隐藏形态。复制一个同主机新会话（人在
-  // 值守）再进专注，才是真实浮标路径（GitHub #73 视觉审核发现的取景错误）。
   await rightClickTabIdx(page, 0);
   await clickItem(page, "复制标签页（同主机新会话）");
   await page.waitForTimeout(1200);
   await writeAll(page);
   await page.waitForTimeout(500);
-  const cleared = await page.evaluate(async () => {
-    const inv = window.__demoInvoke;
-    if (!inv) return 0;
-    const items = await inv("list_approvals", { pendingOnly: true });
-    for (const a of items) await inv("decide_approval", { id: a.id, decision: "deny" });
-    return items.length;
-  });
-  await page.waitForFunction(() =>
-    !document.querySelector('[data-testid="collab-entry"]')?.textContent?.includes("待审批"),
-    undefined, { timeout: 8000 }).catch(() => {});
   await toggleFocus(page);
   await page.mouse.move(720, 520);
   await page.waitForTimeout(600);
@@ -248,10 +235,9 @@ async function shootAutoHide(page, palette, chrome, shot, errors) {
         shell: document.querySelector(".app-shell")?.className,
         zenPin: strip?.classList.contains("zen-pin"),
         pill: !!document.querySelector(".zen-pill"),
-        collab: document.querySelector('[data-testid="collab-entry"]')?.textContent,
       };
     });
-    errors.push(`${palette}/${chrome}: 自动隐藏浮标未出现（拒绝 ${cleared} 条待审批）${JSON.stringify(why)}`);
+    errors.push(`${palette}/${chrome}: 自动隐藏浮标未出现 ${JSON.stringify(why)}`);
   }
   await shot(`${palette}-${chrome}-focus-auto`);
   await page.hover(".zen-pill").catch(() => {});

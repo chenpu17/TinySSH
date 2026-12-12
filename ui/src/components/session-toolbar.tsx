@@ -20,10 +20,6 @@ export interface SessionToolbarProps {
   keyHint: (id: KeyActionId) => string;
   /** OSC 171 标题（会话内程序上报的窗口标题投影） */
   oscTitles: Record<string, string>;
-  hasAgents: boolean;
-  owner: string;
-  /** 内嵌 Agent 已配模型服务：接管入口的第二把钥匙（无需 MCP 协作配置） */
-  embeddedReady: boolean;
   searchOpen: boolean;
   splitMenu: boolean;
   splitPanes: SplitPanes | null;
@@ -32,11 +28,9 @@ export interface SessionToolbarProps {
   dispatchRef: { current: (a: AppAction) => boolean };
   setSplitMenu: Dispatch<SetStateAction<boolean>>;
   setToolsOpen: (v: boolean) => void;
-  /** 工具菜单内部切面板视图（端口转发/命令块/活动记录——协作/文件已走右缘 rail） */
-  setRightPanel: (v: null | "files" | "collab" | "forwards" | "log" | "blocks") => void;
+  /** 工具菜单内部切面板视图（端口转发/命令块/远程文件） */
+  setRightPanel: (v: null | "files" | "forwards" | "blocks") => void;
   exitSplit: () => void;
-  takeover: () => Promise<void>;
-  takeoverStop: () => Promise<void>;
   openSessionDetail: (s: SessionInfo | null | undefined) => Promise<void>;
   toggleSessionLog: (s: SessionInfo) => Promise<void>;
   requestCloseSession: (s: SessionInfo) => void;
@@ -86,10 +80,10 @@ export interface SessionToolbarProps {
 }
 
 export function SessionToolbar({
-  current, sid, keyHint, oscTitles, hasAgents, owner, embeddedReady,
+  current, sid, keyHint, oscTitles,
   searchOpen, splitMenu, splitPanes, toolsOpen, toolsRef,
   dispatchRef, setSplitMenu, setToolsOpen, setRightPanel,
-  exitSplit, takeover, takeoverStop,
+  exitSplit,
   openSessionDetail, toggleSessionLog, requestCloseSession,
   broadcastArmed, openBroadcast, canForward,
   tmuxMenu, setTmuxMenu, tmuxMenuRef, onPickTmux, onRefreshTmux,
@@ -114,23 +108,9 @@ export function SessionToolbar({
           {oscTitles[sid!] ? ` · 「${oscTitles[sid!]}」` : ""}
         </span>
         <span className={"mono st-state " + stateLabel(current.state).cls}
-          title={current.state === "Reconfirming" ? reconfirmNote(owner === "Agent") : undefined}>{stateLabel(current.state).text}</span>
+          title={current.state === "Reconfirming" ? reconfirmNote() : undefined}>{stateLabel(current.state).text}</span>
       </div>
       <span style={{ flex: 1 }} />
-      {sid && (hasAgents || embeddedReady) && owner === "Agent" && (
-        <>
-          <button
-            className="warn"
-            title={t("接管会话：Agent 冻结、待审批请求作废，终端归你操作。Agent 正在跑的命令不会被中断")}
-            onClick={takeover}
-          >{t("接管")}</button>
-          <button
-            className="ghost-danger"
-            title={t("接管并额外尝试停止 Agent 正在运行的命令；停止结果逐条显示，未停下的会标红")}
-            onClick={takeoverStop}
-          >{t("接管并停止任务")}</button>
-        </>
-      )}
       {sid && (
         <button
           className={"ghost icon-btn" + (searchOpen ? " ts-open" : "")}
@@ -192,7 +172,6 @@ export function SessionToolbar({
             {/* 十八轮：会话日志开关（工具菜单与标签右键同源同义） */}
             <button role="menuitem" data-testid="tools-session-log" onClick={() => { closeTools(); void toggleSessionLog(current); }}>{current.logging ? t("停止记录会话日志") : t("记录会话日志")}</button>
             <button role="menuitem" data-testid="tools-blocks" onClick={() => { setRightPanel("blocks"); closeTools(); }}>{t("命令块")}</button>
-            <button role="menuitem" data-testid="tools-activity" onClick={() => { setRightPanel("log"); closeTools(); }}>{t("活动记录")}</button>
             {/* 按钮美化轮：破坏性动作与上面的查看/开关类动作隔开（右键菜单同款分隔线） */}
             <div className="ctx-menu-sep" role="separator" />
             <button role="menuitem" className="tm-danger" onClick={() => { closeTools(); requestCloseSession(current); }}>{t("关闭会话…")}</button>

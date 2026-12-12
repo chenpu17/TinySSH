@@ -1,8 +1,7 @@
-// 设置面板（App.tsx 拆分②）：单实例八分类对话框（外观/快捷键/终端/输出触发器/凭据/Agent 接入/记录审计/关于）。
+// 设置面板（App.tsx 拆分②）：单实例六分类对话框（外观/快捷键/终端/输出触发器/凭据/关于）。
 // 从 App.tsx 原样出仓——全部状态与动作仍归 App()（切分类草稿丢弃守卫、关闭即清草稿、
 // useDialogFocus 焦点陷阱都留在宿主），本组件只收 props 呈现，零语义变更。
-// 例外：P2-b 输出触发器卡的草稿态是**面板本地**（TriggersCard 内聚，关面板即弃），
-// 与签发表单同工艺——设置类表单不该污染全局状态。
+// 例外：P2-b 输出触发器卡的草稿态是**面板本地**（TriggersCard 内聚，关面板即弃）。
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
@@ -12,7 +11,6 @@ import {
   settingsCatIcon, settingsCatLabel,
   TERM_CURSOR_STYLES, TERM_FONTS, TERM_LETTER_SPACINGS, TERM_LINE_HEIGHTS, TERM_LINE_HEIGHT_DEFAULT,
   TERM_SCROLLBACK_DEFAULT, TERM_SCROLLBACKS, TERM_WHEEL_RATES,
-  dateLocale,
   type Appearance, type SettingsCat, type TermCursorStyle, type TermWheelRate,
 } from "../app-data";
 import {
@@ -24,20 +22,18 @@ import { UI_FONT_SCALES, type UiFontScale } from "../ui-scale";
 import { UI_DENSITIES, type UiDensity } from "../ui-density";
 import { isMacPlatform } from "../actions";
 import type { AssistBallSize } from "./assist-ball";
-import { inTauri, invoke } from "../adapter/bridge";
-import type { ActionRecord, AutonomyGrant, RecordsQuery, TriggerRule } from "../adapter/wire";
-import type { CollabStatus, Host, IdentityMeta, IdentityReq, LocalShell, McpStatus, UpdateCheck, UpdaterInfo } from "../adapter/wire";
+import { inTauri } from "../adapter/bridge";
+import type { Host, IdentityMeta, IdentityReq, LocalShell, TriggerRule, UpdateCheck, UpdaterInfo } from "../adapter/wire";
 import { IconMinus, IconPlus, IconTrash, IconX } from "../icons";
 import { SelfMeterDetail } from "../self-meter";
 import { t, LOCALE_OPTIONS, type Locale } from "../i18n";
 import { isMobilePlatform } from "../platform";
-import { RecordsPane } from "./records-pane";
 import { SecretInput } from "./secret-input";
 
 // ── 设置草稿持久化（仅非机密字段）──────────────────────────────────────────
-// 纪律：API Key、Token、密码、私钥**绝不**写入 localStorage/sessionStorage——机密
-// 字段保持「关闭即丢」，重启后只能重填。这里只存 endpoint、模型名、provider、
-// 凭据名称等非密钥输入；键名统一加前缀，读写失败（隐私模式/配额满）静默降级。
+// 纪律：密码、私钥**绝不**写入 localStorage/sessionStorage——机密
+// 字段保持「关闭即丢」，重启后只能重填。这里只存凭据名称等非密钥输入；
+// 键名统一加前缀，读写失败（隐私模式/配额满）静默降级。
 const DRAFT_KEY_PREFIX = "ui.settingsDraft.";
 
 function readDraft(field: string): string | null {
@@ -57,33 +53,6 @@ function clearDraft(...fields: string[]) {
   for (const field of fields) {
     try { localStorage.removeItem(DRAFT_KEY_PREFIX + field); } catch { /* 同上 */ }
   }
-}
-
-/** base_url 草稿落 Web Storage 前剥离潜在机密：兼容端点可能把 key 写进 userinfo
- *  或查询串。命中即返回空串（调用方写空=删除草稿），宁可下次重填也不明文持久化。 */
-function draftUrlForStorage(raw: string): string {
-  if (!raw) return "";
-  try {
-    const u = new URL(raw);
-    if (u.username || u.password) return "";
-    if (/(?:^|&)(?:api[_-]?key|key|token|secret|password|sig|signature)=/i.test(u.search.slice(1))) return "";
-    return raw;
-  } catch {
-    return raw; // 尚未输完整的 URL：无可判定的机密语义
-  }
-}
-
-/** 技能库未保存草稿（名称 + 正文，均非机密）；JSON 损坏时视为没有草稿。 */
-function readSkillsDraft(): { name: string; body: string }[] | null {
-  const raw = readDraft("agentSkills.draft");
-  if (raw === null) return null;
-  try {
-    const arr = JSON.parse(raw) as unknown;
-    if (!Array.isArray(arr)) return null;
-    return arr
-      .filter((s): s is Record<string, unknown> => !!s && typeof s === "object")
-      .map((s) => ({ name: String(s.name ?? ""), body: String(s.body ?? "") }));
-  } catch { return null; }
 }
 
 // ── 终端字体可用性检测（任务 1）────────────────────────────────────────────
@@ -282,46 +251,6 @@ interface SettingsPanelProps {
   discardCredDraft: () => void;
   submitNewIdentity: (req: IdentityReq) => Promise<void>;
   setConfirm: (c: { kind: "deleteIdentity"; id: string; label: string } | null) => void;
-  // Agent 接入
-  collab: CollabStatus;
-  mcp: McpStatus;
-  // ② 自主模式：授权表 + 开关回调（宿主持有状态与调用）
-  autonomy: AutonomyGrant[];
-  onToggleAutonomy: (agentId: string, enable: boolean, ttlMinutes: number | null) => Promise<void>;
-  collabEnabled: boolean;
-  collabStateText: string;
-  collabBusy: boolean;
-  showAgentHelp: boolean;
-  setShowAgentHelp: (v: boolean) => void;
-  openDisableDialog: () => void;
-  retryDisableConvergence: () => void;
-  enableCollab: () => void;
-  /** rev-r47：GUI 内签发 Token（返回值仅此一次展示）；expiresDays=null 永不过期 */
-  issueAgent: (id: string, label: string, expiresDays: number | null) => Promise<string>;
-  /** 未确认保存的一次性 Token 是否仍开着：宿主据此在关闭设置前拦一次（同凭据草稿守卫） */
-  onIssuedTokenPending: (pending: boolean) => void;
-  /** rev-r47：吊销 Agent（token 立即失效；已建会话控制权不受影响） */
-  revokeAgent: (id: string) => Promise<void>;
-  // ④ 记录审计：数据在宿主拉取（打开分区/筛选变化/刷新），本面板只呈现
-  recordsRows: ActionRecord[] | null;
-  recordsFilter: RecordsQuery;
-  recordsBusy: boolean;
-  recordsExportBusy: boolean;
-  onRecordsFilter: (f: RecordsQuery) => void;
-  onRecordsRefresh: () => void;
-  onRecordsExport: () => void;
-  /** ⑥ 翻页：true=最近一页满页（可能还有更早） */
-  recordsHasMore: boolean;
-  recordsMoreBusy: boolean;
-  onRecordsMore: () => void;
-  /** ⑨ 会话 id → 主机名（R41 累积面，含已关会话）：会话筛选 + 行内主机标注 */
-  recordsSessionNames: Map<string, string>;
-  /** ⑦ 记录保留天数（0=永久；改动重启后生效） */
-  recordsRetention: number;
-  onChangeRecordsRetention: (days: number) => void;
-  // ⑤ 自主模式传输免审 opt-in（vault 设置持久；默认关=传输一律逐条审批）
-  transferAutonomy: boolean;
-  onChangeTransferAutonomy: (v: boolean) => void;
   /** P2-b 输出触发器：读（宿主包 invoke）/整卡保存（返回归一后的规则）。 */
   loadTriggers: () => Promise<TriggerRule[]>;
   saveTriggers: (rules: TriggerRule[]) => Promise<TriggerRule[]>;
@@ -348,56 +277,10 @@ export function SettingsPanel({
   credNewOpen, setCredNewOpen, credNewErr, setCredNewErr, credNewOk, setCredNewOk,
   credLabel, setCredLabel, credPem, setCredPem, credPass, setCredPass,
   credBusy, credErr, setCredErr, credDraftTo, setCredDraftTo, discardCredDraft, submitNewIdentity, setConfirm,
-  collab, mcp, collabEnabled, collabStateText, collabBusy, showAgentHelp, setShowAgentHelp,
-  openDisableDialog, retryDisableConvergence, enableCollab, issueAgent, onIssuedTokenPending, revokeAgent,
-  autonomy, onToggleAutonomy,
-  recordsRows, recordsFilter, recordsBusy, recordsExportBusy, onRecordsFilter, onRecordsRefresh, onRecordsExport,
-  recordsHasMore, recordsMoreBusy, onRecordsMore, recordsSessionNames, recordsRetention, onChangeRecordsRetention,
-  transferAutonomy, onChangeTransferAutonomy,
   loadTriggers, saveTriggers,
 }: SettingsPanelProps) {
-  // 移动端 v1 只保 SSH + tmux：Agent 接入与记录审计（Agent 动作时间线/导出）两个
-  // 分类不出现；导航与 ←/→ 键盘循环都必须用同一份过滤表，否则会跳到隐藏分类。
-  // 桌面留下的 settingsCat=agent/records 会话内状态在手机上回退到「外观」。
   const mobilePlatform = isMobilePlatform();
-  const cats = mobilePlatform ? SETTINGS_CATS.filter(([id]) => id !== "agent" && id !== "records") : SETTINGS_CATS;
-  useEffect(() => {
-    if (mobilePlatform && (settingsCat === "agent" || settingsCat === "records")) switchSettingsCat("appearance");
-  }, [mobilePlatform, settingsCat, switchSettingsCat]);
-  // rev-r47：签发/吊销表单的**面板本地**临时态——关面板即弃（与宿主「关闭即清草稿」
-  // 同语义；token 只在此刻的弹层展示一次，不进任何全局状态）。
-  // 例外（任务 2）：id/名称/有效期都是非机密输入，跨关闭用 localStorage 草稿保留；
-  // Token 本身仍然只在弹层展示一次，绝不落任何 Web Storage。
-  const [agentForm, setAgentForm] = useState(() => {
-    const expires = readDraft("agentIssue.expires");
-    return {
-      id: readDraft("agentIssue.id") ?? "",
-      label: readDraft("agentIssue.label") ?? "",
-      expires: expires === "1" || expires === "7" || expires === "30" ? expires : "",
-    };
-  });
-  const [agentBusy, setAgentBusy] = useState(false);
-  const [agentErr, setAgentErr] = useState<string | null>(null);
-  const [issuedToken, setIssuedToken] = useState<{ id: string; token: string } | null>(null);
-  const [tokenCopied, setTokenCopied] = useState(false);
-  const [tokenCopyErr, setTokenCopyErr] = useState<string | null>(null);
-  // 一次性 Token 是面板本地态：宿主不知道它的存在，关闭路径就无从拦截。
-  // 显式上报「未确认保存」，让 closeSettings 在 Esc/✕/遮罩三条路上都能守一次。
-  useEffect(() => {
-    onIssuedTokenPending(!!issuedToken);
-  }, [issuedToken, onIssuedTokenPending]);
-  useEffect(() => { setTokenCopied(false); setTokenCopyErr(null); }, [issuedToken]);
-  const [revokeArm, setRevokeArm] = useState<string | null>(null);
-  // ② 自主模式：开启确认臂 + 每 Agent TTL 选择（面板本地临时态，与吊销臂同工艺）
-  const [autonomyArm, setAutonomyArm] = useState<string | null>(null);
-  // 确认臂 5 秒自动收回（与终端菜单的二次确认同工艺）：臂一直挂着，用户去倒杯水
-  // 回来点一下「确认开启？」就进了自主模式——危险窗口不该无限期敞开。
-  useEffect(() => {
-    if (!autonomyArm) return;
-    const timer = setTimeout(() => setAutonomyArm(null), 5000);
-    return () => clearTimeout(timer);
-  }, [autonomyArm]);
-  const [autonomyTtl, setAutonomyTtl] = useState<Record<string, string>>({});
+  const cats = SETTINGS_CATS;
   // 终端字体可用性（任务 1）：只在终端分类可见时探测；结果按「字体 + 缺失集合」去重，
   // 防抖 150ms，并在 document.fonts.ready 后复核（内置 @font-face 可能异步加载）。
   const [fontProbe, setFontProbe] = useState<FontProbeState | null>(null);
@@ -451,42 +334,6 @@ export function SettingsPanel({
     if (credNewOk) clearDraft("credential.label");
   }, [credNewOk]);
 
-  const submitIssueAgent = async () => {
-    if (agentBusy) return;
-    const id = agentForm.id.trim();
-    if (!id) { setAgentErr(t("请填写 Agent id（如 my-codex）")); return; }
-    setAgentBusy(true);
-    setAgentErr(null);
-    try {
-      const days = agentForm.expires ? Number(agentForm.expires) : null;
-      const token = await issueAgent(id, agentForm.label.trim() || id, days);
-      setIssuedToken({ id, token });
-      setAgentForm({ id: "", label: "", expires: "" });
-      clearDraft("agentIssue.id", "agentIssue.label", "agentIssue.expires");
-    } catch (e) {
-      setAgentErr(friendlyError(e));
-    } finally {
-      setAgentBusy(false);
-    }
-  };
-  const doRevoke = async (id: string) => {
-    setRevokeArm(null);
-    // 吊销失败必须可见：此前空 catch 吞掉错误，Agent 行原样还在，用户以为已吊销
-    try { await revokeAgent(id); } catch (e) { setAgentErr(friendlyError(e)); }
-  };
-  // 一次性 Token 复制：clipboard 可能不存在（非安全上下文/WebView 限制），
-  // 可选链后的 .then 会直接抛 TypeError——此前 catch 空转，按钮毫无反应。
-  const copyToken = async (text: string) => {
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error("no clipboard");
-      await navigator.clipboard.writeText(text);
-      setTokenCopied(true);
-      setTokenCopyErr(null);
-    } catch {
-      setTokenCopied(false);
-      setTokenCopyErr(t("复制失败——请手动选中上方 Token 复制"));
-    }
-  };
   // 设置分类 tablist 键盘导航（WAI-ARIA tabs）：↑↓/←→ 循环、Home/End 首尾
   const onNavKey = (e: ReactKeyboardEvent<HTMLElement>) => {
     const forward = e.key === "ArrowDown" || e.key === "ArrowRight";
@@ -754,7 +601,7 @@ export function SettingsPanel({
                     <input type="checkbox" checked={pasteGuard} onChange={(e) => changePasteGuard(e.target.checked)} />
                     <span className="set-item-txt">
                       <b>{t("多行粘贴保护")}</b>
-                      <span className="set-item-desc">{t("内容含换行且远端未开启 bracketed paste 时，先预览确认再发送，防止把本地多行文本误当命令流灌进远端；内容命中危险形态（如 rm -rf /、mkfs、dd 覆写块设备——与 Agent 审批同一张内置规则表）时同样先确认。关闭后立即发送。")}</span>
+                      <span className="set-item-desc">{t("内容含换行且远端未开启 bracketed paste 时，先预览确认再发送，防止把本地多行文本误当命令流灌进远端；内容命中内置危险命令形态（如 rm -rf /、mkfs、dd 覆写块设备）时同样先确认。关闭后立即发送。")}</span>
                     </span>
                   </label>
                   <label className="set-item">
@@ -1055,236 +902,6 @@ export function SettingsPanel({
                 </div>
                 </>)}
 
-                {/* 模型/技能卡同款跨分类存活：切走只隐藏不卸载，未保存的表单
-                    （模型服务、技能库草稿）在切回来时仍在。 */}
-                <div style={{ display: settingsCat === "agent" ? undefined : "none" }}>
-                  {/* 接真模型轮：内置 Agent 对话的模型服务（本卡草稿态面板本地） */}
-                  <AgentModelCard />
-                  {/* 提示词/技能资产化轮：附加提示词 + 技能库（改动即存 KV，面板本地） */}
-                  <PromptSkillsCard />
-                </div>
-
-                {settingsCat === "agent" && (<>
-                {/* R42（§5 迁移表/§6.7）：Agent 接入、端点、Token 从协作面板移入
-                    「设置 → Agent 接入」——新装未启用协作时主界面不再出现 MCP 配置。
-                    C9（R43）：本面板是协作**启用生命周期**的人类专属入口（启用/停用）。 */}
-                <div className="set-card">
-                <h4 style={{ margin: "0 0 6px" }}>{t("Agent 接入（MCP）")}</h4>
-                {/* §9：仅有登记身份 ≠ Agent 在线——「已配置」与「有活动请求」分别显示 */}
-                <div className="fact" style={{ marginTop: 6 }} data-testid="collab-state-row">
-                  <span className={"badge " + (collabEnabled ? "ok" : "err")} data-testid="collab-state">{collabStateText}</span>
-                  <span className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }} data-testid="collab-configured">{t("已配置 {0}", collab.configured_agents)}</span>
-                  <span className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }} data-testid="collab-active">{t("有活动请求 {0}", collab.active_requests)}</span>
-                </div>
-                {collabEnabled ? (<>
-                <div style={{ fontSize: "calc(12px * var(--ui-font-scale))", lineHeight: 1.8 }}>
-                  {t("MCP 端点随本应用自动运行。为 Agent 签发 Token 后，它的操作请求会进入协作面板逐条审批。")}
-                </div>
-                {/* rev-r47：GUI 内签发——id/名称/有效期，token 仅在下方弹层展示一次 */}
-                <div style={{ marginTop: 8, display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }} data-testid="agent-issue-form">
-                  <input
-                    className="mono" style={{ fontSize: "calc(11px * var(--ui-font-scale))", width: 130 }}
-                    placeholder={t("id（如 my-codex）")} aria-label={t("Agent id")}
-                    value={agentForm.id}
-                    onChange={(e) => {
-                      setAgentForm({ ...agentForm, id: e.target.value });
-                      writeDraft("agentIssue.id", e.target.value);
-                    }}
-                  />
-                  <input
-                    style={{ fontSize: "calc(11px * var(--ui-font-scale))", width: 110 }}
-                    placeholder={t("名称（可选）")} aria-label={t("Agent 名称")}
-                    value={agentForm.label}
-                    onChange={(e) => {
-                      setAgentForm({ ...agentForm, label: e.target.value });
-                      writeDraft("agentIssue.label", e.target.value);
-                    }}
-                  />
-                  <select
-                    style={{ fontSize: "calc(11px * var(--ui-font-scale))" }}
-                    aria-label={t("Token 有效期")}
-                    value={agentForm.expires}
-                    onChange={(e) => {
-                      setAgentForm({ ...agentForm, expires: e.target.value });
-                      writeDraft("agentIssue.expires", e.target.value);
-                    }}
-                  >
-                    <option value="">{t("永不过期")}</option>
-                    <option value="30">{t("{0} 天有效", 30)}</option>
-                    <option value="7">{t("{0} 天有效", 7)}</option>
-                    <option value="1">{t("{0} 天有效", 1)}</option>
-                  </select>
-                  <button className="ghost" disabled={agentBusy} data-testid="agent-issue-btn" onClick={() => void submitIssueAgent()}>
-                    {t("签发 Token")}
-                  </button>
-                </div>
-                {agentErr && <div className="err" style={{ fontSize: "calc(11px * var(--ui-font-scale))", marginTop: 4 }}>{agentErr}</div>}
-                {issuedToken && (
-                  <div className="card" style={{ marginTop: 8, padding: 10, border: "1px solid var(--accent-glow)", borderRadius: 8 }} data-testid="agent-token-once">
-                    <div style={{ fontSize: "calc(12px * var(--ui-font-scale))" }}><b>{t("Token 已签发（{0}）——仅此一次展示", issuedToken.id)}</b></div>
-                    <pre className="mono" style={{ fontSize: "calc(11px * var(--ui-font-scale))", userSelect: "all", WebkitUserSelect: "all", whiteSpace: "pre-wrap", margin: "6px 0" }}>{issuedToken.token}</pre>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <button className="ghost" data-testid="agent-token-copy" onClick={() => void copyToken(issuedToken.token)}>{tokenCopied ? t("已复制") : t("复制 Token")}</button>
-                      <button className="ghost" data-testid="agent-token-close" onClick={() => setIssuedToken(null)}>{t("我已保存，关闭")}</button>
-                    </div>
-                    <div className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))", marginTop: 4 }}>{t("现在复制并填入 Agent 配置；关闭后无法再次查看（可吊销后重签）。")}</div>
-                    {tokenCopyErr && <div className="err" role="alert" style={{ fontSize: "calc(11px * var(--ui-font-scale))", marginTop: 4 }}>{tokenCopyErr}</div>}
-                  </div>
-                )}
-                {mcp.agents_detail && mcp.agents_detail.length > 0 ? (
-                  <div style={{ marginTop: 6 }} data-testid="agent-list">
-                    {mcp.agents_detail.map((a) => (
-                      <div className="fact" key={a.id} data-testid="agent-row" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <span className="s">{a.label}</span>
-                        {a.id !== a.label && <span className="dim mono" style={{ fontSize: "calc(10px * var(--ui-font-scale))" }}> · id {a.id}</span>}
-                        <span className="dim" style={{ fontSize: "calc(10px * var(--ui-font-scale))" }}>
-                          {a.last_used_at
-                            ? ` · ${t("最近使用 {0}", new Date(a.last_used_at).toLocaleString(dateLocale()))}`
-                            : ` · ${t("从未使用")}`}
-                          {a.expires_at ? ` · ${new Date(a.expires_at) <= new Date() ? t("已过期") : t("过期 {0}", new Date(a.expires_at).toLocaleDateString(dateLocale()))}` : ""}
-                        </span>
-                        <span style={{ flex: 1 }} />
-                        {/* ② 自主模式开关：开启带 TTL 选择；危险形态命令仍被 deny 硬拦，
-                            传输仍逐条审批；急停走横幅或这里关闭 */}
-                        {(() => {
-                          const grant = autonomy.find((g) => g.agent_id === a.id);
-                          const ttlSel = autonomyTtl[a.id] ?? "30";
-                          return grant ? (
-                            <button className="warn" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }} data-testid={`autonomy-off-${a.id}`}
-                              title={t("立即收回该 Agent 的免逐条审批授权")}
-                              onClick={() => void onToggleAutonomy(a.id, false, null)}>{t("关闭自主")}</button>
-                          ) : (
-                            <>
-                              <select style={{ fontSize: "calc(10px * var(--ui-font-scale))" }} aria-label={t("自主模式时长")}
-                                value={ttlSel}
-                                onChange={(e) => setAutonomyTtl({ ...autonomyTtl, [a.id]: e.target.value })}>
-                                <option value="30">{t("{0} 分钟", 30)}</option>
-                                <option value="120">{t("{0} 小时", 2)}</option>
-                                <option value="manual">{t("手动关闭")}</option>
-                              </select>
-                              {autonomyArm === a.id ? (
-                                <button className="warn" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }} data-testid={`autonomy-on-confirm-${a.id}`}
-                                  title={t("开启后该 Agent 的命令不再逐条审批（危险命令仍拦截、全量记录）")}
-                                  onClick={() => { setAutonomyArm(null); void onToggleAutonomy(a.id, true, ttlSel === "manual" ? null : Number(ttlSel)); }}>
-                                  {t("确认开启？")}
-                                </button>
-                              ) : (
-                                <button className="ghost" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }} data-testid={`autonomy-on-${a.id}`}
-                                  title={t("免逐条审批的自主运行（危险命令仍拦截、全量记录、可急停）")}
-                                  onClick={() => setAutonomyArm(a.id)}>{t("自主模式")}</button>
-                              )}
-                            </>
-                          );
-                        })()}
-                        {revokeArm === a.id ? (
-                          <button className="ghost" style={{ color: "var(--danger)", fontSize: "calc(11px * var(--ui-font-scale))" }} data-testid="agent-revoke-confirm"
-                            onClick={() => void doRevoke(a.id)}>{t("确认吊销？")}</button>
-                        ) : (
-                          <button className="ghost" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }} data-testid="agent-revoke"
-                            title={t("吊销后 token 立即失效（Agent 侧报 invalid_actor）")}
-                            onClick={() => setRevokeArm(a.id)}>{t("吊销")}</button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="dim" style={{ fontSize: "calc(12px * var(--ui-font-scale))", marginTop: 6 }} data-testid="agent-empty">
-                    {t("暂无 Agent 接入——上方表单签发 Token 即完成登记。")}
-                  </div>
-                )}
-                {/* ⑤ 传输免审 opt-in：全局一个开关（对全部 Agent 生效），默认最保守。
-                    危险形态命令的 deny 硬拦不受影响；免审期间传输全部留审计+记录。 */}
-                <div className="fact" style={{ marginTop: 6, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <span className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }}>{t("自主模式下的文件传输")}</span>
-                  <button
-                    className={"ghost" + (transferAutonomy ? " warn" : "")}
-                    style={{ fontSize: "calc(11px * var(--ui-font-scale))" }}
-                    data-testid="autonomy-transfers-toggle"
-                    title={t("默认传输逐条审批（最保守）。打开后：自主模式在效期间的传输不再逐条弹卡——审计与记录照常，随时刻关。")}
-                    onClick={() => onChangeTransferAutonomy(!transferAutonomy)}
-                  >
-                    {transferAutonomy ? t("免逐条审批（点击恢复审批）") : t("逐条审批（点击改免审）")}
-                  </button>
-                </div>
-                <div className="fact" style={{ marginTop: 6 }}>
-                  <span className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }}>{t("端点")}</span>{" "}
-                  <span className="mono" style={{ fontSize: "calc(11px * var(--ui-font-scale))", wordBreak: "break-all" }} data-testid="agent-endpoint">{mcp.endpoint || t("未启动")}</span>
-                </div>
-                {mcp.endpoint && (
-                  <div className="fact" style={{ marginTop: 4 }}>
-                    <span className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }}>{t("接入文档")}</span>{" "}
-                    <span className="mono" style={{ fontSize: "calc(11px * var(--ui-font-scale))", wordBreak: "break-all", userSelect: "all", WebkitUserSelect: "all" }} data-testid="agent-doc-url">
-                      {new URL(mcp.endpoint).origin}/integration.md
-                    </span>
-                    <span className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }}>{t("（把这个 URL 扔给 Agent，即可自助完成接入）")}</span>
-                  </div>
-                )}
-                <button className="ghost" style={{ marginTop: 6 }} onClick={() => setShowAgentHelp(!showAgentHelp)}>
-                  {showAgentHelp ? t("收起接入说明") : t("接入新 Agent")}
-                </button>
-                {showAgentHelp && (
-                  <div className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))", lineHeight: 1.9, marginTop: 6 }}>
-                    <div>{t("1. MCP 端点已随本应用自动运行（地址如上，被占自动递增，无需另起 serve）；")}</div>
-                    <div>{t("2. 用上方表单签发 Token（仅展示一次；也可 CLI ")}<code>tinyssh agent create &lt;id&gt; &lt;{t("名称")}&gt; --expires-days 30</code>{t("）；")}</div>
-                    <div>{t("3. 在 Agent 的 MCP 配置里填入端点与 Token：")}</div>
-                    <pre className="mono" style={{ fontSize: "calc(10px * var(--ui-font-scale))", whiteSpace: "pre-wrap", margin: "4px 0", userSelect: "all", WebkitUserSelect: "all" }}>
-{`MCP URL: ${mcp.endpoint || "http://127.0.0.1:8722/mcp"}
-Authorization: Bearer <TOKEN>`}
-                    </pre>
-                    <div>{t("或者更省事：把上面「接入文档」链接直接发给 Agent，它会按文档自助完成接入。只支持 stdio 的客户端用自带 shim（应用同目录）：")}</div>
-                    <pre className="mono" style={{ fontSize: "calc(10px * var(--ui-font-scale))", whiteSpace: "pre-wrap", margin: "4px 0", userSelect: "all", WebkitUserSelect: "all" }}>
-{`command: ${mcp.shim_path || t("(同应用目录 tinyssh-mcp)")}
-env: TINYSSH_TOKEN=<TOKEN>  TINYSSH_MCP_URL=${mcp.endpoint || "http://127.0.0.1:8722/mcp"}`}
-                    </pre>
-                    <div>{t("接入后，Agent 的操作请求会出现在协作面板的审批队列逐段裁决。")}</div>
-                  </div>
-                )}
-                <div className="side-quiet" style={{ marginTop: 8 }}>
-                  {t("登记 Agent **不会**转移任何会话的控制权。要把某个会话交给 Agent，在协作面板（右缘 rail）点「交给 Agent…」并明确确认。")}
-                </div>
-                {/* C9：停用先预览影响→确认后核心原子封 admission；此入口只对 Enabled 开放 */}
-                <button className="ghost" style={{ marginTop: 8, color: "var(--danger)" }}
-                  data-testid="collab-disable-btn" disabled={collabBusy}
-                  onClick={() => void openDisableDialog()}>{t("停用协作…")}</button>
-                </>) : (<>
-                {/* 停用/停用中/停用失败：MCP 端点未运行，不渲染接入配置（§6.7）。 */}
-                <div style={{ fontSize: "calc(12px * var(--ui-font-scale))", lineHeight: 1.8 }} data-testid="collab-disabled-note">
-                  {collab.state === "Disabling" ? t("协作正在停用——新 Agent 请求已被拒绝，正在收敛存量。")
-                    : collab.state === "DisableFailed" ? t("上次停用未完全收敛（协作保持封闭，新 Agent 请求仍被拒绝）——请先「重试停用收敛」，收敛后才可重新启用。")
-                    : t("协作已停用——MCP 端点未运行，Agent 请求一律被拒绝。要使用协作请显式启用。")}
-                </div>
-                {mcp.agents.length > 0 && (
-                  <div className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))", marginTop: 6 }} data-testid="collab-kept-agents">
-                    {t("已配置的 Agent（Token 保留，重新启用后继续可用）：{0}", mcp.agents.map((a) => a.label).join(t("、")))}
-                  </div>
-                )}
-                {collab.state === "DisableFailed" ? (
-                  // 未收敛：只能重试停用（不得直接重新启用——核心会拒绝）
-                  <button data-testid="collab-retry-disable-btn" style={{ marginTop: 8 }} disabled={collabBusy}
-                    onClick={() => void retryDisableConvergence()}>
-                    {t("重试停用收敛")}
-                  </button>
-                ) : collab.state === "Disabling" ? null : (
-                  <button data-testid="collab-enable-btn" style={{ marginTop: 8 }} disabled={collabBusy}
-                    onClick={() => void enableCollab()}>
-                    {t("启用协作")}
-                  </button>
-                )}
-                </>)}
-                </div>
-                </>)}
-
-                {settingsCat === "records" && (
-                  <RecordsPane
-                    rows={recordsRows} busy={recordsBusy} exportBusy={recordsExportBusy}
-                    filter={recordsFilter} agents={mcp.agents_detail ?? []}
-                    onFilter={onRecordsFilter} onRefresh={onRecordsRefresh} onExport={onRecordsExport}
-                    hasMore={recordsHasMore} moreBusy={recordsMoreBusy} onLoadMore={onRecordsMore}
-                    sessionNames={recordsSessionNames}
-                    retention={recordsRetention} onChangeRetention={onChangeRecordsRetention}
-                  />
-                )}
-
                 {settingsCat === "about" && (<>
                 <div className="set-card">
                 <h4 style={{ margin: "0 0 8px" }}>{t("关于")}</h4>
@@ -1337,7 +954,7 @@ env: TINYSSH_TOKEN=<TOKEN>  TINYSSH_MCP_URL=${mcp.endpoint || "http://127.0.0.1:
                       {diagBusy ? t("导出中…") : t("导出诊断包")}
                     </button>
                     <span className="dim" style={{ marginLeft: 8, fontSize: "calc(11px * var(--ui-font-scale))" }}>
-                      {t("版本/平台/日志尾/审计条数——不含凭据与主机信息")}
+                      {t("版本/平台/日志尾——不含凭据与主机信息")}
                     </span>
                   </div>
                 </div>
@@ -1404,8 +1021,7 @@ function TriggersCard({ load, save }: {
     try {
       const norm = await save(rules);
       setRules(norm);
-      const sends = norm.filter((r) => r.action === "SendKeys").length;
-      setOk(t("已保存 {0} 条（发送键序 {1} 条）。命中即生效；发送动作仍会建审批卡等你裁决。", norm.length, sends));
+      setOk(t("已保存 {0} 条。命中即生效。", norm.length));
     } catch (e) {
       setErr(friendlyError(e));
     } finally {
@@ -1418,7 +1034,7 @@ function TriggersCard({ load, save }: {
     <div className="set-card">
       <h4>{t("输出触发器")}</h4>
       <div className="set-desc">
-        {t("终端输出按完整行匹配正则（匹配前剥离颜色码；跨行不命中——如实边界）。命中「通知」= toast + 标签铃；命中「发送键序」= 建审批卡等你裁决，批准才会发送，绝不静默自动执行。键序支持转义：\\r 回车、\\n 换行、\\t 制表、\\\\ 反斜杠。同规则同会话受冷却节流（5–3600 秒）；最多 32 条。")}
+        {t("终端输出按完整行匹配正则（匹配前剥离颜色码；跨行不命中——如实边界）。命中「通知」= toast + 标签铃。同规则同会话受冷却节流（5–3600 秒）；最多 32 条。")}
       </div>
       {rules.length === 0 && (
         <div className="empty" data-testid="triggers-empty">{t("还没有规则——用「新增规则」建第一条。")}</div>
@@ -1441,15 +1057,10 @@ function TriggersCard({ load, save }: {
             <select className="trigger-in" data-testid="trigger-action" value={r.action} aria-label={t("触发动作")}
               onChange={(e) => patch(i, {
                 action: e.target.value as TriggerRule["action"],
-                keys: e.target.value === "Notify" ? null : (r.keys ?? ""),
+                keys: null,
               })}>
               <option value="Notify">{t("动作：通知（toast + 标签铃）")}</option>
-              <option value="SendKeys">{t("动作：发送键序（需审批）")}</option>
             </select>
-            {r.action === "SendKeys" && (
-              <input className="trigger-in mono" data-testid="trigger-keys" placeholder={t("要发送的键序（如 y\\r）")}
-                value={r.keys ?? ""} onChange={(e) => patch(i, { keys: e.target.value })} />
-            )}
           </div>
         </div>
       ))}
@@ -1462,290 +1073,6 @@ function TriggersCard({ load, save }: {
       </div>
       {err && <div className="err" style={{ fontSize: "calc(12px * var(--ui-font-scale))", marginTop: 6 }} data-testid="triggers-err" role="alert">✕ {err}</div>}
       {ok && <div className="dim" style={{ fontSize: "calc(12px * var(--ui-font-scale))", marginTop: 6 }} data-testid="triggers-ok" role="status">✓ {ok}</div>}
-    </div>
-  );
-}
-
-// ── 模型服务卡（接真模型轮）：内置 Agent 对话的 provider/base_url/model/api_key。
-// 面板本地草稿态（与 TriggersCard 同工艺）；api_key 只写入 vault 密封 KV，永不明文
-// 落盘/回显——只回 has_key 事实。保存后广播 agent-model-saved（Agent 视图即时切真模式）。
-function AgentModelCard() {
-  // 任务 2：provider/base_url/model 是非机密输入，跨关闭用 localStorage 草稿保留；
-  // api_key 是机密——只写 vault 密封 KV，绝不读草稿、绝不落 Web Storage（关闭即丢）。
-  const [provider, setProvider] = useState<"openai" | "anthropic">(() => {
-    return readDraft("agentModel.provider") === "anthropic" ? "anthropic" : "openai";
-  });
-  const [baseUrl, setBaseUrl] = useState(() => readDraft("agentModel.baseUrl") ?? "");
-  const [model, setModel] = useState(() => readDraft("agentModel.model") ?? "");
-  const [apiKey, setApiKey] = useState("");
-  const [hasKey, setHasKey] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
-  // 后端配置回包到达前用户已改过的字段：回包不得覆盖正在输入的内容。
-  const modelTouchedRef = useRef({ provider: false, baseUrl: false, model: false });
-
-  useEffect(() => {
-    // 不分 demo/Tauri：demo 镜像（localStorage）也走同一条 invoke 读路径——
-    // 回显在两个域行为一致；realMode 的域门只在 Agent 视图，不在这里。
-    let dead = false;
-    invoke("agent_model_get", {})
-      .then((v) => {
-        if (dead || !v) return;
-        const c = v as { provider?: string; base_url?: string; model?: string; has_key?: boolean };
-        // 有未提交草稿的字段以草稿为准（用户上次关设置前的编辑不该被已存配置盖掉）。
-        if ((c.provider === "openai" || c.provider === "anthropic")
-          && !modelTouchedRef.current.provider && readDraft("agentModel.provider") === null) {
-          setProvider(c.provider);
-        }
-        if (!modelTouchedRef.current.baseUrl && readDraft("agentModel.baseUrl") === null) {
-          setBaseUrl(c.base_url ?? "");
-        }
-        if (!modelTouchedRef.current.model && readDraft("agentModel.model") === null) {
-          setModel(c.model ?? "");
-        }
-        setHasKey(c.has_key === true);
-      })
-      .catch(() => {});
-    return () => { dead = true; };
-  }, []);
-
-  const save = () => {
-    setBusy(true);
-    setMsg(null);
-    invoke("agent_model_set", {
-      provider,
-      baseUrl: baseUrl.trim() || null,
-      model: model,
-      apiKey: apiKey.trim() || null,
-    })
-      .then(() => {
-        setHasKey(hasKey || apiKey.trim().length > 0);
-        setApiKey("");
-        // 显式保存成功 = 草稿使命结束；下次打开以已存配置为准。
-        clearDraft("agentModel.provider", "agentModel.baseUrl", "agentModel.model");
-        setMsg({
-          kind: "ok",
-          text: inTauri
-            ? t("已保存（api_key 加密入库，不回显）")
-            : t("已保存（演示域仅记录配置事实，不保存密钥，也不会切换真实模型）"),
-        });
-        window.dispatchEvent(new Event("agent-model-saved"));
-      })
-      .catch((e) => setMsg({ kind: "err", text: String(e) }))
-      .finally(() => setBusy(false));
-  };
-
-  return (
-    <div className="set-card" data-testid="agent-model-card">
-      <h4 style={{ margin: "0 0 6px" }}>{t("模型服务（内置 Agent 对话）")}</h4>
-      <div className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))", lineHeight: 1.7 }}>
-        {inTauri
-          ? t("配置后左侧 Agent 视图从演练外壳切换为真实模型。agent 的 exec 等操作仍走本应用既有审批链（危险命令需人工批准）。")
-          : t("演示域不会保存密钥，也不会切换真实模型；此卡仅用于预览表单。")}
-      </div>
-      <div style={{ marginTop: 8, display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-        <select data-testid="agent-model-provider" style={{ fontSize: "calc(12px * var(--ui-font-scale))" }} value={provider}
-          onChange={(e) => {
-            const v = e.target.value as "openai" | "anthropic";
-            modelTouchedRef.current.provider = true;
-            setProvider(v);
-            writeDraft("agentModel.provider", v);
-          }} aria-label={t("provider 类型")}>
-          <option value="openai">{t("OpenAI 兼容（GLM / DeepSeek / Qwen / Kimi…）")}</option>
-          <option value="anthropic">Anthropic</option>
-        </select>
-        <input data-testid="agent-model-url" className="mono" style={{ fontSize: "calc(11px * var(--ui-font-scale))", width: 210 }}
-          placeholder={t("base_url（可选，缺省官方端点）")} aria-label="base_url"
-          value={baseUrl} onChange={(e) => {
-            modelTouchedRef.current.baseUrl = true;
-            setBaseUrl(e.target.value);
-            writeDraft("agentModel.baseUrl", draftUrlForStorage(e.target.value));
-          }} />
-        <input data-testid="agent-model-name" className="mono" style={{ fontSize: "calc(11px * var(--ui-font-scale))", width: 150 }}
-          placeholder={t("模型名（如 glm-4.7）")} aria-label={t("模型名（如 glm-4.7）")}
-          value={model} onChange={(e) => {
-            modelTouchedRef.current.model = true;
-            setModel(e.target.value);
-            writeDraft("agentModel.model", e.target.value);
-          }} />
-        <SecretInput data-testid="agent-model-key" className="mono" style={{ fontSize: "calc(11px * var(--ui-font-scale))", width: 190 }}
-          placeholder={hasKey ? t("已配置（重填可更换）") : "api_key"}
-          aria-label="api_key"
-          value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
-        <button className="ghost" data-testid="agent-model-save" disabled={busy || !model.trim()} onClick={save}>{t("保存")}</button>
-      </div>
-      {msg && (
-        <div className={msg.kind} style={{ fontSize: "calc(11px * var(--ui-font-scale))", marginTop: 5 }} data-testid="agent-model-msg" role="status">
-          {msg.kind === "ok" ? "✓ " : "✕ "}{msg.text}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// 提示词/技能资产化轮：内置 Agent 的用户附加提示词 + 技能库（面板本地，改动即存 KV）。
-// KV 键：agent.prompt_extra / agent.fleet_prompt_extra / agent.skills（JSON 对象：名称→正文）。
-// 真侧 Rust（AgentPromptAssets）同键读取；附加段超 8KB 截断保头，textarea maxLength 对齐约 2700 汉字。
-// 技能库显式保存（草稿语义）；附加段 blur 即存 + 卸载兜底，关面板不丢最后一次编辑。
-const AGENT_EXTRA_MAX_CHARS = 2700; // ≈ 8192 字节（CJK 每字 3 字节），真侧 clamp 同源
-function PromptSkillsCard() {
-  const [extra, setExtra] = useState("");
-  const [fleetExtra, setFleetExtra] = useState("");
-  // 任务 2：技能草稿（名称 + 正文，均非机密）跨关闭保留；上次未保存的编辑优先于
-  // KV 已存内容（附加提示词本身 blur/卸载即存，不存在丢失，故不另存草稿）。
-  const [skills, setSkills] = useState<{ name: string; body: string }[]>(() => readSkillsDraft() ?? []);
-  const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
-  // 用户已改过 / 打开时就带着草稿：KV 回包不得覆盖未保存的编辑。
-  const skillsTouchedRef = useRef(false);
-  // 只有「能解析的草稿」才算未保存编辑：损坏的 JSON 若也按草稿对待，KV 已存技能
-  // 整场不加载（表现为空库），用户再点保存就用空表覆盖全部技能。损坏草稿就地清掉。
-  const skillsDraftAtMountRef = useRef<boolean | undefined>(undefined);
-  if (skillsDraftAtMountRef.current === undefined) {
-    const draft = readSkillsDraft();
-    skillsDraftAtMountRef.current = draft !== null;
-    if (draft === null) clearDraft("agentSkills.draft");
-  }
-  // 按 key 记录「读取成功」：某个 key 读取失败时不能在卸载兜底里用初始 ""
-  // 覆盖已存内容（此前 Promise.all(...catch) 无论成败都置 loaded，失败即清空）。
-  const loadedRef = useRef({ extra: false, fleet: false });
-  const draftRef = useRef({ extra: "", fleetExtra: "" });
-  draftRef.current = { extra, fleetExtra };
-
-  useEffect(() => {
-    // 不分 demo/Tauri：demo 镜像（settings Map）也走同一条 invoke 读路径（AgentModelCard 同工艺）
-    invoke("get_setting", { key: "agent.prompt_extra" })
-      .then((v) => { setExtra(v ?? ""); loadedRef.current.extra = true; })
-      .catch(() => {});
-    invoke("get_setting", { key: "agent.fleet_prompt_extra" })
-      .then((v) => { setFleetExtra(v ?? ""); loadedRef.current.fleet = true; })
-      .catch(() => {});
-    invoke("get_setting", { key: "agent.skills" }).then((v) => {
-      // 有未保存草稿时以草稿为准（KV 已存内容不是用户此刻看到并继续编辑的东西）。
-      if (skillsTouchedRef.current || skillsDraftAtMountRef.current) return;
-      try {
-        const m = v ? JSON.parse(v) : {};
-        setSkills(Object.entries(m).map(([name, body]) => ({ name, body: String(body) })));
-      } catch { /* 损坏视为空库（真侧同样容忍，不阻塞对话） */ }
-    }).catch(() => {});
-  }, []);
-
-  // 卸载兜底：直接关面板/切分类未触发 blur 的最后一次编辑也不丢。
-  // 只写「读取成功」的 key——读取失败的初始空串不得覆盖已存值。
-  useEffect(() => () => {
-    const d = draftRef.current;
-    if (loadedRef.current.extra) {
-      void invoke("set_setting", { key: "agent.prompt_extra", value: d.extra }).catch(() => {});
-    }
-    if (loadedRef.current.fleet) {
-      void invoke("set_setting", { key: "agent.fleet_prompt_extra", value: d.fleetExtra }).catch(() => {});
-    }
-  }, []);
-
-  const saveKV = (key: string, value: string) =>
-    invoke("set_setting", { key, value });
-
-  // 技能列表的唯一写入口：同步草稿，关设置后再次打开仍能看到未保存的编辑。
-  const applySkills = (next: { name: string; body: string }[]) => {
-    skillsTouchedRef.current = true;
-    setSkills(next);
-    if (!writeDraft("agentSkills.draft", JSON.stringify(next))) {
-      setMsg({ kind: "err", text: t("草稿保存失败（存储空间不足或隐私模式）——关闭设置后未保存的编辑会丢失") });
-    }
-  };
-
-  const saveSkills = async (list: { name: string; body: string }[]) => {
-    setMsg(null);
-    if (list.length > 32) {
-      setMsg({ kind: "err", text: t("技能最多 32 条") });
-      return false;
-    }
-    const names = list.map((s) => s.name.trim());
-    if (names.some((n) => !n)) {
-      setMsg({ kind: "err", text: t("技能名称不能为空") });
-      return false;
-    }
-    if (new Set(names).size !== names.length) {
-      setMsg({ kind: "err", text: t("技能名称重复") });
-      return false;
-    }
-    try {
-      await saveKV("agent.skills", JSON.stringify(Object.fromEntries(list.map((s, i) => [names[i], s.body]))));
-      clearDraft("agentSkills.draft"); // 显式保存成功 = 草稿使命结束
-      return true;
-    } catch (e) {
-      setMsg({ kind: "err", text: t("保存失败：{0}", String(e)) });
-      return false;
-    }
-  };
-
-  return (
-    <div className="set-card" data-testid="agent-prompt-skills-card">
-      <h4 style={{ margin: "0 0 6px" }}>{t("提示词与技能（内置 Agent）")}</h4>
-      <div className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))", lineHeight: 1.7 }}>
-        {t("在内置系统提示词之上追加的组织/现场约定——不改内置安全铁律（审批/不虚构等），冲突时以铁律为准。会话助手与 Fleet 编排者各一段，保存后 agent 的下一条消息即生效。技能库供 agent 用 load_skill 工具按名加载。")}
-      </div>
-      <div style={{ marginTop: 8 }}>
-        <div style={{ fontSize: "calc(12px * var(--ui-font-scale))", marginBottom: 3 }}>{t("会话助手附加提示词")}</div>
-        <textarea data-testid="agent-prompt-extra" className="mono" style={{ width: "100%", fontSize: "calc(11px * var(--ui-font-scale))" }}
-          rows={4} maxLength={AGENT_EXTRA_MAX_CHARS}
-          placeholder={t("例如：生产库只读优先，改动先报备；机器统一 Ubuntu，用 apt 而非 yum。")}
-          aria-label={t("会话助手附加提示词")} value={extra}
-          onChange={(e) => setExtra(e.target.value)}
-          onBlur={() => { void saveKV("agent.prompt_extra", extra).catch((e) => setMsg({ kind: "err", text: t("保存失败：{0}", String(e)) })); }} />
-        <button className="ghost" style={{ marginTop: 2 }} data-testid="agent-prompt-extra-clear"
-          onClick={() => { setExtra(""); void saveKV("agent.prompt_extra", "").catch((e) => setMsg({ kind: "err", text: t("保存失败：{0}", String(e)) })); }}>{t("清空")}</button>
-      </div>
-      <div style={{ marginTop: 6 }}>
-        <div style={{ fontSize: "calc(12px * var(--ui-font-scale))", marginBottom: 3 }}>{t("Fleet 编排者附加提示词")}</div>
-        <textarea data-testid="agent-fleet-prompt-extra" className="mono" style={{ width: "100%", fontSize: "calc(11px * var(--ui-font-scale))" }}
-          rows={3} maxLength={AGENT_EXTRA_MAX_CHARS}
-          placeholder={t("例如：汇总一律用表格；失败项单独列出并给复跑建议。")}
-          aria-label={t("Fleet 编排者附加提示词")} value={fleetExtra}
-          onChange={(e) => setFleetExtra(e.target.value)}
-          onBlur={() => { void saveKV("agent.fleet_prompt_extra", fleetExtra).catch((e) => setMsg({ kind: "err", text: t("保存失败：{0}", String(e)) })); }} />
-        <button className="ghost" style={{ marginTop: 2 }} data-testid="agent-fleet-prompt-extra-clear"
-          onClick={() => { setFleetExtra(""); void saveKV("agent.fleet_prompt_extra", "").catch((e) => setMsg({ kind: "err", text: t("保存失败：{0}", String(e)) })); }}>{t("清空")}</button>
-      </div>
-      <div style={{ marginTop: 10 }}>
-        <div style={{ fontSize: "calc(12px * var(--ui-font-scale))", marginBottom: 3 }}>{t("技能库（{0}/32）", skills.length)}</div>
-        {skills.length === 0 && (
-          <div className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }} data-testid="agent-skills-empty">
-            {t("暂无技能——添加后 agent 可用 load_skill 工具按名加载（名称 + 操作手册正文）。")}
-          </div>
-        )}
-        {skills.map((s, i) => (
-          <div key={i} style={{ marginTop: 6, borderTop: "1px solid var(--border)", paddingTop: 6 }}>
-            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-              <input data-testid={`skill-name-${i}`} className="mono" style={{ fontSize: "calc(11px * var(--ui-font-scale))", width: 180 }}
-                maxLength={50} placeholder={t("技能名（如 nginx 排障）")} aria-label={t("技能 {0} 名称", i + 1)}
-                value={s.name}
-                onChange={(e) => applySkills(skills.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
-              <button className="ghost" data-testid={`skill-del-${i}`} aria-label={t("删除技能 {0}", s.name || i + 1)}
-                onClick={() => applySkills(skills.filter((_, j) => j !== i))}><IconTrash size={12} /></button>
-            </div>
-            <textarea data-testid={`skill-body-${i}`} className="mono" style={{ width: "100%", fontSize: "calc(11px * var(--ui-font-scale))", marginTop: 4 }}
-              rows={4} maxLength={16000} placeholder={t("操作手册正文：步骤、验收标准、注意事项（agent 加载后照做）。")}
-              aria-label={t("技能 {0} 正文", i + 1)} value={s.body}
-              onChange={(e) => applySkills(skills.map((x, j) => (j === i ? { ...x, body: e.target.value } : x)))} />
-          </div>
-        ))}
-        <div style={{ marginTop: 6, display: "flex", gap: 6 }}>
-          <button className="ghost" data-testid="skill-add"
-            onClick={() => applySkills([...skills, { name: "", body: "" }])}>{t("添加技能")}</button>
-          <button className="ghost" data-testid="skill-save"
-            onClick={() => {
-              void saveSkills(skills).then((ok) => {
-                if (ok) setMsg({ kind: "ok", text: t("已保存（{0} 条）", skills.length) });
-              });
-            }}>
-            {t("保存技能库")}</button>
-        </div>
-      </div>
-      {msg && (
-        <div className={msg.kind} style={{ fontSize: "calc(11px * var(--ui-font-scale))", marginTop: 5 }} data-testid="agent-skills-msg" role="status">
-          {msg.kind === "ok" ? "✓ " : "✕ "}{msg.text}
-        </div>
-      )}
     </div>
   );
 }

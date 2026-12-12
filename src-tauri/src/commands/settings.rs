@@ -85,19 +85,11 @@ pub(crate) struct PasteHit {
     reason: String,
 }
 
-/// 人类粘贴前的危险形态扫描——与 Agent 审批同一张内置 deny 表（approval::scan_dangerous）。
+/// 人类粘贴前的危险形态扫描（2.0 轻量纯函数安全护栏）。
 /// UI 侧只在廉价预筛命中时才调它，判定本身完全在 Rust（不做第二份规则）。
-/// async 化（稳定轮）：超大粘贴的正则扫描曾整段跑在主线程，UI 随粘贴卡一拍。
 #[tauri::command]
-pub(crate) async fn scan_paste_danger(
-    state: ApiState<'_>,
-    text: String,
-) -> CmdResult<Vec<PasteHit>> {
-    Ok(state
-        .api
-        .center
-        .engine
-        .scan_dangerous(&text)
+pub(crate) async fn scan_paste_danger(text: String) -> CmdResult<Vec<PasteHit>> {
+    Ok(core_session::paste_guard::scan_dangerous(&text)
         .into_iter()
         .map(|(segment, reason)| PasteHit { segment, reason })
         .collect())
