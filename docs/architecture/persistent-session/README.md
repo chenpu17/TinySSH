@@ -1,6 +1,6 @@
-# TinySSH Persistent Session · v0.2
+# TinySSH Persistent Session · v0.3
 
-> 2026-12-11 | 专家复审稿 / 契约冻结候选 | 未实现、未实测，不是发布承诺。
+> 2026-12-12 | 契约冻结前修订稿（分支 `feat/v2.0`） | 已吸收第二轮专家复审意见；未实现、未实测，不是发布承诺。
 
 **产品主张：连接可以断开，工作不必因此中断。** TinySSH 首先是免费开源的人类 SSH 客户端。原生持久会话是按主机与登录身份选择的增强能力，而非新的基础依赖。
 
@@ -16,15 +16,22 @@
 
 历史基线：[v0.1 完整评审稿](../persistent-session-design-v0.1.md)，文档保留不改。代码证据统一固定到 main [f2baa97](https://github.com/chenpu17/TinySSH/commit/f2baa97364c478df15087dc1e0b98e22b4301473)，该提交仅新增 v0.1 文档，产品代码基线为 2ef138b。原始提案在 [40bb5ad](https://github.com/chenpu17/TinySSH/blob/40bb5ad8009bd079c4dd3aa2f0aa2d3884ca78b9/docs/architecture/remote-session-daemon.md)，仅用于追溯。
 
-## v0.2 核心变化
+## v0.3 核心变化（相对 v0.2）
 
-- 远端助手更名为 **tinyssh-sessiond**，与既有 TinySSH SSH 服务端 tinysshd 区分。
+- **画面恢复对照组前移**：确认 8 MiB ring 下过夜跑日志等主场景 Gap 是常态而非罕见异常，将 **B 路线（远端轻量化 headless 终端状态）提前纳入 M2 正式对照组**，在 G1 与 A1+A2 同台决断，避免 M3 同时维护多套状态机。
+- **握手抗污染**：改为客户端经 stdin 发随机 `handshake_nonce`、远端回显 `magic + nonce`，客户端在有界前缀（≤8 KiB）内对齐，兼容 Debian `.bashrc` / zsh `.zshenv` 的非交互 stdout 输出。
+- **高延迟与弱网交互加固**：首版 `INPUT` 即放开有界流水线窗口（并强制顺序 fail-stop）；`STREAM_CREDIT` 改为按排空速率/RTT 自适应并与 `russh` 通道窗口联动；T22 增加弱网 `cat 大文件 → Ctrl-C → 画面停止` 指标。
+- **快速重连无缝续写**：`LEASE` 下发仅存内存的一次性 `takeover_token`，允许同客户端实例在旧 bridge 滞留期间原子自我接管（递增 `control_epoch` 并清理僵尸流），仍禁止跨客户端抢占。
+- **协议简化与演进契约**：帧长上限收紧至 `65584` 字节；首版去掉 `LIST` 分页；明确优先通过 `caps` 扩展且客户端至少兼容 `N` 与 `N-1` 两个稳定 `major`。
+- **移动端前瞻与工期校准**：明确将 **Android 客户端列为第二批**并在 GF 验证协议零桌面假定与切后台静音 credit；纳入 B 路线对照与主干集成体量校准后，研发量级更新为 **49–74 传统工程人天**（M-1～M2 为 27–40 人天，24h/168h 长稳日历时间与 Android 第二批另计）。
+
+## v0.2 既有基线要点
+
+- 远端助手命名为 **tinyssh-sessiond**，与既有 TinySSH SSH 服务端 tinysshd 区分。
 - 每个安全上下文默认一条无 PTY SSH exec Bridge，原生复用多个持久会话；保留未来增加 Bridge 的隔离能力。
-- 确认旧 ScreenCheckpoint 不足以作为可信冷恢复基线，A0 热续流、A1 本地增强状态/日志、A2 远端模式跟踪、B 远端完整状态模型分别验证。
 - 独立 Stream 流控、消费 ACK、持久化水位、缓存回收，明确各自语义。
 - 白名单环境，连接绑定的认证 Socket 单独处理；首版不新增 Agent Forwarding。
 - 助手按需取得、签名验证、缓存和离线导入；远端不要求访问互联网。
-- 研发量级调整为 35–57 传统工程人天（受限 Beta、候选范围）；24h/168h 长稳按日历时间另计。
 
 ## 进入研发的条件
 

@@ -1,8 +1,10 @@
-# DECISIONS · 专家评审处置与待决项 v0.2
+# DECISIONS · 专家评审处置与待决项 v0.3
 
-> 日期：2026-12-11。维护者接受 v0.2 修订方向；以下为设计决策候选与实验证实条件，尚未完成第二轮专家评审。保留 v0.1 历史记录。D01–D12 为 v0.2 编号，非 v0.1 原编号，引用须带版本。
+> 日期：2026-12-12（分支 `feat/v2.0`）。维护者接受第二轮复审意见并启动 2.0 特性开发线；以下记录两轮复审闭环与 GF 冻结前决策状态。保留 v0.1 历史记录。D01–D15 为当前编号，引用须带版本。
 
-## 1. 意见逐条闭环
+## 1. 评审意见逐条闭环
+
+### 1.1 第一轮评审意见（v0.1 → v0.2）
 
 | ID | 专家意见 | 处置 | 依据/落点 |
 |---|---|---|---|
@@ -21,6 +23,20 @@
 
 补充设计评审（E13）：多会话共享桥导致公平性与 HOL 风险；单 UID manager 与独立 holder 的故障域；单 output_offset 不能表示 resize 事件，加入独立 event_seq；可靠核心消费不能直接使用现有可丢 broadcast。以上已写入 TDD/Wire/Validation，不是已复现代码缺陷。
 
+### 1.2 第二轮专家复审意见（v0.2 → v0.3，2026-12-12）
+
+| ID | 复审意见 | 处置与细化 | 依据/落点 |
+|---|---|---|---|
+| R2-01 | 8 MiB ring 下过夜跑日志等主场景 Gap 是常态，B 路线应提前评估 | 采纳：将 B 路线（远端轻量化 headless 终端状态）提为 **M2 正式对照组**，在 G1 与 A1+A2 二选一收敛；同时标明 `alacritty_terminal 0.26` 非活动缓冲共享缺口及 B 的远端 CPU/体积实测门槛 | TDD §4.2–4.3 / Validation §1,§2(T24),§4–5 / D06–D07 |
+| R2-02 | Debian `.bashrc` / zsh `.zshenv` 污染非交互 SSH `exec` stdout 会致握手失败 | 采纳并加固：改为客户端经 **stdin**（不放 `argv`）发 128-bit 随机 `handshake_nonce`，远端输出 `magic + nonce`，客户端在 ≤8 KiB 有界前缀内对齐，超限明确诊断 | Wire §0,§2 / Validation T01 |
+| R2-03 | `INPUT` 仅允许 1 项在途在高延迟下打字发卡 | 采纳并补硬不变量：首版放开有界流水线窗口（≤16 帧 / ≤64 KiB），服务端严格顺序 **fail-stop**（某帧失败则拒绝同批后续已在途帧），重连仍零重发 | Wire §0,§7 / Validation T07 |
+| R2-04 | 整桥 4 MiB 在途在 1 Mbps 弱网下按 Ctrl-C 需等 ~32s | 采纳并双层联动：`STREAM_CREDIT` 改小初始窗口（32–64 KiB）按排空速率/RTT 自适应（目标 100–200ms 队列），联动 `russh` bridge 通道窗口；T22 增加 `cat 大文件 → Ctrl-C → 画面停止` 时延指标 | Wire §0,§6 / TDD §1,§7 / Validation T22,§3 |
+| R2-05 | 客户端 keepalive ~10s / 快速重连后受 15s 不可抢占租约阻塞打字 | 采纳：`LEASE` 下发仅存客户端内存的一次性 `takeover_token`，允许同实例自我接管（递增 `control_epoch` 并 `REVOKED` 旧僵尸流）；跨客户端仍返回 `WriterBusy` | Wire §0,§4,§7 / Validation T07,T14 |
+| R2-06 | 协议版本兼容窗口未定义 | 采纳并补版本指针规则：优先 `HELLO` `caps` 演进，正式版客户端至少兼容 `N` 与 `N-1` 稳定 `major`；有活任务时 `current` 指针不切，超窗口明确引导不杀活任务 | Wire §0,§2 / TDD §6 / Validation T17 |
+| R2-07 | 帧长上限 1 MiB 过宽；≤50 会话下 `LIST` 分页过度设计 | 采纳：帧 `len` 上限收紧至 `65584` 字节（大快照未来分块传输）；major 2 去掉 `LIST` 分页（上限 ≤50 活会话 + ≤50 退出摘要） | Wire §0,§2,§4 / Validation T26 |
+| R2-08 | Android 恰是最常断线场景，需明确后续定位与协议前提 | 采纳：PRD 明确将 **Android 列为第二批**；GF 检查 `remote-protocol`/状态机零桌面假定，且协议明确允许切后台 `credit=0` 静音流控不断连 | PRD §2 / TDD §1 / Wire §6 / Validation T26,§4 |
+| R2-09 | 文档过密、“候选”数值分散，且工作量需随 B 对照与主干体量重估 | 采纳：Wire §0 新增一页纸 **GF 待冻结参数总表**；工期校准为 49–74 人天（M-1～M2 为 27–40 人天，Android 第二批另计 8–14 人天） | Wire §0 / Validation §4 / README |
+
 ## 2. 决策表
 
 | ID | 决策 | 状态 |
@@ -30,13 +46,16 @@
 | D03 | 独立 Rust 远端二进制 tinyssh-sessiond，协议 crate 独立 | 名称/方向确定；依赖体积待实测 |
 | D04 | 原生多流复用，按安全上下文；默认一 bridge | 方向确定；wire 候选待 GF |
 | D05 | A0 热续流，event_seq + output_offset，明确 Gap | 正确性约束 |
-| D06 | A1 本地增强状态/journal + A2 远端模式跟踪优先对照 | M2 选择，未宣称可行 |
-| D07 | B 远端 headless parser 仅条件后备，重新评估资源与工期 | G1 另批 |
-| D08 | 签名助手按需取得、缓存、离线导入 | 方向确定；签名具体标准待 GF |
+| D06 | A1+A2 与 B（远端轻量化 headless 状态）在 M2 并列作为正式对照组 | M2 实测，G1 二选一收敛 |
+| D07 | 若 B 在体积（≤5 MiB）与高吞吐 CPU 达标，M3 收敛为 A0+B，砍掉复杂 A1 内容持久化与 A2 模式跟踪 | G1 决策，禁止 M3 并存三套状态机 |
+| D08 | 签名助手按需取得、缓存、离线导入；有活任务时 `current` 指针不切 | 方向确定；签名具体标准待 GF |
 | D09 | ACK 仅消费水位/观测，不表示持久化或 GC 保证 | 协议约束 |
-| D10 | 独立 stream credit、有界公平调度、单写者 fencing、未知输入不重放 | 协议约束；参数待测 |
+| D10 | 自适应 `STREAM_CREDIT`（联动 `russh` 窗口 + 支持 `credit=0` 静音）、有界流水线 fail-stop `INPUT`、单写者 fencing + 内存态 `takeover_token` 自我接管 | 协议约束；参数待测 |
 | D11 | 白名单环境，连接认证资源隔离；首版不新增 agent forwarding | 范围约束 |
 | D12 | 单 manager 与独立 holder 的故障域/升级成本实验；拓扑与 wire 解耦 | M0 决策 |
+| D13 | stdin 随机 `handshake_nonce` + stdout 有界（≤8 KiB）前缀对齐；帧 `len` 上限 `65584`；major 2 去掉 `LIST` 分页 | 协议约束，待 GF 冻结 |
+| D14 | 协议演进优先 `caps`，正式版客户端至少兼容 `N` 与 `N-1` 稳定 `major` | 兼容约束，待 GF 冻结 |
+| D15 | Android 客户端明确列为第二批；GF 验证协议/状态机零桌面假定 | 产品与架构约束 |
 
 ## 3. 第二轮专家复审问题
 

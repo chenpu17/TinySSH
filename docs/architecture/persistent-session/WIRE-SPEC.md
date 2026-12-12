@@ -1,6 +1,20 @@
-# Wire Spec · 持久会话复用协议 v0.2
+# Wire Spec · 持久会话复用协议 v0.3
 
-> 状态：契约冻结候选，M-1 专项评审后才实现正式协议。以下编号、容量、编码和计时为可测试的初始提案，不代表已有实现。与 PRD/TDD 同版本；wire 版本独立于产品发布版本。
+> 状态：2026-12-12 契约冻结前修订稿（已吸收第二轮复审 8 项意见），M-1 专项评审后冻结正式协议。以下编号、容量、编码和计时为可测试的初始提案，不代表已有实现。与 PRD/TDD 同版本；wire 版本独立于产品发布版本。
+
+## 0. GF 待冻结参数总表（速查）
+
+| 类别 | 参数 | v0.3 候选值 | 落点 |
+|---|---|---|---|
+| 握手 | preface magic / 兼容窗口 | `TSSESS02`；正式版客户端至少兼容 `N` 与 `N-1` 稳定 `major` | §2 |
+| 握手 | stdout 前缀对齐上限 / 超时 | 客户端 stdin 发 128-bit `handshake_nonce`，stdout 扫描 ≤8 KiB / 5s 超时 | §2 |
+| 帧编码 | `len` 范围 / DATA&INPUT / JSON 上限 | `[16, 65584]`；DATA/INPUT 体 ≤64 KiB；JSON ≤64 KiB；深度 ≤16 | §2 |
+| 列表 | `LIST` 单页全量上限 | 去掉分页；单 UID 候选 ≤50 活会话 + ≤50 退出摘要（稳落 64 KiB） | §4 |
+| 流控 | `STREAM_CREDIT` 窗口与自适应 | 单流 32–64 KiB 起步（上限 256 KiB）；整桥硬上限 ≤4 MiB，按排空速率自适应目标队列 100–200ms；联动 `russh` 通道窗口；允许后台 `credit=0` 静音 | §6 |
+| 控制面 | 并发请求 / 控制队列 | 每 bridge 最多 64 未完成请求；控制队列 ≤256 KiB | §6 |
+| 写控制 | Writer Lease / 续约 / 自我接管 | TTL 15s、每 5s 续约（远端单调时钟）；`LEASE` 发内存态一次性 `takeover_token` 支持同实例自我接管 | §7 |
+| 输入 | `INPUT` 流水线窗口 | 每写入流最多 16 帧且总字节 ≤64 KiB 在途；服务端严格顺序 **fail-stop** | §7 |
+| 幂等与预算 | op 账本 / 原始 ring | 24h 或 4096 条；单会话 ring 8 MiB（惰性）、UID 全局 256 MiB | §8 / TDD §3 |
 
 ## 1. 承载与复用
 
@@ -10,7 +24,12 @@
 
 ## 2. 帧格式和协商
 
-初始 16 字节固定 preface：8 字节 ASCII magic TSSESS02（无 NUL）；u16 BE min_major、u16 BE max_major；u32 BE reserved=0。双方先发送、再接收，协商最高共同 major；无交集或 magic/保留位非法则关闭。预览实现支持 major=2（不是产品 v2.0）。不扫描 stdout 尝试寻找 magic，不从 shell banner 中恢复协议。握手 5s 候选超时；版本/能力不支持则失败，不降级安全要求。
+初始握手采用**有界随机 nonce 对齐**以兼容现实主机中 Debian `.bashrc`（`SSH_SOURCE_BASHRC`）或 zsh `.zshenv` 对非交互 SSH `exec` stdout 的意外输出：
+1. 客户端打开无 PTY `exec` 通道后，立即通过 **stdin** 发送 32 字节客户端 preface（**禁止**把 nonce 放进 `exec` 命令行参数 `argv`，避免暴露在 `/proc/<pid>/cmdline` 且保持固定命令串）：8 字节 ASCII magic `TSSESS02`（无 NUL）、u16 BE `min_major`、u16 BE `max_major`、u32 BE `reserved=0`、16 字节随机 `handshake_nonce`（128-bit，CSPRNG 生成）。
+2. 远端 `bridge` 从 stdin 读取并校验客户端 preface 后，向 stdout 写入 32 字节服务端 preface：8 字节 ASCII magic `TSSESS02`、16 字节回显的 `handshake_nonce`、u16 BE `min_major`、u16 BE `max_major`、u32 BE `reserved=0`。
+3. 客户端在 stdout 最多读取 **8 KiB**（候选上限）内查找精确字节序列 `TSSESS02 || handshake_nonce` 并完成对齐；若超限未对齐、超时（5s 候选）、magic/保留位非法或 `major` 无交集，则立即关闭连接并给出明确诊断（如“远端 shell 启动脚本向 stdout 输出过多内容”），不降级安全要求。随机 `handshake_nonce` 不可预测，有界对齐不会引入协议注入面；跳过的前缀字节仅记脱敏长度用于诊断。
+
+**协议版本兼容窗口**：功能演进优先通过 `HELLO` 的 `caps` 能力协商向后兼容，尽量不升 `major`。预览实现支持 `major=2`（不是产品 v2.0）。正式发布后，客户端至少同时兼容 **`N` 与 `N-1`** 两个稳定 `major`（`min_major..=max_major` 覆盖），以确保升级客户端后仍可接入远端继续运行的旧版活任务（见 TDD §6）。
 
 后续 framing 如下；len 为其后全部字节，不包括自身 4 字节。
 
@@ -24,7 +43,7 @@ u64 BE request_id   // 请求/应答关联；异步事件为 0
 bytes  payload      // len - 16
 ~~~
 
-len 必须在 [16, 1048576]，在分配前检查；单 DATA/INPUT 数据体候选上限 65536 字节；其他 JSON 控制 payload ≤65536 字节；深度≤16，列表≤100 条/页，单字符串≤4096 UTF-8 字节（更小的字段专属上限优先）。无压缩。发送方分块，接收端支持任意 TCP/SSH 分片及多帧合并。解码超限、非零保留位、非法 UTF-8/重复 JSON key/整数溢出等为协议错误；未知 kind 拒绝，不以猜测方式跳过。协议扩展必须通过新 major 或明确协商且定义跳过语义的未来版本。
+len 必须在 **[16, 65584]**（16 字节帧头 + 32 字节 DATA/INPUT 二进制子头 + 65536 字节数据体，收紧上限以压缩对端诱导大额内存分配的攻击面），在分配前检查；单 DATA/INPUT 数据体候选上限 65536 字节；其他 JSON 控制 payload ≤65536 字节；深度≤16，列表≤100 条，单字符串≤4096 UTF-8 字节（更小的字段专属上限优先）。未来若引入 B 路线大尺寸终端快照，须分块发送（每块仍 ≤64 KiB），不得放大单帧上限破坏多流公平性。无压缩。发送方分块，接收端支持任意 TCP/SSH 分片及多帧合并。解码超限、非零保留位、非法 UTF-8/重复 JSON key/整数溢出等为协议错误；未知 kind 拒绝，不以猜测方式跳过。协议扩展必须通过新 major 或明确协商且定义跳过语义的未来版本。
 
 控制帧为严格 schema JSON object，拒绝重复 key；major 2 未知字段默认拒绝，协商扩展明确例外。u64 值用无符号十进制字符串（canonical：0 或非零开头数字），u32/u16 用整数；ID 为小写 32 位 hex（128 bit 随机 ID），无歧义。枚举值在 schema 中固定；布尔值不得接受字符串替代。DATA/INPUT 采用下文二进制编码。实现前在 remote-protocol 冻结 JSON schema/类型、错误表及测试向量；本文给出字段与行为契约，尚非可直接互操作的完整编码 fixture。
 
@@ -56,7 +75,7 @@ C=客户端，S=远端。请求使用非零 request_id；异步事件使用 0。
 | hex | Kind | 方向/stream | Payload / 约束 |
 |---|---|---|---|
 | 01/02 | HELLO/HELLO_OK | C→S/S→C, 0 | major,caps；回复 major,caps,bridge_id,daemon_instance,limits |
-| 03/04 | LIST/SESSIONS | C→S/S→C, 0 | page_token nullable,page_size；回复 entries,next_page_token；每项 session_id,session_epoch,name,lifecycle,geometry；退出摘要可选 schema |
+| 03/04 | LIST/SESSIONS | C→S/S→C, 0 | 空对象 `{}`（major 2 不分页）；回复 entries（上限候选 ≤50 活会话 + ≤50 退出摘要）；每项 session_id,session_epoch,name,lifecycle,geometry；退出摘要可选 schema |
 | 05/06 | CREATE/CREATED | C→S/S→C, 0 | op_id,name,cols,rows,terminal_profile；返回 session_id,session_epoch,initial cursor/geometry；创建不隐式 attach |
 | 07/08 | ATTACH/ATTACHED | C→S/S→C, 新 stream | session_id,session_epoch,resume_cursor nullable,baseline_kind,baseline_geometry；回复 attachment_id,session_id,session_epoch,retained_from,current,geometry,recovery_options |
 | 09 | REPLAY_BEGIN | S→C, stream | attachment_id,from,cutover,geometry_at_from；必须先于历史事件 |
@@ -66,7 +85,7 @@ C=客户端，S=远端。请求使用非零 request_id；异步事件使用 0。
 | 0D | REPLAY_GAP | S→C, stream | attachment_id,requested,retained_from,current,reason；停止普通数据和输入，要求明确新基线或分离 |
 | 0E | OUTPUT_ACK | C→S, stream | attachment_id,applied_cursor；客户端核心实际连续消费水位 |
 | 0F | STREAM_CREDIT | C→S, stream | attachment_id,credit_total；单调累计授权事件帧字节 |
-| 10/11 | ACQUIRE_WRITER/LEASE | C→S/S→C, stream | attachment_id；返回 control_epoch,ttl_ms；若占用返回 WriterBusy |
+| 10/11 | ACQUIRE_WRITER/LEASE | C→S/S→C, stream | attachment_id，可选 prev_control_epoch,takeover_token（同实例自我接管）；返回 control_epoch,ttl_ms,takeover_token（仅内存态）；若跨客户端占用返回 WriterBusy |
 | 12/13 | RENEW_WRITER/RENEWED | C→S/S→C, stream | attachment_id,control_epoch；回复 ttl_ms；服务端单调时钟 |
 | 14/15 | RELEASE_WRITER/REVOKED | C→S/S→C, stream | attachment_id,control_epoch；回复或异步撤销 reason |
 | 16/17 | INPUT/INPUT_RESULT | C→S/S→C, stream | §7 二进制；结果 input_id,status,written_bytes nullable |
@@ -78,7 +97,7 @@ C=客户端，S=远端。请求使用非零 request_id；异步事件使用 0。
 | 21 | ERROR | 双向 | code,scope,retryable,detail（脱敏、限长） |
 | 22/23 | QUERY_OP/OP_RESULT | C→S/S→C, 0 | op_id；回查 CREATE/TERMINATE 的结果；未知则 UnknownOperation |
 
-cursor 的 JSON 结构 {next_event:"…",next_byte:"…"}；geometry {cols,rows}；cols/rows 初始上限 512/256、最小 1（评审参数）。terminal_profile 是协商好的 TERM/颜色等有限 schema，不传任意启动命令或环境字典；远端 bridge 读取 TDD §5 的环境白名单。name 仅显示、UTF-8 ≤128 字节、控制字符拒绝。分页 token 不含凭据、绑定账号和当前清单版本；列表变化允许明确要求重新分页。
+cursor 的 JSON 结构 {next_event:"…",next_byte:"…"}；geometry {cols,rows}；cols/rows 初始上限 512/256、最小 1（评审参数）。terminal_profile 是协商好的 TERM/颜色等有限 schema，不传任意启动命令或环境字典；远端 bridge 读取 TDD §5 的环境白名单。name 仅显示、UTF-8 ≤128 字节、控制字符拒绝。major 2 在 ≤50 活会话 + ≤50 退出摘要的规模下（全量约 30–40 KiB，稳妥落于 64 KiB 单帧）不引入分页，降低无谓状态复杂度；未来如需突破规模再以新能力扩展。
 
 Fresh 且完整创建以来事件可用时 resume_cursor=(0,0)，baseline_kind=initial；没有可信起点使用 null，baseline_kind=none。checkpoint 基线必须匹配 epoch、cursor、geometry 与本地验证的 schema/parser；不能仅凭 daemon 回报或 UI 截图声称可信。对 null 且历史不全时，不自动将 retained_from 作为可信起点，明确进入 Gap。可选 A2/B 需要独立评审 MODE_SNAPSHOT/CHECKPOINT/BASELINE_ACCEPT 协议扩展、版本和测试向量；在扩展冻结前不得发送这些未定义帧或假定完成精确恢复。受限重绘可以在另一个有评审的恢复子流程建立已知降级状态，不能重置原 offset 或伪造 ACK；G1 决定能否用于产品。
 
@@ -113,8 +132,8 @@ holder 每个会话一条有序事件日志/原始 ring，唯一读取 PTY 的�
 ## 6. 流控、ACK、缓存
 
 四个机制严格分开：
-- SSH window：网络传输背压，不能保证不同逻辑流公平。
-- STREAM_CREDIT：每 attachment 的累计发送授权；credit_total 从 0 开始，按 DATA/RESIZE_EVENT 整帧编码字节（含长度字段）计费，sent_total+cost≤credit_total。服务端校验单调、不超 u64、剩余额度≤协商窗口（初始候选 256KiB/stream，bridge 总 outstanding ≤4MiB）；客户端仅在释放有界队列/核心消费资源时补充额度。通过客户端分配池与服务端 sum(credit_total-sent_total) 限制未用额度，客户端另限制已收未消费内存；两端不能仅看单流。
+- SSH window：网络传输背压，不能保证不同逻辑流公平；且客户端必须为 bridge 的 SSH session channel 配置有界 `russh` 接收窗口（避免 SSH 层默认 2 MiB 窗口在应用层 credit 之下额外囤积缓冲，导致低带宽下 Ctrl-C 排空耗时数十秒）。
+- STREAM_CREDIT：每 attachment 的累计发送授权；credit_total 从 0 开始，按 DATA/RESIZE_EVENT 整帧编码字节（含长度字段）计费，sent_total+cost≤credit_total。服务端校验单调、不超 u64、剩余额度≤协商窗口上限（单流硬上限 256 KiB、bridge 总 outstanding 硬上限 ≤4 MiB）。**自适应窗口与移动端静音**：客户端按小初始窗口起步（候选单流 32–64 KiB），依据实测排空速率与 RTT 动态调整发放额度（目标最大排队时延候选 **100–200ms**），仅在高速链路下才向硬上限扩张，避免弱网 1 Mbps 链路积压数 MiB 拖垮 Ctrl-C 响应。客户端仅在释放有界队列/核心消费资源时补充额度；**合法静音**：客户端（如第二批 Android 切后台）可主动暂停补充 `STREAM_CREDIT`（保持可用额度为 0），服务端不得因此断开 bridge 或终止 PTY（若期间 ring 溢出则在恢复补额后正常报告 GAP）。通过客户端分配池与服务端 sum(credit_total-sent_total) 限制未用额度，客户端另限制已收未消费内存；两端不能仅看单流。
 - OUTPUT_ACK：连续解析消费水位，用于 lag/诊断、测试一致性；可合并（例如 100ms 或 64KiB）；不能代替 credit，不表示磁盘持久化，不作为 GC 保留承诺，不因 ACK 删除 ring。校验 cursor 单调且不超过该流已发送的事件。
 - durable cursor：客户端本地原子加密保存的可信状态水位；不依赖远端 ACK。Ring GC 仅受容量/公平策略；任何过期 cursor 明确 Gap。
 
@@ -122,9 +141,9 @@ holder 每个会话一条有序事件日志/原始 ring，唯一读取 PTY 的�
 
 ## 7. 单写者、输入与 resize
 
-holder 单一串行授权域维护 writer lease，绑定 epoch/attachment/control_epoch。候选 TTL 15s、5s 续约；以远端单调时钟为准。首版冲突拒绝，不自动抢占；明确释放、bridge 失联或过期后方可授新 epoch。断线时客户端立即停输入；旧控制 epoch 的 INPUT/RESIZE 在实际写入/改尺寸前核验，撤权后丢弃队列内未提交操作。PTY 写采用有界非阻塞/短分块，授权检查与实际提交原子串行；撤销需定义已提交部分不可逆，不能让无限阻塞写持锁。过期只影响未来写，不能撤回已写字节。
+holder 单一串行授权域维护 writer lease，绑定 epoch/attachment/control_epoch。候选 TTL 15s、5s 续约；以远端单调时钟为准。**跨客户端冲突拒绝，同实例支持令牌自我接管**：针对客户端 keepalive（约 10s）或网络切换后 1–2s 内快速重连、而服务端默认 `ClientAliveInterval 0` 导致旧 bridge 滞留的场景，`LEASE` 下发一次性 128-bit 随机 `takeover_token`（**仅存客户端内存，严禁写入磁盘或 vault**）。同一客户端实例在新 attachment 上调用 `ACQUIRE_WRITER` 时可附带 `(prev_control_epoch, takeover_token)`：服务端经常量时间核验匹配后，原子执行自我接管——严格递增 `control_epoch`、轮换新 `takeover_token`、并向旧 attachment 发送 `REVOKED(reason=SelfTakeover)` 主动清理僵尸流。无有效令牌的跨客户端请求仍返回 `WriterBusy`，不开放跨客户端抢占；明确释放、bridge 失联或过期后亦可授新 epoch。断线时客户端立即停输入；旧控制 epoch 的 INPUT/RESIZE 在实际写入/改尺寸前核验，撤权后丢弃队列内未提交操作。PTY 写采用有界非阻塞/短分块，授权检查与实际提交原子串行；撤销需定义已提交部分不可逆，不能让无限阻塞写持锁。过期只影响未来写，不能撤回已写字节。
 
-INPUT 二进制：attachment_id 16 bytes + u64 BE control_epoch + u64 BE input_id + 非空 bytes（≤64KiB）。input_id 在每 attachment/lease 内从 1 严格递增、禁止回绕；发送端每个写入流按顺序，候选最多一项未确认输入（后续性能实验可放宽有界窗口）。服务端先核验目标/权限/ID，再在有限账本记录接受及 written/partial/unknown/rejected；同一 lease 通过高水位避免重复提交，已淘汰旧 ID 返回 Unknown，不再写入。INPUT_RESULT 仅表示向 PTY 写入字节状态，不表示命令执行成功。重连从不自动重放未确认输入；用户确认当前现场后自行操作。历史回放触发的终端自动应答也受输入门控制；不得将查询应答当普通人工按键重放。
+INPUT 二进制：attachment_id 16 bytes + u64 BE control_epoch + u64 BE input_id + 非空 bytes（≤64KiB）。input_id 在每 attachment/lease 内从 1 严格递增、禁止回绕；**有界流水线窗口与顺序 fail-stop**：为避免高延迟链路（如 200ms RTT）下每批按键额外等待 1 RTT，首版即允许每写入流最多 **16 帧且总在途输入 ≤64 KiB**（候选参数）。服务端先核验目标/权限/严格连续的 `input_id`，再按顺序写入并在有限账本记录 `written/partial/unknown/rejected`；同一 lease 通过高水位避免重复提交，已淘汰旧 ID 返回 Unknown，不再写入。**fail-stop 硬不变量**：若某帧 `input_id=k` 发生 `partial`/`rejected` 或租约失效，服务端必须拒绝同批已在途的所有 `input_id > k`（直到客户端重新同步状态或建立新租约），绝不允许跳过失败帧继续写入后续按键。INPUT_RESULT 仅表示向 PTY 写入字节状态，不表示命令执行成功。重连从不自动重放任何未确认输入；用户确认当前现场后自行操作。历史回放触发的终端自动应答也受输入门控制；不得将查询应答当普通人工按键重放。
 
 RESIZE 仅 writer 可请求；同一租约中有序与 INPUT 串行提交。实际尺寸变更产生 RESIZE_EVENT（与 DATA 同事件日志），RESIZED 只是请求结果、不是让 UI 再执行第二次 resize；未变化返回 unchanged。客户端先完成回放且画面状态可用，后申请控制、变更远端几何。
 
