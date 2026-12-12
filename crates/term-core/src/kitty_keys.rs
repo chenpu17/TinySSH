@@ -195,8 +195,14 @@ mod tests {
         // Ctrl+Enter -> ESC[13;5u
         assert_eq!(encode_key(LogicalKey::Enter, ctrl, kitty), b"\x1b[13;5u");
         // Ctrl+I unambiguously distinct from Tab!
-        assert_eq!(encode_key(LogicalKey::Char('i'), ctrl, kitty), b"\x1b[105;5u");
-        assert_eq!(encode_key(LogicalKey::Tab, KeyModifiers::default(), kitty), b"\t");
+        assert_eq!(
+            encode_key(LogicalKey::Char('i'), ctrl, kitty),
+            b"\x1b[105;5u"
+        );
+        assert_eq!(
+            encode_key(LogicalKey::Tab, KeyModifiers::default(), kitty),
+            b"\t"
+        );
         // Escape disambiguated as ESC[27u
         assert_eq!(
             encode_key(LogicalKey::Escape, KeyModifiers::default(), kitty),

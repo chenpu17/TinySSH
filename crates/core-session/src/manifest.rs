@@ -41,7 +41,9 @@ pub enum ManifestError {
     #[error("downgrade rejected: release_seq {actual} < minimum {min_allowed}")]
     DowngradeRejected { actual: u64, min_allowed: u64 },
 
-    #[error("protocol major range {min}..={max} incompatible with client {client_min}..={client_max}")]
+    #[error(
+        "protocol major range {min}..={max} incompatible with client {client_min}..={client_max}"
+    )]
     IncompatibleProtocol {
         min: u16,
         max: u16,
@@ -49,7 +51,9 @@ pub enum ManifestError {
         client_max: u16,
     },
 
-    #[error("artifact size {size} exceeds hard limit {MAX_DAEMON_ARTIFACT_BYTES} bytes or is zero")]
+    #[error(
+        "artifact size {size} exceeds hard limit {MAX_DAEMON_ARTIFACT_BYTES} bytes or is zero"
+    )]
     InvalidArtifactSize { size: u64 },
 
     #[error("artifact byte length mismatch: manifest declares {expected}, actual {actual}")]
@@ -80,7 +84,12 @@ impl TargetPlatform {
 /// Pluggable signature verifier bound to trusted release public keys (rotatable by `key_id`).
 /// Signature is ALWAYS checked over the exact raw manifest bytes before any JSON re-serialization.
 pub trait ManifestSignatureVerifier: Send + Sync {
-    fn verify(&self, key_id: &str, raw_manifest_bytes: &[u8], signature: &[u8]) -> Result<(), String>;
+    fn verify(
+        &self,
+        key_id: &str,
+        raw_manifest_bytes: &[u8],
+        signature: &[u8],
+    ) -> Result<(), String>;
 }
 
 /// Verify a signed `tinyssh-sessiond` manifest and local binary payload in strict TDD §6 order.

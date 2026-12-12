@@ -2710,6 +2710,42 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         .sort((a, b) => (a.connected_at < b.connected_at ? 1 : -1))
         .slice(0, 5);
     }
+    case "list_persistent_refs": {
+      const raw = demoState.settings.get("v2.persistent.refs");
+      if (!raw) return [];
+      try { return JSON.parse(raw); } catch { return []; }
+    }
+    case "save_persistent_ref": {
+      const item = args?.item as import("./adapter/wire").RemoteSessionRef | undefined;
+      if (!item || !/^[0-9a-f]{32}$/.test(item.session_id) || !/^[0-9a-f]{32}$/.test(item.session_epoch)) {
+        throw apiError("invalid_input", "session_id 与 session_epoch 须为 32 位小写 hex");
+      }
+      const raw = demoState.settings.get("v2.persistent.refs");
+      let list: import("./adapter/wire").RemoteSessionRef[] = [];
+      try { if (raw) list = JSON.parse(raw); } catch { list = []; }
+      list = [item, ...list.filter((r) => !(r.host_id === item.host_id && r.session_id === item.session_id))].slice(0, 64);
+      demoState.settings.set("v2.persistent.refs", JSON.stringify(list));
+      return list;
+    }
+    case "remove_persistent_ref": {
+      const hostId = args?.hostId as string;
+      const sessionId = args?.sessionId as string;
+      const raw = demoState.settings.get("v2.persistent.refs");
+      let list: import("./adapter/wire").RemoteSessionRef[] = [];
+      try { if (raw) list = JSON.parse(raw); } catch { list = []; }
+      list = list.filter((r) => !(r.host_id === hostId && r.session_id === sessionId));
+      demoState.settings.set("v2.persistent.refs", JSON.stringify(list));
+      return list;
+    }
+    case "persistent_daemon_info": {
+      return {
+        protocol_major: 2,
+        min_supported_major: 2,
+        max_supported_major: 2,
+        route_b_enabled: true,
+        install_requires_explicit_consent: true,
+      };
+    }
     default:
       throw apiError("invalid_input", "演示 shim 未实现该命令：" + cmd);
   }

@@ -84,7 +84,9 @@ impl PersistentBridgeRegistry {
         let (r, w) = tokio::io::split(stream);
         let client = BridgeClient::connect(r, w, handshake_timeout)
             .await
-            .map_err(|e| session_api::Error::ConnectFailed(format!("persistent bridge handshake: {e}")))?;
+            .map_err(|e| {
+                session_api::Error::ConnectFailed(format!("persistent bridge handshake: {e}"))
+            })?;
         let arc = Arc::new(client);
         self.insert_bridge(key, Arc::clone(&arc));
         Ok(arc)

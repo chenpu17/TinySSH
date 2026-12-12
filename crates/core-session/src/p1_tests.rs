@@ -198,11 +198,10 @@ async fn read_blocks_projects_block_index() {
     h.feed_output(b"\x1b]133;C\x07\x1b]133;D;2\x07").await;
     // 块 3：受管块（exec_id 关联）
     h.feed_output(b"\x1b]133;A\x07").await;
-    h.screen.lock().await.open_managed_block(
-        "docker ps",
-        term_core::BlockSource::Human,
-        "e-1",
-    );
+    h.screen
+        .lock()
+        .await
+        .open_managed_block("docker ps", term_core::BlockSource::Human, "e-1");
     h.feed_output(b"\x1b]133;D;0\x07").await;
 
     let all = m

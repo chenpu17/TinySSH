@@ -352,6 +352,28 @@ export interface TriggerRule {
   cooldown_secs: number;
 }
 
+/** 2.0 稳定远端持久会话身份（不含临时 stream_id / lease / takeover_token） */
+export interface RemoteSessionRef {
+  host_id: HostId;
+  remote_uid: number | null;
+  session_id: string;
+  session_epoch: string;
+  name: string;
+  cols: number;
+  rows: number;
+  last_cursor_event: number;
+  last_cursor_byte: number;
+}
+
+/** 2.0 持久会话协议与助手能力元数据 */
+export interface PersistentDaemonInfo {
+  protocol_major: number;
+  min_supported_major: number;
+  max_supported_major: number;
+  route_b_enabled: boolean;
+  install_requires_explicit_consent: boolean;
+}
+
 /** C3（R24）：shell 能力只读查询。 */
 export interface ShellCapability {
   integration_present: boolean;

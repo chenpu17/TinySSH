@@ -25,9 +25,8 @@ fn build_overnight_tui_workload() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 
     // Phase 2: Enter TUI + overnight >8 MiB output flood overflowing 8 MiB ring + final settled TUI screen
     let mut tui_and_flood = Vec::with_capacity(9 * 1024 * 1024);
-    tui_and_flood.extend_from_slice(
-        b"\x1b[?1049h\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[?1h\x1b[?1004h",
-    );
+    tui_and_flood
+        .extend_from_slice(b"\x1b[?1049h\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[?1h\x1b[?1004h");
     // Simulate 9 MiB of streaming TUI progress redraws (exceeds 8 MiB ring -> guarantees Gap!)
     let chunk = b"\x1b[2;1H\x1b[38;2;120;200;255mStep 00001/99999 loss=0.1234 tokens/s=48210 [====================]\x1b[0m\r\n";
     while tui_and_flood.len() < 9 * 1024 * 1024 {
@@ -168,8 +167,14 @@ fn m2_formal_comparison_a0_a1a2_vs_route_b_and_t22_ctrl_c() {
     );
 
     println!("\n=== M2 Quantitative Gate Report (A1+A2 vs Route B & T22) ===");
-    println!("Route B parse throughput (9 MiB ANSI flood): {throughput_mib_s:.1} MiB/s ({:.2} ms total)", parse_elapsed.as_secs_f64() * 1000.0);
-    println!("Route B dual-buffer snapshot VT size:        {} bytes (<= 65536B single frame)", snapshot_vt.len());
+    println!(
+        "Route B parse throughput (9 MiB ANSI flood): {throughput_mib_s:.1} MiB/s ({:.2} ms total)",
+        parse_elapsed.as_secs_f64() * 1000.0
+    );
+    println!(
+        "Route B dual-buffer snapshot VT size:        {} bytes (<= 65536B single frame)",
+        snapshot_vt.len()
+    );
     println!("Warm in-ring (A0) fidelity:                  100% grid + cursor + modes");
     println!("Overnight >8 MiB Gap TUI (A1+A2) fidelity:   0% grid (mode-only, stale/blank until app redraw)");
     println!("Overnight >8 MiB Gap TUI (Route B) fidelity: 100% alt-screen + cursor + modes + 100% primary on exit");

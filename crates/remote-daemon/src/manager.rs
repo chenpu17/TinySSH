@@ -60,7 +60,9 @@ pub struct AttachSuccess {
 #[derive(Debug, Clone)]
 pub enum PullEventResult {
     Event(RingEvent),
-    CaughtUp { exit_summary: Option<ExitSummary> },
+    CaughtUp {
+        exit_summary: Option<ExitSummary>,
+    },
     Gap {
         retained_from: Cursor,
         current: Cursor,
@@ -994,12 +996,9 @@ fn handle_terminate(
     req: Terminate,
     now_ms: u64,
 ) -> Result<TerminateResult, ManagerError> {
-    let canonical = serde_json::to_vec(&(
-        &req.session_id,
-        &req.session_epoch,
-        &req.termination_policy,
-    ))
-    .unwrap_or_default();
+    let canonical =
+        serde_json::to_vec(&(&req.session_id, &req.session_epoch, &req.termination_policy))
+            .unwrap_or_default();
     let param_hash = OpLedger::hash_params("terminate", &canonical);
 
     match op_ledger.begin(req.op_id, param_hash, now_ms) {

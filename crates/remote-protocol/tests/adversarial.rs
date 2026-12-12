@@ -5,8 +5,8 @@ use remote_protocol::json_strict::validate_strict_json_object;
 use remote_protocol::messages::{ErrorCode, Hello, List, Message};
 use remote_protocol::preface::{AlignStatus, BoundedPrefixAligner, ServerPreface};
 use remote_protocol::{
-    MAX_BRIDGE_OUTSTANDING_CREDIT, MAX_FRAME_LEN, MAX_PREFACE_PREFIX_SCAN,
-    MAX_SINGLE_STREAM_CREDIT, ProtocolError,
+    ProtocolError, MAX_BRIDGE_OUTSTANDING_CREDIT, MAX_FRAME_LEN, MAX_PREFACE_PREFIX_SCAN,
+    MAX_SINGLE_STREAM_CREDIT,
 };
 
 #[test]
@@ -119,7 +119,10 @@ fn t26_strict_json_rejects_duplicates_depth_arrays_strings_unknowns_and_bad_u64(
     let bad_list = RawFrame::new(FrameKind::List, 0, 1, br#"{"cursor":"1"}"#.to_vec());
     assert!(Message::from_raw_frame(&bad_list).is_err());
     let ok_list = RawFrame::new(FrameKind::List, 0, 1, b"{}".to_vec());
-    assert_eq!(Message::from_raw_frame(&ok_list).unwrap(), Message::List(List {}));
+    assert_eq!(
+        Message::from_raw_frame(&ok_list).unwrap(),
+        Message::List(List {})
+    );
 
     // Canonical u64 validation
     assert_eq!(CanonicalU64::parse_canonical("0").unwrap().value(), 0);
@@ -129,8 +132,21 @@ fn t26_strict_json_rejects_duplicates_depth_arrays_strings_unknowns_and_bad_u64(
             .value(),
         u64::MAX
     );
-    for bad in ["", "00", "01", "-1", "+1", " 1", "1 ", "18446744073709551616", "abc"] {
-        assert!(CanonicalU64::parse_canonical(bad).is_err(), "should reject {bad:?}");
+    for bad in [
+        "",
+        "00",
+        "01",
+        "-1",
+        "+1",
+        " 1",
+        "1 ",
+        "18446744073709551616",
+        "abc",
+    ] {
+        assert!(
+            CanonicalU64::parse_canonical(bad).is_err(),
+            "should reject {bad:?}"
+        );
     }
     // JSON number rejected for CanonicalU64
     let num_instead_of_str: Result<CanonicalU64, _> = serde_json::from_str("42");
@@ -256,7 +272,10 @@ fn t26_credit_silence_caps_and_adaptive_controller() {
             .apply_credit(sid, MAX_SINGLE_STREAM_CREDIT as u64)
             .unwrap();
     }
-    assert_eq!(bridge.bridge_outstanding(), MAX_BRIDGE_OUTSTANDING_CREDIT as u64);
+    assert_eq!(
+        bridge.bridge_outstanding(),
+        MAX_BRIDGE_OUTSTANDING_CREDIT as u64
+    );
     bridge.register_stream(17);
     assert!(bridge.apply_credit(17, 1).is_err());
 

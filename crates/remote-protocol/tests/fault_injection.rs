@@ -1,5 +1,5 @@
-use rand::{Rng, SeedableRng};
 use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
 use sha2::{Digest, Sha256};
 
 use remote_protocol::frame::{DataPayload, FrameDecoder};
@@ -106,7 +106,11 @@ fn t06_seeded_1000_ring_eviction_and_atomic_cutover_consistency() {
         // Verify retained_from..current exact byte equivalence with full_log
         let retained_from = ring.retained_from();
         let current = ring.current();
-        assert_eq!(current.byte() as usize, full_log.len(), "seed={SEED:#x} iter={iter}");
+        assert_eq!(
+            current.byte() as usize,
+            full_log.len(),
+            "seed={SEED:#x} iter={iter}"
+        );
 
         // Test resuming from every saved cursor (both evicted and retained)
         for &cur in &saved_cursors {
@@ -207,26 +211,36 @@ fn t07_t14_seeded_1000_fail_stop_pipeline_and_self_takeover() {
 
         for (input_id, payload) in inflight_batch {
             let res = mgr
-                .submit_input(att1, lease1.control_epoch, input_id, &payload, now_ms + 200, |b| {
-                    write_calls += 1;
-                    if input_id == fail_at {
-                        if iter % 2 == 0 {
-                            committed_bytes.extend_from_slice(&b[..2]);
-                            PtyWriteOutcome::Partial(2)
+                .submit_input(
+                    att1,
+                    lease1.control_epoch,
+                    input_id,
+                    &payload,
+                    now_ms + 200,
+                    |b| {
+                        write_calls += 1;
+                        if input_id == fail_at {
+                            if iter % 2 == 0 {
+                                committed_bytes.extend_from_slice(&b[..2]);
+                                PtyWriteOutcome::Partial(2)
+                            } else {
+                                PtyWriteOutcome::Rejected
+                            }
                         } else {
-                            PtyWriteOutcome::Rejected
+                            committed_bytes.extend_from_slice(b);
+                            PtyWriteOutcome::Written(b.len() as u32)
                         }
-                    } else {
-                        committed_bytes.extend_from_slice(b);
-                        PtyWriteOutcome::Written(b.len() as u32)
-                    }
-                })
+                    },
+                )
                 .unwrap();
 
             if input_id < fail_at {
                 assert_eq!(res.status, InputStatus::Written);
             } else if input_id == fail_at {
-                assert!(matches!(res.status, InputStatus::Partial | InputStatus::Rejected));
+                assert!(matches!(
+                    res.status,
+                    InputStatus::Partial | InputStatus::Rejected
+                ));
             } else {
                 // FAIL-STOP INVARIANT: every subsequent in-flight frame MUST be rejected!
                 assert_eq!(
@@ -241,7 +255,10 @@ fn t07_t14_seeded_1000_fail_stop_pipeline_and_self_takeover() {
         // Client window must now be fail-stopped and refuse further sends on this lease.
         assert!(client_win.is_fail_stopped());
         assert_eq!(client_win.inflight_frames(), 0);
-        assert_eq!(client_win.reserve(1), Err(WriterError::PipelineLimitExceeded));
+        assert_eq!(
+            client_win.reserve(1),
+            Err(WriterError::PipelineLimitExceeded)
+        );
 
         // Write callback MUST NEVER have been invoked for any input_id > fail_at!
         assert_eq!(write_calls as u64, fail_at, "seed={SEED:#x} iter={iter}");
@@ -256,7 +273,10 @@ fn t07_t14_seeded_1000_fail_stop_pipeline_and_self_takeover() {
             .unwrap();
         assert_eq!(write_calls, prev_calls);
         if fail_at == 1 {
-            assert!(matches!(dup.status, InputStatus::Partial | InputStatus::Rejected));
+            assert!(matches!(
+                dup.status,
+                InputStatus::Partial | InputStatus::Rejected
+            ));
         } else {
             assert_eq!(dup.status, InputStatus::Written);
         }
@@ -273,7 +293,9 @@ fn t07_t14_seeded_1000_fail_stop_pipeline_and_self_takeover() {
             .unwrap();
         assert_eq!(lease2.control_epoch, 2);
         assert_ne!(lease2.takeover_token, lease1.takeover_token);
-        let revoked = lease2.revoked_previous.expect("must emit SelfTakeover revoke");
+        let revoked = lease2
+            .revoked_previous
+            .expect("must emit SelfTakeover revoke");
         assert_eq!(revoked.attachment_id, att1);
         assert_eq!(revoked.control_epoch, 1);
         assert_eq!(revoked.reason, RevokeReason::SelfTakeover);

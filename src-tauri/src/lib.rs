@@ -673,6 +673,7 @@ pub fn run() {
             shell_capability,
             list_local_shells,
             pending_host_keys, decide_host_key, pending_auth_prompts, answer_auth_prompt,
+            list_persistent_refs, save_persistent_ref, remove_persistent_ref, persistent_daemon_info,
             bench_start, bench_report, bench_mode, note_terminal,
             quit_app, cancel_app_close,
         ])

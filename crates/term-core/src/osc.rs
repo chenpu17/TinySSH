@@ -180,7 +180,11 @@ impl OscScanner {
                 let is_title = meta.split(':').any(|kv| kv == "p=title");
                 Some(OscEvent::Notification {
                     source: NotificationSource::Osc99,
-                    title: if is_title { Some(payload.to_string()) } else { None },
+                    title: if is_title {
+                        Some(payload.to_string())
+                    } else {
+                        None
+                    },
                     body: payload.to_string(),
                 })
             }

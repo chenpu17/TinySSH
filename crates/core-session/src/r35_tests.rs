@@ -298,14 +298,7 @@ fn mk_sess(
     for p in ["/tmp/r35-a.bin", "/tmp/r35-b.bin", "/tmp/r35-c.bin"] {
         std::fs::write(p, b"r35-src").unwrap();
     }
-    let h = SessionHandle::new(
-        sid.into(),
-        host,
-        "local".into(),
-        c.clone(),
-        screen,
-        center,
-    );
+    let h = SessionHandle::new(sid.into(), host, "local".into(), c.clone(), screen, center);
     (h, c)
 }
 

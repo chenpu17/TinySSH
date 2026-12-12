@@ -46,6 +46,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 session-api = { workspace = true }
 core-session = { workspace = true }
+remote-protocol = { workspace = true }
 # 平台能力契约（装配层选实现：桌面 = 钥匙串 + portable-pty；移动端见
 # tinyssh-platform-android）
 tinyssh-platform-api = { workspace = true }

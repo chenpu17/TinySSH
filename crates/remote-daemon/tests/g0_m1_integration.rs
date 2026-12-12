@@ -76,7 +76,9 @@ async fn collect_until_contains(
                 );
                 all_output.extend_from_slice(&payload.data);
                 *credit_total += encoded_frame_len as u64;
-                client.send_credit(stream_id, att_id, *credit_total).unwrap();
+                client
+                    .send_credit(stream_id, att_id, *credit_total)
+                    .unwrap();
                 client.send_ack(stream_id, att_id, *cursor).unwrap();
             }
             StreamEvent::ResizeEvent {
@@ -85,12 +87,11 @@ async fn collect_until_contains(
             } => {
                 assert_eq!(payload.event_seq.value(), cursor.event());
                 assert_eq!(payload.output_offset.value(), cursor.byte());
-                *cursor = Cursor::new(
-                    payload.event_seq.value() + 1,
-                    payload.output_offset.value(),
-                );
+                *cursor = Cursor::new(payload.event_seq.value() + 1, payload.output_offset.value());
                 *credit_total += encoded_frame_len as u64;
-                client.send_credit(stream_id, att_id, *credit_total).unwrap();
+                client
+                    .send_credit(stream_id, att_id, *credit_total)
+                    .unwrap();
                 client.send_ack(stream_id, att_id, *cursor).unwrap();
             }
             StreamEvent::ReplayBegin(_) | StreamEvent::ReplayEnd(_) => {}
@@ -467,17 +468,32 @@ async fn t06_t07_t14_gap_self_takeover_writer_busy_and_op_idempotency() {
     // 1. CREATE idempotency + OperationConflict + QUERY_OP
     let op_id = Id128::random();
     let created1 = client_a
-        .create(op_id, "sess-1", Geometry::new(80, 24), TerminalProfile::default())
+        .create(
+            op_id,
+            "sess-1",
+            Geometry::new(80, 24),
+            TerminalProfile::default(),
+        )
         .await
         .unwrap();
     let created_dup = client_a
-        .create(op_id, "sess-1", Geometry::new(80, 24), TerminalProfile::default())
+        .create(
+            op_id,
+            "sess-1",
+            Geometry::new(80, 24),
+            TerminalProfile::default(),
+        )
         .await
         .unwrap();
     assert_eq!(created1, created_dup);
 
     let conflict = client_a
-        .create(op_id, "different-name", Geometry::new(80, 24), TerminalProfile::default())
+        .create(
+            op_id,
+            "different-name",
+            Geometry::new(80, 24),
+            TerminalProfile::default(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(
@@ -541,7 +557,10 @@ async fn t06_t07_t14_gap_self_takeover_writer_busy_and_op_idempotency() {
         )
         .await
         .unwrap();
-    assert_eq!(lease_b.control_epoch.value(), lease_a.control_epoch.value() + 1);
+    assert_eq!(
+        lease_b.control_epoch.value(),
+        lease_a.control_epoch.value() + 1
+    );
 
     // Bridge A MUST receive async REVOKED(SelfTakeover)
     let mut got_self_takeover_revoke = false;
@@ -555,7 +574,10 @@ async fn t06_t07_t14_gap_self_takeover_writer_busy_and_op_idempotency() {
             }
         }
     }
-    assert!(got_self_takeover_revoke, "Bridge A must receive REVOKED(SelfTakeover)");
+    assert!(
+        got_self_takeover_revoke,
+        "Bridge A must receive REVOKED(SelfTakeover)"
+    );
 
     // 3. Overflow the 2 KiB ring with 8 KiB of shell output, then attach at Cursor::ZERO -> explicit REPLAY_GAP!
     client_b
@@ -674,7 +696,9 @@ async fn t22_multistream_isolation_and_mobile_credit_zero_silence() {
             .unwrap();
         // Stream 5 stays at credit = 0 (mobile background silence!)
         if i < 4 {
-            client.send_credit(sid, att.attachment_id, 64 * 1024).unwrap();
+            client
+                .send_credit(sid, att.attachment_id, 64 * 1024)
+                .unwrap();
         } else {
             client.send_credit(sid, att.attachment_id, 0).unwrap();
         }

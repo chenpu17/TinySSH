@@ -64,7 +64,7 @@ import type {
   IdentityMeta, TransferHandle, DirEntryS, ForwardSpec, ForwardInfo,
   AttemptPhase, AttemptInfo, ErrorPayload, ConnectionEvent, CancelOutcome, SessionStateEvent,
   BeginConnectionOpts,
-  TransferTask, CollisionDecision, SessionDetail, PasteHit, BlockInfo, TriggerRule,
+  TransferTask, CollisionDecision, SessionDetail, PasteHit, BlockInfo, TriggerRule, RemoteSessionRef,
   RestoreEntry, LocalShell, UpdateCheck, UpdaterInfo,
   PaneLayoutNode, WorkspaceTabs,
   TmuxStatus,
@@ -1705,6 +1705,19 @@ export default function App() {
       if (sidRef.current === s) setBlocksBusy(false);
     }
   }, []);
+  // 2.0 远端存活持久会话稳定身份清单（仅稳定 RemoteSessionRef，绝不含 lease/token）
+  const [persistentRefs, setPersistentRefs] = useState<RemoteSessionRef[]>([]);
+  useEffect(() => {
+    invoke("list_persistent_refs")
+      .then((rows) => { if (Array.isArray(rows)) setPersistentRefs(rows); })
+      .catch(() => {});
+  }, [sid]);
+  const dismissPersistentRef = useCallback((ref: RemoteSessionRef) => {
+    void invoke("remove_persistent_ref", { hostId: ref.host_id, sessionId: ref.session_id })
+      .then((rows) => { if (Array.isArray(rows)) setPersistentRefs(rows); })
+      .catch(() => {});
+  }, []);
+
   // ---- 2.0 双态流式命令终端（默认 classic，零侵入旧路径；切换至 stream 时复用
   // read_blocks + OSC 133 即时推送，检测 DEC 1049 备用屏自动直通原生 xterm 画布）----
   const [consoleModes, setConsoleModes] = useState<Record<string, ConsoleViewMode>>({});
@@ -10234,6 +10247,12 @@ export default function App() {
               setShowAddHost={setShowAddHost} setShowImport={setShowImport}
               setShowQuickConnect={setShowQuickConnect} setEditingHost={setEditingHost}
               setPrefillEntry={setPrefillEntry} setRecentMenu={setRecentMenu}
+              persistentRefs={persistentRefs}
+              onReattachPersistent={(ref) => {
+                const h = hosts.find((x) => x.id === ref.host_id);
+                if (h) return createSession(h);
+              }}
+              onDismissPersistent={dismissPersistentRef}
             />
           )}
           <div id="term" ref={termRef}

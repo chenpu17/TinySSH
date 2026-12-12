@@ -96,9 +96,7 @@ fn is_whitelisted_key(k: &str) -> bool {
     if let Some(suffix) = k.strip_prefix("LC_") {
         return !suffix.is_empty()
             && suffix.len() <= 32
-            && suffix
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b == b'_');
+            && suffix.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
     }
     false
 }
@@ -139,8 +137,14 @@ mod tests {
         let built = build_whitelisted_env(&acct, &profile, &src);
         assert_eq!(built.get("HOME").map(String::as_str), Some("/home/alice"));
         assert_eq!(built.get("USER").map(String::as_str), Some("alice"));
-        assert_eq!(built.get("TERM").map(String::as_str), Some("xterm-256color"));
-        assert_eq!(built.get("COLORTERM").map(String::as_str), Some("truecolor"));
+        assert_eq!(
+            built.get("TERM").map(String::as_str),
+            Some("xterm-256color")
+        );
+        assert_eq!(
+            built.get("COLORTERM").map(String::as_str),
+            Some("truecolor")
+        );
         assert_eq!(built.get("LANG").map(String::as_str), Some("en_US.UTF-8"));
         assert_eq!(built.get("LC_CTYPE").map(String::as_str), Some("UTF-8"));
         assert_eq!(built.get("TZ").map(String::as_str), Some("UTC"));

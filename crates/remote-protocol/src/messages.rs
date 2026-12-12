@@ -12,12 +12,7 @@ use crate::{
 };
 
 /// Required capability tokens for major 2 persistent sessions (WIRE-SPEC §2).
-pub const REQUIRED_CAPS: &[&str] = &[
-    "mux",
-    "replay_v2",
-    "credit_v1",
-    "writer_fencing_v1",
-];
+pub const REQUIRED_CAPS: &[&str] = &["mux", "replay_v2", "credit_v1", "writer_fencing_v1"];
 
 /// Optional capability names reserved for audited extensions.
 pub const CAP_MODE_SNAPSHOT_V1: &str = "mode_snapshot_v1";
@@ -567,7 +562,12 @@ pub struct ErrorPayload {
 impl ErrorPayload {
     pub const MAX_DETAIL_BYTES: usize = 512;
 
-    pub fn new(code: ErrorCode, scope: ErrorScope, retryable: bool, detail: impl Into<String>) -> Self {
+    pub fn new(
+        code: ErrorCode,
+        scope: ErrorScope,
+        retryable: bool,
+        detail: impl Into<String>,
+    ) -> Self {
         let mut detail = detail.into();
         if detail.len() > Self::MAX_DETAIL_BYTES {
             let mut end = Self::MAX_DETAIL_BYTES;

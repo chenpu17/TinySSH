@@ -41,10 +41,7 @@ impl Id128 {
                 detail: format!("expected 32 lowercase hex chars, got length {}", s.len()),
             });
         }
-        if !s
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
+        if !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(ProtocolError::InvalidField {
                 field: "id128",
                 detail: "id128 must be strictly lowercase hex [0-9a-f]".into(),
@@ -293,13 +290,19 @@ impl Geometry {
         if !(MIN_COLS..=MAX_COLS).contains(&self.cols) {
             return Err(ProtocolError::InvalidField {
                 field: "cols",
-                detail: format!("cols {} out of range {}..={}", self.cols, MIN_COLS, MAX_COLS),
+                detail: format!(
+                    "cols {} out of range {}..={}",
+                    self.cols, MIN_COLS, MAX_COLS
+                ),
             });
         }
         if !(MIN_ROWS..=MAX_ROWS).contains(&self.rows) {
             return Err(ProtocolError::InvalidField {
                 field: "rows",
-                detail: format!("rows {} out of range {}..={}", self.rows, MIN_ROWS, MAX_ROWS),
+                detail: format!(
+                    "rows {} out of range {}..={}",
+                    self.rows, MIN_ROWS, MAX_ROWS
+                ),
             });
         }
         Ok(())

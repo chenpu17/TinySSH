@@ -636,10 +636,88 @@ jobs:
           rm -f src-tauri/gen/android/key.properties \
                 "$RUNNER_TEMP/tinyssh-release.jks" "$RUNNER_TEMP/certs.txt"
 
+  sessiond:
+    name: sessiond · linux musl (x86_64 + aarch64)
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: 安装 musl 交叉编译工具链
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+      - name: 版本号（tag 优先，回退 Cargo.toml）
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          fi
+          echo "VER=$VER" >> "$GITHUB_ENV"
+      - name: 构建 stripped tinyssh-sessiond（A0 + Route B remote-screen）并校验 ≤5 MiB 体积门
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cargo build --release --target x86_64-unknown-linux-musl -p remote-daemon --features remote-screen --bin tinyssh-sessiond
+          cargo build --release --target aarch64-unknown-linux-musl -p remote-daemon --features remote-screen --bin tinyssh-sessiond
+
+          X64_OUT="dist/tinyssh-sessiond_${VER}_linux_x86_64_musl"
+          ARM_OUT="dist/tinyssh-sessiond_${VER}_linux_aarch64_musl"
+          cp target/x86_64-unknown-linux-musl/release/tinyssh-sessiond "$X64_OUT"
+          cp target/aarch64-unknown-linux-musl/release/tinyssh-sessiond "$ARM_OUT"
+          strip "$X64_OUT"
+          aarch64-linux-gnu-strip "$ARM_OUT"
+
+          MAX_BYTES=$((5 * 1024 * 1024))
+          for entry in "x86_64:$X64_OUT" "aarch64:$ARM_OUT"; do
+            ARCH="${entry%%:*}"
+            BIN="${entry#*:}"
+            SIZE=$(stat -c%s "$BIN")
+            SHA=$(sha256sum "$BIN" | awk '{print $1}')
+            echo "tinyssh-sessiond ($ARCH): ${SIZE} bytes, sha256=${SHA}"
+            if [ "$SIZE" -gt "$MAX_BYTES" ]; then
+              echo "::error::tinyssh-sessiond ($ARCH) 超出 5 MiB 体积门（实测 ${SIZE} B）"
+              exit 1
+            fi
+            # 生成与 core-session::manifest::DaemonManifest 严格对齐的 canonical JSON 清单（TDD §6）
+            node -e '
+              const fs = require("fs");
+              const manifest = {
+                schema_version: 1,
+                version: process.env.VER,
+                release_seq: Number(process.env.GITHUB_RUN_NUMBER || 1),
+                target_os: "linux",
+                target_arch: process.argv[1],
+                abi: "musl",
+                size_bytes: Number(process.argv[2]),
+                sha256: process.argv[3],
+                min_protocol_major: 2,
+                max_protocol_major: 2,
+                build_commit: process.env.GITHUB_SHA,
+                key_id: "tinyssh-sessiond-release-unsigned"
+              };
+              fs.writeFileSync(process.argv[4] + ".manifest.json", JSON.stringify(manifest, null, 2) + "\n");
+            ' "$ARCH" "$SIZE" "$SHA" "$BIN"
+          done
+          ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-sessiond
+          path: dist/*
+          if-no-files-found: error
+
   release:
     name: GitHub Release
-    needs: [build, android]
-    # always()：android 被 secrets_probe 跳过（或失败）时也不得吞掉桌面发布——
+    needs: [build, android, sessiond]
+    # always()：android/sessiond 跳过时也不得吞掉桌面发布——
     # PC 是主链路。真正的底线是 build 三平台成功（失败则不发 Release）。
     if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success'
     runs-on: ubuntu-24.04
@@ -696,6 +774,7 @@ jobs:
           | macOS 11+ (Apple Silicon) | \`TinySSH_${VER}_macos_arm64.app.zip\` / \`.dmg\` |
           | macOS 10.15+ (Intel) | \`TinySSH_${VER}_macos_x86_64.app.zip\` / \`.dmg\` |
           | Linux amd64 | \`TinySSH_${VER}_linux_amd64.deb\`（推荐，自动拉依赖）或 \`.tar.gz\`（需自备 libwebkit2gtk-4.1-0） |
+          | 远端持久会话助手（可选） | \`tinyssh-sessiond_${VER}_linux_x86_64_musl\` / \`aarch64_musl\` + \`.manifest.json\`（≤5 MiB 静态二进制） |
           ${ANDROID_ROW}
 
           ## 安装提示 / Install notes
@@ -704,7 +783,8 @@ jobs:
           - macOS：未签名/未公证。下载后先用 Finder 把 App 拖入「应用程序」（避免系统隔离转存导致钥匙串反复弹窗），首开右键 →「打开」；仍被拦则终端执行 \`xattr -cr /Applications/TinySSH.app\`。系统弹出钥匙串访问时点「允许」（凭据加密主密钥存于钥匙串）。
           - Linux：deb 自动拉取 WebKitGTK 依赖；tar.gz 路线先 \`sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0\`。
           ${ANDROID_NOTE}
-          - \`tinyssh\` CLI：随附的命令行伴侣（主机 / Agent Token / 审批 / 接管 / 简报 / 审计），与人机协同主程序同走一套核心。
+          - \`tinyssh\` CLI：随附的命令行伴侣（主机 / 凭据 / 会话 / 保险库），与主程序同走一套核心。
+          - \`tinyssh-sessiond\`：可选的远端持久会话助手（Linux x86_64/aarch64 musl 静态二进制），需用户显式授权才部署，默认 Direct/tmux 路径零影响。
 
           构建于 commit ${GITHUB_SHA}。运行期依赖：Windows 自带 WebView2；Linux WebKitGTK 4.1；macOS 系统 WKWebView。
           EOF
@@ -732,11 +812,13 @@ jobs:
           # GitHub 返回 422：视为「已创建」，继续走上传收敛；其余状态码（401/403/5xx
           # 等）仍失败——鉴权/参数错误不得吞成成功。注释不能插在续行 && 之前：
           # bash 会把注释行当逻辑行结束，下一行以 && 开头直接语法错误（v0.12.8 实测）。
+          ASSETS=$(ls TinySSH_* tinyssh-cli_* tinyssh-sessiond_* SHA256SUMS.txt 2>/dev/null || true)
+          [ -f latest.json ] && ASSETS="$ASSETS latest.json"
           { gh release create "$GITHUB_REF_NAME" \
               --title "TinySSH ${GITHUB_REF_NAME#v}" \
               --notes-file notes.md \
               --latest \
-              TinySSH_* tinyssh-cli_* SHA256SUMS.txt $( [ -f latest.json ] && echo latest.json ) \
+              $ASSETS \
             || gh release edit "$GITHUB_REF_NAME" \
               --title "TinySSH ${GITHUB_REF_NAME#v}" \
               --notes-file notes.md --latest \
@@ -757,12 +839,12 @@ jobs:
               && { [ "$code" = "201" ] || [ "$code" = "422" ]; }; } \
           } 2>&1 | tee rel.log
           gh release upload "$GITHUB_REF_NAME" --clobber \
-            TinySSH_* tinyssh-cli_* SHA256SUMS.txt $( [ -f latest.json ] && echo latest.json ) 2>&1 | tee -a rel.log \
+            $ASSETS 2>&1 | tee -a rel.log \
           || { # curl 兜底上传：取 release id，逐个 POST 到 uploads.github.com
             rid=$(curl -sf "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/$GITHUB_REF_NAME" \
               -H "Authorization: Bearer $GITHUB_TOKEN" \
               | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).id)})")
-            for f in TinySSH_* tinyssh-cli_* SHA256SUMS.txt $( [ -f latest.json ] && echo latest.json ); do
+            for f in $ASSETS; do
               curl -sf -X POST \
                 -H "Authorization: Bearer $GITHUB_TOKEN" \
                 -H "Content-Type: application/octet-stream" \

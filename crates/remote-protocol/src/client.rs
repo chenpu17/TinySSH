@@ -93,24 +93,25 @@ impl BridgeClient {
             BoundedPrefixAligner::with_limit(client_preface.nonce, MAX_PREFACE_PREFIX_SCAN);
         let mut buf = [0u8; 4096];
 
-        let (server_preface, skipped_prefix_bytes, trailing) = tokio::time::timeout(timeout, async {
-            loop {
-                let n = reader.read(&mut buf).await?;
-                if n == 0 {
-                    return Err(ClientError::Protocol(ProtocolError::PrefaceTruncated));
+        let (server_preface, skipped_prefix_bytes, trailing) =
+            tokio::time::timeout(timeout, async {
+                loop {
+                    let n = reader.read(&mut buf).await?;
+                    if n == 0 {
+                        return Err(ClientError::Protocol(ProtocolError::PrefaceTruncated));
+                    }
+                    match aligner.feed(&buf[..n])? {
+                        AlignStatus::NeedMore => continue,
+                        AlignStatus::Aligned {
+                            preface,
+                            skipped_prefix_bytes,
+                            trailing_bytes,
+                        } => return Ok((preface, skipped_prefix_bytes, trailing_bytes)),
+                    }
                 }
-                match aligner.feed(&buf[..n])? {
-                    AlignStatus::NeedMore => continue,
-                    AlignStatus::Aligned {
-                        preface,
-                        skipped_prefix_bytes,
-                        trailing_bytes,
-                    } => return Ok((preface, skipped_prefix_bytes, trailing_bytes)),
-                }
-            }
-        })
-        .await
-        .map_err(|_| ClientError::HandshakeTimeout)??;
+            })
+            .await
+            .map_err(|_| ClientError::HandshakeTimeout)??;
 
         let major = negotiate_major(
             MIN_SUPPORTED_MAJOR,
@@ -433,7 +434,11 @@ impl BridgeClient {
         }
     }
 
-    pub async fn detach(&self, stream_id: u32, attachment_id: Id128) -> Result<Detached, ClientError> {
+    pub async fn detach(
+        &self,
+        stream_id: u32,
+        attachment_id: Id128,
+    ) -> Result<Detached, ClientError> {
         let res = match self
             .request(stream_id, Message::Detach(Detach { attachment_id }))
             .await?

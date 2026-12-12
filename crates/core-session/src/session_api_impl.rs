@@ -766,8 +766,7 @@ impl SessionApi for SessionManager {
                     .map(|e| e.task.clone());
                 if let Some(task) = task {
                     if let Some(temp) = Self::remote_temp_of(&h, &task).await {
-                        if let Err(_e) = h.channel.remove_file(&temp).await {
-                        }
+                        if let Err(_e) = h.channel.remove_file(&temp).await {}
                     } else if task.kind == TransferKind::Download {
                         Self::cleanup_local_temp(&task);
                     }
@@ -842,8 +841,7 @@ impl SessionApi for SessionManager {
         // ConflictDetected 需目标 stat；浏览面（sftp_list）仍仅人类（R30 语义不变）
         let h = self.get(&sid)?;
         let st = h.channel.stat_entry(&path).await?;
-        if !ctx.is_human() {
-        }
+        if !ctx.is_human() {}
         Ok(st)
     }
 

@@ -3,9 +3,7 @@ use std::collections::{HashMap, VecDeque};
 use sha2::{Digest, Sha256};
 
 use crate::id::{CanonicalU64, Cursor, Geometry, Id128, TakeoverToken};
-use crate::messages::{
-    ErrorCode, GapReason, InputResult, InputStatus, OpOutcome, RevokeReason,
-};
+use crate::messages::{ErrorCode, GapReason, InputResult, InputStatus, OpOutcome, RevokeReason};
 use crate::{
     DEFAULT_OP_LEDGER_CAP, DEFAULT_OP_LEDGER_TTL_SECS, DEFAULT_SESSION_RING_BYTES,
     DEFAULT_WRITER_TTL_MS, MAX_DATA_BODY_LEN, MAX_INPUT_INFLIGHT_BYTES, MAX_INPUT_INFLIGHT_FRAMES,

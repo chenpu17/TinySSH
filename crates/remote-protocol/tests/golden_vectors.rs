@@ -87,7 +87,10 @@ fn golden_binary_data_and_input_vectors() {
     assert_eq!(wire, expected);
     assert_eq!(raw.encoded_len(), expected.len());
     let decoded = RawFrame::decode_single(&wire).unwrap();
-    assert_eq!(Message::from_raw_frame(&decoded).unwrap(), Message::Data(data));
+    assert_eq!(
+        Message::from_raw_frame(&decoded).unwrap(),
+        Message::Data(data)
+    );
 
     // INPUT golden vector (max body size 65536 hits exact MAX_FRAME_LEN = 65584)
     let max_input = InputPayload {
@@ -96,9 +99,14 @@ fn golden_binary_data_and_input_vectors() {
         input_id: 1,
         data: vec![b'x'; 65_536],
     };
-    let raw_in = Message::Input(max_input.clone()).to_raw_frame(7, 99).unwrap();
+    let raw_in = Message::Input(max_input.clone())
+        .to_raw_frame(7, 99)
+        .unwrap();
     let wire_in = raw_in.encode().unwrap();
-    assert_eq!(u32::from_be_bytes(wire_in[0..4].try_into().unwrap()) as usize, MAX_FRAME_LEN);
+    assert_eq!(
+        u32::from_be_bytes(wire_in[0..4].try_into().unwrap()) as usize,
+        MAX_FRAME_LEN
+    );
     let dec_in = RawFrame::decode_single(&wire_in).unwrap();
     assert_eq!(
         Message::from_raw_frame(&dec_in).unwrap(),

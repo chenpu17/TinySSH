@@ -4,9 +4,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::error::ProtocolError;
-use crate::{
-    MAX_JSON_ARRAY_LEN, MAX_JSON_DEPTH, MAX_JSON_PAYLOAD_LEN, MAX_JSON_STRING_BYTES,
-};
+use crate::{MAX_JSON_ARRAY_LEN, MAX_JSON_DEPTH, MAX_JSON_PAYLOAD_LEN, MAX_JSON_STRING_BYTES};
 
 /// Encode a JSON control payload, enforcing size and structural bounds.
 pub fn encode_strict_json<T: Serialize>(value: &T) -> Result<Vec<u8>, ProtocolError> {

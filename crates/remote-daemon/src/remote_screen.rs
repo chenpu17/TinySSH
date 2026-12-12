@@ -224,8 +224,12 @@ impl RemoteScreen {
             if let Some(primary) = &self.saved_primary {
                 out.extend_from_slice(&primary.rendered_vt);
                 out.extend_from_slice(
-                    format!("\x1b[{};{}H", primary.cursor_row + 1, primary.cursor_col + 1)
-                        .as_bytes(),
+                    format!(
+                        "\x1b[{};{}H",
+                        primary.cursor_row + 1,
+                        primary.cursor_col + 1
+                    )
+                    .as_bytes(),
                 );
             }
             // 2. Enter alternate screen buffer and paint active TUI screen
@@ -269,9 +273,9 @@ impl RemoteScreen {
                 if cell.c != ' '
                     || cell.fg != Color::Named(NamedColor::Foreground)
                     || cell.bg != Color::Named(NamedColor::Background)
-                    || cell.flags.intersects(
-                        CellFlags::BOLD | CellFlags::UNDERLINE | CellFlags::INVERSE,
-                    )
+                    || cell
+                        .flags
+                        .intersects(CellFlags::BOLD | CellFlags::UNDERLINE | CellFlags::INVERSE)
                 {
                     last_non_empty = Some(c);
                     break;

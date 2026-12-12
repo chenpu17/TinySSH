@@ -1,7 +1,7 @@
 // 欢迎页（App.tsx 拆分⑤）：无活跃会话时的引导区——主行动钮、重连上次会话、最近连接，
 // 底部一行启动提示。从 App.tsx 原样出仓，本文件只收 props 呈现，零语义变更。
 import { useRef, useState } from "react";
-import type { Host, RecentHost, RestoreEntry, SessionInfo } from "../adapter/wire";
+import type { Host, RecentHost, RemoteSessionRef, RestoreEntry, SessionInfo } from "../adapter/wire";
 import { IconPlus, IconTerminal, IconImport, IconLink } from "../icons";
 import { t } from "../i18n";
 import { COPY_KEY_LABEL, FOCUS_KEY_LABEL, PASTE_KEY_LABEL, isMacPlatform } from "../actions";
@@ -35,6 +35,10 @@ interface WelcomeProps {
   setEditingHost: (v: null) => void;
   setPrefillEntry: (v: null) => void;
   setRecentMenu: (m: { x: number; y: number; hostId: string }) => void;
+  /** 2.0 远端存活持久会话（稳定身份索引，仅在有条目时置顶渲染，零影响默认欢迎页高度） */
+  persistentRefs?: RemoteSessionRef[];
+  onReattachPersistent?: (ref: RemoteSessionRef) => unknown;
+  onDismissPersistent?: (ref: RemoteSessionRef) => unknown;
 }
 
 export function Welcome({
@@ -43,6 +47,7 @@ export function Welcome({
   focusMode, hostbarOpen, createSession, applyFocus, toggleHostbar,
   setShowAddHost, setShowImport, setShowQuickConnect, setEditingHost,
   setPrefillEntry, setRecentMenu,
+  persistentRefs = [], onReattachPersistent, onDismissPersistent,
 }: WelcomeProps) {
   // 在途闸：恢复/重连是长连接流程（逐主机最长 20s），此前按钮无 busy 态，连点
   // 被守卫静默吞掉、本地终端双击还会真的开出两个标签。Promise 落定再放行。
@@ -85,6 +90,44 @@ export function Welcome({
             })}><IconTerminal size={13} /> {busy === "local" ? t("正在打开…") : t("打开本地终端")}</button>
           )}
         </div>
+        {/* 2.0 远端存活持久会话置顶入口（v2.0-stream-console-and-visual §4）：
+            仅在存在已记录的远端持久会话且当前无活跃标签时显示，不影响默认空欢迎页高度 */}
+        {sessions.length === 0 && persistentRefs.length > 0 && (() => {
+          const rows = persistentRefs
+            .map((ref) => ({ ref, h: hosts.find((x) => x.id === ref.host_id) }))
+            .filter((x) => x.h);
+          if (rows.length === 0) return null;
+          return (
+            <div className="welcome-recents" data-testid="welcome-persistent-list" aria-label={t("远端存活持久会话")}>
+              <div className="wr-title">{t("远端存活持久会话")}</div>
+              {rows.map(({ ref, h }) => (
+                <div key={`${ref.host_id}:${ref.session_id}`} className="wr-row wr-persistent-row" data-testid="welcome-persistent-row">
+                  <button
+                    type="button"
+                    className="wr-persistent-main"
+                    disabled={busy !== null}
+                    title={t("一键接回远端持久会话 {0}（{1}）", ref.name || ref.session_id.slice(0, 8), h!.name)}
+                    onClick={() => run("last", () => onReattachPersistent ? onReattachPersistent(ref) : createSession(h!))}
+                  >
+                    <span className="wr-alive-dot" aria-hidden="true" />
+                    <span className="wr-name">{ref.name || ref.session_id.slice(0, 8)}</span>
+                    <span className="wr-addr mono">{h!.name} · {ref.cols}×{ref.rows}</span>
+                    <span className="wr-go">{t("一键接回")}</span>
+                  </button>
+                  {onDismissPersistent && (
+                    <button
+                      type="button"
+                      className="ghost wr-persistent-dismiss"
+                      title={t("从列表移除记录（不终止远端任务）")}
+                      aria-label={t("移除记录")}
+                      onClick={() => onDismissPersistent(ref)}
+                    >×</button>
+                  )}
+                </div>
+              ))}
+            </div>
+          );
+        })()}
         {/* 十五轮：重连上次会话——上次退出/刷新时仍打开的主机（去重有序）。
             工作空间轮升级为全量恢复：连主机 + 重开 tmux 窗格 + 还原布局 + 主视图
             attach（宿主 restoreLastWorkspace）。仍点了才连，不自动拨号。

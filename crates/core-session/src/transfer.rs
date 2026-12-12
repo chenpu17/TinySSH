@@ -30,12 +30,10 @@ pub(crate) struct StagePlan {
     lock_key: String,
 }
 
-
 /// 稳定轮（余量项）：终态传输任务保留上限——注册表曾只进不出，完成/失败卡在
 /// 长跑进程里无限堆积。清最旧终态条目；Queued/Running/Committing/Cancelling/
 /// AwaitingDecision/OutcomeUnknown（活跃或待核实）一律不动。
 pub(crate) const TRANSFER_TERMINAL_KEEP: usize = 50;
-
 
 /// 决策窗超时（决策窗原子化轮）：AwaitingDecision 最长钉住时长，超时按取消
 /// 语义收尾（journal 终态行即留痕，与 cancel 不发审计同约定）。在场人类裁决
@@ -46,7 +44,6 @@ pub(crate) const DECISION_TTL: std::time::Duration = std::time::Duration::from_s
 #[cfg(test)]
 pub(crate) const DECISION_TTL: std::time::Duration = std::time::Duration::from_secs(1);
 
-
 /// 冲突裁决走向（conflict_resolve 返回值）：终态路径（跳过/上传覆盖阻止/取消/
 /// 作废/Agent 结构化失败）任务内部已收尾；RenameTo/Replace 由调用方继续编排
 /// （Replace=人类下载覆盖获批，stat=批准所见那份——提交窗复检 CAS 比对一致
@@ -56,7 +53,6 @@ pub(crate) enum ResolveOutcome {
     RenameTo(String),
     Replace(TargetStat),
 }
-
 
 impl SessionManager {
     /// C5/C6 传输编排（R34：staging + 唯一发布决策表 + 取消线性化）。
@@ -473,8 +469,7 @@ impl SessionManager {
                     g.done();
                     return;
                 }
-                if fault::active("pre_publish") {
-                }
+                if fault::active("pre_publish") {}
                 fault::pause("pre_publish").await;
                 // 暂停窗内到达的取消仍线性化在 publish 前（线性化点=publish 本身，
                 // 不是暂停起点——否则「取消」后目标仍被写入）
@@ -513,8 +508,7 @@ impl SessionManager {
                         // 证据先行（DF5.2/C13）：verified 落 journal——此点之后崩溃
                         // 重启可判「已确认提交归成功」
                         mgr.transfer_mark_verified(&tid2);
-                        if fault::active("post_verified") {
-                        }
+                        if fault::active("post_verified") {}
                         fault::pause("post_verified").await;
                         // temp 已提交为冗余：清理（失败非致命，审计留痕）
                         if let Err(_e) = SessionManager::ns_remove(&h2, is_upload, &plan.temp).await
@@ -522,8 +516,7 @@ impl SessionManager {
                         }
                         // 覆盖发布留痕（破坏性动作可追责）：记录批准所见 stat——
                         // 与决策卡展示的那份对账
-                        if let Some(_approved) = &replace_approved {
-                        }
+                        if let Some(_approved) = &replace_approved {}
                         // keepboth 发布名与请求目标不同：任务 dest 回写实际发布路径
                         // （账实相符——卡面/对账面不显示旧目标）
                         if final_name != plan.name {
@@ -655,7 +648,11 @@ impl SessionManager {
     /// 语义；Queued/Running/Cancelling/Committing/AwaitingDecision 未终态。
     /// keepboth 已发布成功会改写 dest——但 Succeeded 不可重试，可重试状态的
     /// dest 均为原始请求目标（skip/failed/cancelled 不改写），无需额外记录。
-    pub(crate) async fn retry_transfer(&self, ctx: &Actor, task_id: &TransferId) -> Result<TransferHandle> {
+    pub(crate) async fn retry_transfer(
+        &self,
+        ctx: &Actor,
+        task_id: &TransferId,
+    ) -> Result<TransferHandle> {
         let old = {
             let reg = self.transfers.lock().unwrap();
             let e = reg
@@ -719,7 +716,11 @@ impl SessionManager {
     // 下载分支产本地 canonical），绝不经 ChannelHandle 路由——SSH 通路的这些
     // 方法是远端 SFTP 语义，本地路径会恒 NotFound（temp 核对必失败、下载冲突
     // 面失效）。本地语义唯一源=session_api::local_*（transport-pty 同源委托）。
-    pub(crate) async fn ns_stat(h: &Arc<SessionHandle>, is_upload: bool, path: &str) -> Result<EntryStat> {
+    pub(crate) async fn ns_stat(
+        h: &Arc<SessionHandle>,
+        is_upload: bool,
+        path: &str,
+    ) -> Result<EntryStat> {
         if is_upload {
             h.channel.stat_entry(path).await
         } else {
@@ -740,7 +741,11 @@ impl SessionManager {
         }
     }
 
-    pub(crate) async fn ns_remove(h: &Arc<SessionHandle>, is_upload: bool, path: &str) -> Result<()> {
+    pub(crate) async fn ns_remove(
+        h: &Arc<SessionHandle>,
+        is_upload: bool,
+        path: &str,
+    ) -> Result<()> {
         if is_upload {
             h.channel.remove_file(path).await
         } else {
@@ -883,8 +888,7 @@ impl SessionManager {
                 continue;
             };
             match h.channel.remove_file(&temp).await {
-                Ok(_) => {
-                }
+                Ok(_) => {}
                 Err(_e) => {
                     fails += 1;
                     if fails < 3 {

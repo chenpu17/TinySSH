@@ -151,6 +151,10 @@ interface CmdArgs {
   decide_host_key: { id: string; accept: boolean };
   pending_auth_prompts: undefined;
   answer_auth_prompt: { id: string; answer: string };
+  list_persistent_refs: undefined;
+  save_persistent_ref: { item: wire.RemoteSessionRef };
+  remove_persistent_ref: { hostId: wire.HostId; sessionId: string };
+  persistent_daemon_info: undefined;
   bench_mode: undefined;
   bench_start: { onChunk: WireChannel };
   bench_report: { bytes: number; resyncs: number; seconds: number };
@@ -264,6 +268,10 @@ interface CmdRet {
   decide_host_key: void;
   pending_auth_prompts: wire.PendingAuthPrompt[];
   answer_auth_prompt: void;
+  list_persistent_refs: wire.RemoteSessionRef[];
+  save_persistent_ref: wire.RemoteSessionRef[];
+  remove_persistent_ref: wire.RemoteSessionRef[];
+  persistent_daemon_info: wire.PersistentDaemonInfo;
   bench_mode: boolean;
   bench_start: void;
   bench_report: void;

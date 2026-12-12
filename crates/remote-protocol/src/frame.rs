@@ -187,13 +187,13 @@ impl RawFrame {
                 reserved: self.header.reserved,
             });
         }
-        let body_len = FRAME_HEADER_LEN
-            .checked_add(self.payload.len())
-            .ok_or(ProtocolError::FrameLengthOutOfRange {
+        let body_len = FRAME_HEADER_LEN.checked_add(self.payload.len()).ok_or(
+            ProtocolError::FrameLengthOutOfRange {
                 len: u32::MAX,
                 min: FRAME_HEADER_LEN as u32,
                 max: MAX_FRAME_LEN as u32,
-            })?;
+            },
+        )?;
         if body_len < FRAME_HEADER_LEN || body_len > MAX_FRAME_LEN {
             return Err(ProtocolError::FrameLengthOutOfRange {
                 len: body_len as u32,
@@ -298,12 +298,8 @@ impl FrameDecoder {
                     break;
                 }
 
-                let stream_id = u32::from_be_bytes([
-                    self.buf[8],
-                    self.buf[9],
-                    self.buf[10],
-                    self.buf[11],
-                ]);
+                let stream_id =
+                    u32::from_be_bytes([self.buf[8], self.buf[9], self.buf[10], self.buf[11]]);
                 let request_id = u64::from_be_bytes([
                     self.buf[12],
                     self.buf[13],

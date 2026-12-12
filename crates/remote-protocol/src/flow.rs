@@ -70,7 +70,10 @@ impl CreditTracker {
     }
 
     pub fn sent_total(&self, stream_id: u32) -> u64 {
-        self.streams.get(&stream_id).map(|s| s.sent_total).unwrap_or(0)
+        self.streams
+            .get(&stream_id)
+            .map(|s| s.sent_total)
+            .unwrap_or(0)
     }
 
     pub fn credit_total(&self, stream_id: u32) -> u64 {
@@ -182,7 +185,12 @@ impl Default for AdaptiveCreditController {
 }
 
 impl AdaptiveCreditController {
-    pub fn new(min_window: u64, initial_window: u64, max_window: u64, target_queue_ms: u64) -> Self {
+    pub fn new(
+        min_window: u64,
+        initial_window: u64,
+        max_window: u64,
+        target_queue_ms: u64,
+    ) -> Self {
         let clamped_init = initial_window.clamp(min_window, max_window);
         Self {
             min_window,
@@ -219,7 +227,12 @@ impl AdaptiveCreditController {
 
     /// Record consumed frame bytes over `elapsed_ms` (and optional measured `rtt_ms`)
     /// to update the BDP-adaptive window size.
-    pub fn record_consumed(&mut self, encoded_frame_bytes: u64, elapsed_ms: u64, rtt_ms: Option<u64>) {
+    pub fn record_consumed(
+        &mut self,
+        encoded_frame_bytes: u64,
+        elapsed_ms: u64,
+        rtt_ms: Option<u64>,
+    ) {
         self.consumed_total = self.consumed_total.saturating_add(encoded_frame_bytes);
         if elapsed_ms > 0 && encoded_frame_bytes > 0 {
             let sample_bps = (encoded_frame_bytes as f64) * 1000.0 / (elapsed_ms as f64);
@@ -313,7 +326,10 @@ impl DrrScheduler {
     }
 
     pub fn pending_stream_frames(&self, stream_id: u32) -> usize {
-        self.stream_queues.get(&stream_id).map(|q| q.len()).unwrap_or(0)
+        self.stream_queues
+            .get(&stream_id)
+            .map(|q| q.len())
+            .unwrap_or(0)
     }
 
     pub fn is_empty(&self) -> bool {

@@ -169,7 +169,11 @@ async fn phase2_reliable_screen_consumer_t12_no_dup_notices_and_self_takeover() 
         .unwrap();
     assert_eq!(report2.quality, PersistentResumeQuality::ExactWarm);
     assert!(report2.replayed_bytes > 0);
-    assert!(replay_screen.lock().unwrap().snapshot_text().contains("LIVE_OK"));
+    assert!(replay_screen
+        .lock()
+        .unwrap()
+        .snapshot_text()
+        .contains("LIVE_OK"));
 
     // T12 HARD INVARIANT: historical replay MUST NOT re-fire OSC 777 notification!
     let replay_notices = replay_screen.lock().unwrap().drain_notifications();
@@ -189,7 +193,10 @@ async fn phase2_reliable_screen_consumer_t12_no_dup_notices_and_self_takeover() 
         )
         .await
         .unwrap();
-    assert_eq!(lease2.control_epoch.value(), lease1.control_epoch.value() + 1);
+    assert_eq!(
+        lease2.control_epoch.value(),
+        lease1.control_epoch.value() + 1
+    );
 
     // Clean terminate clears cached takeover_token
     let tr = registry

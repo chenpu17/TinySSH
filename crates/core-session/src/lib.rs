@@ -23,17 +23,17 @@ mod tmux;
 mod transfer;
 
 use connection::*;
-use tmux::*;
-use transfer::*;
 pub use handle::{is_whitelisted, SessionHandle, SessionLogFile};
 pub use shell_probe::{
     classify_shell_probe, parse_shell_probe, ssh_fish_integration_snippet, ssh_integration_snippet,
     windows_probe_error, RemoteShellFamily, ShellProbe, SSH_SHELL_PROBE,
 };
+use tmux::*;
 pub use tmux_view::{
     list_clients_cmd, locate, parse_tmux_clients, plan_attach, probe_tty, AttachMove, Locate,
     TmuxBinding, TmuxClient, TmuxView, TMUX_CLIENTS_FMT,
 };
+use transfer::*;
 
 use session_api::transport::tokio_util_sync::CancellationToken;
 use session_api::transport::ChannelHandle;
@@ -127,10 +127,8 @@ pub struct SessionManager {
     pub persistent: Arc<persistent::PersistentBridgeRegistry>,
 }
 
-
 /// attempts 登记上限（十轮防泄漏；收缩策略见 `SessionManager::gc_attempts`）。
 pub(crate) const ATTEMPTS_CAP: usize = 256;
-
 
 impl SessionManager {
     /// 桌面便捷装配：OS 钥匙串托管 + portable-pty 本地终端。
@@ -265,7 +263,6 @@ impl SessionManager {
         }
         Ok(arc)
     }
-
 }
 
 impl SessionManager {

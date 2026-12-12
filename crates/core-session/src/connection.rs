@@ -422,8 +422,7 @@ impl SessionManager {
             return false;
         };
         match self.close_session(ctx, gsid.clone()).await {
-            Ok(()) => {
-            }
+            Ok(()) => {}
             Err(e) => {
                 let payload = e.payload();
                 let mut st = entry.st.lock().await;
@@ -1172,8 +1171,7 @@ pub(crate) async fn host_key_gate(
             // decisions 的 oneshot 一并回收（审计 R13）：只删 pending 会让 sender
             // 滞留到进程结束（auth_prompt 门超时臂两表都删，此处原口径不一致）
             center.hk_decisions.lock().unwrap().remove(&item.id);
-            if let Some(_a) = attempt {
-            }
+            if let Some(_a) = attempt {}
             Err(Error::HostKeyRejected("确认超时".into()))
         }
     }
@@ -1259,8 +1257,7 @@ pub(crate) async fn auth_prompt_gate(
         }
         None => {
             center.ap_pending.lock().unwrap().remove(&item.id);
-            if let Some(_a) = attempt {
-            }
+            if let Some(_a) = attempt {}
             Ok(None)
         }
     }

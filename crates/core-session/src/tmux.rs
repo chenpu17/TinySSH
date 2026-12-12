@@ -69,13 +69,11 @@ pub(crate) const TMUX_LEARN_WINDOW: std::time::Duration = std::time::Duration::f
 #[cfg(test)]
 pub(crate) const TMUX_LEARN_WINDOW: std::time::Duration = std::time::Duration::from_millis(400);
 
-
 /// 单格关闭预算（找茬四轮 A4）：close 先置 alive=false 再等写锁，写者最迟在
 /// 当前 20s 写停滞块超时后让锁。并发收格 + 每格预算把「5 格全卡关会话 ~100s」
 /// 钳到 ~3s；超时弃尾安全——漏发的 CHANNEL_CLOSE 由随后的整条连接关闭兜底
 /// （远端 PTY/tmux client 随连接回收），泵即刻判死、在途写块间见旗标即停。
 pub(crate) const PANE_CLOSE_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
-
 
 impl SessionManager {
     // ---- tmux 联动（GUI 专用，不进 SessionApi/MCP 面——同 reconnect_session 口径）----
@@ -346,7 +344,10 @@ impl SessionManager {
     /// 本格快照。Windows cmd 跑不了这串（$()/case），但大屏入口只在探测到
     /// tmux 的主机出现=天然 POSIX 域；探针那种「全平台零复合」约束（见
     /// tmux_probe_cmd 注释）在此不适用。
-    pub(crate) fn tmux_wall_cmd(targets: &[session_api::TmuxWallTarget], version: Option<&str>) -> String {
+    pub(crate) fn tmux_wall_cmd(
+        targets: &[session_api::TmuxWallTarget],
+        version: Option<&str>,
+    ) -> String {
         let mut sels: Vec<String> = Vec::new();
         for t in targets {
             sels.push(Self::tmux_sq(&Self::tmux_wall_selector(t, version)));
@@ -533,7 +534,10 @@ impl SessionManager {
     /// 任意字符不破循环形状，sq 转义同抓取命令）；列/行钳位成纯数字（注入面归
     /// 零）。老 tmux 无 resize-window 时命令失败被 2>/dev/null 吞——前端 contain
     /// 兜底照常呈现。
-    pub(crate) fn tmux_wall_fit_cmd(fits: &[session_api::TmuxWallFit], version: Option<&str>) -> String {
+    pub(crate) fn tmux_wall_fit_cmd(
+        fits: &[session_api::TmuxWallFit],
+        version: Option<&str>,
+    ) -> String {
         let mut setargs = String::new();
         for f in fits {
             let t = session_api::TmuxWallTarget {

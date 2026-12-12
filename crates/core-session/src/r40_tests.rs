@@ -181,10 +181,7 @@ fn mgr() -> Arc<SessionManager> {
     SessionManager::open(&dir.join("t.db")).unwrap()
 }
 
-fn mk_handle(
-    center: Arc<ApprovalCenter>,
-    ch: Arc<R40Channel>,
-) -> Arc<SessionHandle> {
+fn mk_handle(center: Arc<ApprovalCenter>, ch: Arc<R40Channel>) -> Arc<SessionHandle> {
     let host = Host {
         id: "local".into(),
         name: "r40".into(),
@@ -206,14 +203,7 @@ fn mk_handle(
         scrollback: 100,
         lossless_cap: 1 << 20,
     });
-    SessionHandle::new(
-        "s-r40".into(),
-        host,
-        "local".into(),
-        ch,
-        screen,
-        center,
-    )
+    SessionHandle::new("s-r40".into(), host, "local".into(), ch, screen, center)
 }
 
 fn register(m: &SessionManager, h: Arc<SessionHandle>) {
@@ -234,10 +224,7 @@ fn local(laddr: &str, lport: u16, thost: &str, tport: u16) -> ForwardSpec {
 async fn r40_human_start_list_stop() {
     let m = mgr();
     let ch = Arc::new(R40Channel::new(vec![]));
-    register(
-        &m,
-        mk_handle(m.center.clone(), ch.clone()),
-    );
+    register(&m, mk_handle(m.center.clone(), ch.clone()));
     let human = Actor::Human;
     let fid = m
         .start_forward(
@@ -274,10 +261,7 @@ async fn r40_human_start_list_stop() {
 async fn r40_non_loopback_allowed() {
     let m = mgr();
     let ch = Arc::new(R40Channel::new(vec![]));
-    register(
-        &m,
-        mk_handle(m.center.clone(), ch.clone()),
-    );
+    register(&m, mk_handle(m.center.clone(), ch.clone()));
     let human = Actor::Human;
     let fid = m
         .start_forward(
@@ -297,10 +281,7 @@ async fn r40_non_loopback_allowed() {
 async fn r40_port_conflict_field_error() {
     let m = mgr();
     let ch = Arc::new(R40Channel::new(vec![8080]));
-    register(
-        &m,
-        mk_handle(m.center.clone(), ch.clone()),
-    );
+    register(&m, mk_handle(m.center.clone(), ch.clone()));
     let human = Actor::Human;
     let err = m
         .start_forward(
@@ -328,10 +309,7 @@ async fn r40_port_conflict_field_error() {
 async fn r40_target_field_error() {
     let m = mgr();
     let ch = Arc::new(R40Channel::new(vec![]));
-    register(
-        &m,
-        mk_handle(m.center.clone(), ch.clone()),
-    );
+    register(&m, mk_handle(m.center.clone(), ch.clone()));
     let human = Actor::Human;
     let err = m
         .start_forward(&human, "s-r40".into(), local("127.0.0.1", 8080, "  ", 80))
@@ -347,10 +325,7 @@ async fn r40_target_field_error() {
 async fn r40_stop_unknown_then_retry() {
     let m = mgr();
     let ch = Arc::new(R40Channel::new(vec![]));
-    register(
-        &m,
-        mk_handle(m.center.clone(), ch.clone()),
-    );
+    register(&m, mk_handle(m.center.clone(), ch.clone()));
     let human = Actor::Human;
     let e = m
         .stop_forward(&human, "s-r40".into(), "f-nope".into())
@@ -381,10 +356,7 @@ async fn r40_stop_unknown_then_retry() {
 async fn r40_close_impact_count() {
     let m = mgr();
     let ch = Arc::new(R40Channel::new(vec![]));
-    register(
-        &m,
-        mk_handle(m.center.clone(), ch.clone()),
-    );
+    register(&m, mk_handle(m.center.clone(), ch.clone()));
     let human = Actor::Human;
     for (i, p) in [7001u16, 7002, 7003].iter().enumerate() {
         let _ = i;

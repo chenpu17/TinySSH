@@ -4,8 +4,8 @@
 
 use super::*;
 use session_api::{
-    Actor, AttemptPhase, AuthDraft, BeginConnectionOpts, CancelOutcome, Charset,
-    CreateSessionReq, HostDraft, HostId,
+    Actor, AttemptPhase, AuthDraft, BeginConnectionOpts, CancelOutcome, Charset, CreateSessionReq,
+    HostDraft, HostId,
 };
 use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 use std::sync::Arc;

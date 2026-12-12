@@ -98,7 +98,10 @@ async fn local_exec_and_shell_persistence() {
 
     // session_cwd：当前工作目录同步反映 cd 变更
     let cwd = m.session_cwd(&human(), sid.clone()).await.unwrap();
-    assert!(cwd.as_deref().unwrap_or("").starts_with("/tmp"), "cwd={cwd:?}");
+    assert!(
+        cwd.as_deref().unwrap_or("").starts_with("/tmp"),
+        "cwd={cwd:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
