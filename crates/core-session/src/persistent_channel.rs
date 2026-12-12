@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -79,6 +79,8 @@ pub struct PersistentChannelHandle {
     last_report: Arc<StdMutex<Option<PersistentResumeReport>>>,
     alive: Arc<AtomicBool>,
     remote_exited: Arc<AtomicBool>,
+    gap_resync_gen: Arc<AtomicU64>,
+    gap_resync_notify: Arc<tokio::sync::Notify>,
     out_tx: broadcast::Sender<Vec<u8>>,
     initial_backlog: Arc<StdMutex<VecDeque<Vec<u8>>>>,
     stream: AsyncMutex<ActiveStream>,
@@ -181,6 +183,8 @@ impl PersistentChannelHandle {
         let last_report = Arc::new(StdMutex::new(None));
         let alive = Arc::new(AtomicBool::new(true));
         let remote_exited = Arc::new(AtomicBool::new(false));
+        let gap_resync_gen = Arc::new(AtomicU64::new(0));
+        let gap_resync_notify = Arc::new(tokio::sync::Notify::new());
 
         let active = establish_stream(
             Arc::clone(&client),
@@ -194,6 +198,8 @@ impl PersistentChannelHandle {
             Arc::clone(&last_report),
             Arc::clone(&alive),
             Arc::clone(&remote_exited),
+            Arc::clone(&gap_resync_gen),
+            Arc::clone(&gap_resync_notify),
             out_tx.clone(),
             Arc::clone(&initial_backlog),
         )
@@ -210,6 +216,8 @@ impl PersistentChannelHandle {
             last_report,
             alive,
             remote_exited,
+            gap_resync_gen,
+            gap_resync_notify,
             out_tx,
             initial_backlog,
             stream: AsyncMutex::new(active),
@@ -281,6 +289,8 @@ async fn establish_stream(
     last_report: Arc<StdMutex<Option<PersistentResumeReport>>>,
     alive: Arc<AtomicBool>,
     remote_exited: Arc<AtomicBool>,
+    gap_resync_gen: Arc<AtomicU64>,
+    gap_resync_notify: Arc<tokio::sync::Notify>,
     out_tx: broadcast::Sender<Vec<u8>>,
     initial_backlog: Arc<StdMutex<VecDeque<Vec<u8>>>>,
 ) -> Result<ActiveStream> {
@@ -482,6 +492,8 @@ async fn establish_stream(
     let pump_report = Arc::clone(&last_report);
     let pump_alive = Arc::clone(&alive);
     let pump_exited = Arc::clone(&remote_exited);
+    let pump_gap_gen = Arc::clone(&gap_resync_gen);
+    let pump_gap_notify = Arc::clone(&gap_resync_notify);
     let pump_out_tx = out_tx.clone();
     let pump_backlog = Arc::clone(&initial_backlog);
     let pump_task = tokio::spawn(async move {
@@ -551,6 +563,8 @@ async fn establish_stream(
                             *pump_report.lock().unwrap() = Some(rep);
                             push_output(&pump_backlog, &pump_out_tx, snap_bytes);
                             let _ = pump_client.send_ack(stream_id, attachment_id, cursor);
+                            pump_gap_gen.fetch_add(1, Ordering::SeqCst);
+                            pump_gap_notify.notify_waiters();
                         }
                     }
                 }
@@ -674,6 +688,15 @@ async fn fetch_remote_snapshot(
                 buf.extend_from_slice(&chunk.data);
                 expected_idx += 1;
             }
+            // Stale pre-snapshot DATA / RESIZE / REPLAY_GAP frames may already have been
+            // buffered in `rx` before `SNAPSHOT_CHUNK(0)` during a live SlowConsumerOverflow;
+            // drain them cleanly instead of aborting snapshot recovery!
+            StreamEvent::Data { .. }
+            | StreamEvent::ResizeEvent { .. }
+            | StreamEvent::ReplayGap(_)
+            | StreamEvent::ReplayBegin(_)
+            | StreamEvent::ReplayEnd(_)
+                if expected_idx == 0 => {}
             _ => {
                 return Err(Error::ConnectFailed(
                     "malformed or out-of-order SNAPSHOT_CHUNK".into(),
@@ -725,18 +748,48 @@ impl ChannelHandle for PersistentChannelHandle {
 
         for chunk in data.chunks(MAX_DATA_BODY_LEN) {
             let input_id = st.next_input_id;
-            st.next_input_id = st.next_input_id.saturating_add(1);
-            let res = st
-                .client
-                .send_input(
-                    st.stream_id,
-                    st.attachment_id,
-                    st.control_epoch,
-                    input_id,
-                    chunk.to_vec(),
-                )
-                .await
-                .map_err(|e| Error::Io(format!("persistent INPUT failed: {e}")))?;
+            let mut res = None;
+            for attempt in 0..3 {
+                let gen_before = self.gap_resync_gen.load(Ordering::SeqCst);
+                let notified = self.gap_resync_notify.notified();
+                match st
+                    .client
+                    .send_input(
+                        st.stream_id,
+                        st.attachment_id,
+                        st.control_epoch,
+                        input_id,
+                        chunk.to_vec(),
+                    )
+                    .await
+                {
+                    Ok(ok) => {
+                        st.next_input_id = input_id.saturating_add(1);
+                        res = Some((input_id, ok));
+                        break;
+                    }
+                    Err(ClientError::Remote(ref e))
+                        if attempt < 2
+                            && e.code == ErrorCode::StateBaselineRequired
+                            && st.client.supports_remote_screen() =>
+                    {
+                        // Server deterministically rejected BEFORE touching PTY or WriterLeaseManager
+                        // while a live SlowConsumerOverflow Route B snapshot resync is in flight;
+                        // if resync already completed during the RTT, retry immediately, otherwise
+                        // wait briefly for pump_task to finish SNAPSHOT_END, reusing `input_id`.
+                        if self.gap_resync_gen.load(Ordering::SeqCst) == gen_before {
+                            let _ =
+                                tokio::time::timeout(Duration::from_millis(500), notified).await;
+                        }
+                    }
+                    Err(e) => {
+                        return Err(Error::Io(format!("persistent INPUT failed: {e}")));
+                    }
+                }
+            }
+            let (input_id, res) = res.ok_or_else(|| {
+                Error::Io("persistent INPUT failed: stream remained gapped".into())
+            })?;
 
             // WIRE-SPEC §7 fail-stop: NEVER auto-replay Unknown or Partial input!
             if !matches!(res.status, InputStatus::Written) {
@@ -832,6 +885,8 @@ impl ChannelHandle for PersistentChannelHandle {
             Arc::clone(&self.last_report),
             Arc::clone(&self.alive),
             Arc::clone(&self.remote_exited),
+            Arc::clone(&self.gap_resync_gen),
+            Arc::clone(&self.gap_resync_notify),
             self.out_tx.clone(),
             Arc::clone(&self.initial_backlog),
         )

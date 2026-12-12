@@ -773,7 +773,17 @@ impl SshChannel {
             }
             AuthType::Key => {
                 let key = decode_secret_key(secret, None).map_err(|_| Error::AuthFailed)?;
-                let with_hash = PrivateKeyWithHashAlg::new(Arc::new(key), None);
+                let hash_alg = if key.algorithm().is_rsa() {
+                    handle
+                        .best_supported_rsa_hash()
+                        .await
+                        .ok()
+                        .flatten()
+                        .flatten()
+                } else {
+                    None
+                };
+                let with_hash = PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
                 handle
                     .authenticate_publickey(username, with_hash)
                     .await
@@ -808,11 +818,22 @@ impl SshChannel {
                         "ssh-agent 中没有已加载的密钥（先 ssh-add）".into(),
                     ));
                 }
+                let best_rsa = handle
+                    .best_supported_rsa_hash()
+                    .await
+                    .ok()
+                    .flatten()
+                    .flatten();
                 let mut ok = false;
                 for ident in &identities {
                     let key = ident.public_key().into_owned();
+                    let hash_alg = if key.algorithm().is_rsa() {
+                        best_rsa
+                    } else {
+                        None
+                    };
                     match handle
-                        .authenticate_publickey_with(username, key, None, &mut agent)
+                        .authenticate_publickey_with(username, key, hash_alg, &mut agent)
                         .await
                     {
                         Ok(r) if r.success() => {

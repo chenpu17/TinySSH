@@ -726,7 +726,11 @@ async fn handle_message(
                 );
                 return;
             };
-            if st.gapped {
+            // Always reject blind text input on a gapped stream (WIRE-SPEC §7),
+            // EXCEPT pure interactive interrupt control bytes (Ctrl-C 0x03 / Ctrl-\ 0x1c)
+            // so a runaway output flood that overflows the ring can never lock out Ctrl-C!
+            let is_interrupt_ctrl = matches!(inp.data.as_slice(), [0x03] | [0x1c]);
+            if st.gapped && !is_interrupt_ctrl {
                 let _ = push_err(
                     scheduler,
                     stream_id,

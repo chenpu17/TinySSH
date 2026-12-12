@@ -322,26 +322,35 @@ fn ephemeral_init_root() -> PathBuf {
 const BASH_OSC133_RC: &str = r#"# TinySSH 2.0 session-scoped OSC 133 + OSC 7 integration (non-invasive)
 [ -r /etc/profile ] && . /etc/profile
 [ -r "$HOME/.bashrc" ] && . "$HOME/.bashrc"
-__tssh_in_cmd=0
-__tssh_preexec() {
-  [ "$BASH_COMMAND" = "__tssh_precmd" ] && return
-  if [ "$__tssh_in_cmd" -eq 0 ]; then
-    __tssh_in_cmd=1
-    printf '\033]133;C\007'
-  fi
-}
+__tssh_first_prompt=1
 __tssh_precmd() {
   local ec=$?
-  if [ "$__tssh_in_cmd" -eq 1 ]; then
+  if [ "$__tssh_first_prompt" -eq 0 ]; then
     printf '\033]133;D;%d\007' "$ec"
-    __tssh_in_cmd=0
   fi
+  __tssh_first_prompt=0
   printf '\033]7;file://%s%s\007' "${HOSTNAME:-localhost}" "$PWD"
   printf '\033]133;A\007'
 }
-trap '__tssh_preexec' DEBUG
 PROMPT_COMMAND="__tssh_precmd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
-PS1="${PS1}\[\033]133;B\007\]"
+PS1="\[\033]133;B\007\]${PS1}"
+if [ "${BASH_VERSINFO[0]:-0}" -gt 4 ] || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 4 ]; }; then
+  PS0="\033]133;C\007${PS0}"
+else
+  __tssh_in_cmd=0
+  __tssh_preexec() {
+    case "$BASH_COMMAND" in
+      __tssh_precmd*|*__tssh_precmd*) return ;;
+    esac
+    if [ "$__tssh_in_cmd" -eq 0 ]; then
+      __tssh_in_cmd=1
+      printf '\033]133;C\007'
+    fi
+  }
+  __tssh_precmd_reset() { __tssh_in_cmd=0; }
+  PROMPT_COMMAND="__tssh_precmd_reset;${PROMPT_COMMAND}"
+  trap '__tssh_preexec' DEBUG
+fi
 "#;
 
 const ZSH_OSC133_RC: &str = r#"# TinySSH 2.0 session-scoped OSC 133 + OSC 7 integration (non-invasive)
@@ -365,12 +374,12 @@ __tssh_precmd() {
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd __tssh_precmd
 add-zsh-hook preexec __tssh_preexec
-PROMPT="${PROMPT}%{\033]133;B\007%}"
+PROMPT="%{\033]133;B\007%}${PROMPT}"
 "#;
 
 const FISH_OSC133_INIT: &str = concat!(
     "function __tssh_prompt --on-event fish_prompt; ",
-    "printf '\\e]7;file://%s%s\\a\\e]133;A\\a' (hostname) \"$PWD\"; end; ",
+    "printf '\\e]7;file://%s%s\\a\\e]133;A\\a\\e]133;B\\a' (hostname) \"$PWD\"; end; ",
     "function __tssh_preexec --on-event fish_preexec; ",
     "printf '\\e]133;C\\a'; end; ",
     "function __tssh_postexec --on-event fish_postexec; ",

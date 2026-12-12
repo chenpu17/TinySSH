@@ -1,0 +1,734 @@
+//! TinySSH 2.0 真实 Linux 服务器端到端验收测试（G2 Live E2E，`#[ignore]`）。
+//!
+//! 凭据与目标主机全部来自环境变量（绝不硬编码任何 IP/密钥/密码），支持两种模式：
+//!
+//! 1. **免钥匙串私钥模式（推荐，macOS 零弹窗）**：
+//! ```text
+//! TINYSSH_LIVE_ADDRESS=1.2.3.4 \
+//! TINYSSH_LIVE_USER=root \
+//! TINYSSH_LIVE_SSH_KEY=$HOME/.ssh/id_rsa \
+//! TINYSSH_LIVE_SESSIOND_BIN=$PWD/target/x86_64-unknown-linux-musl/release/tinyssh-sessiond \
+//!   cargo test -p core-session --test live_persistent_e2e -- --ignored --nocapture
+//! ```
+//!
+//! 2. **复用已有 Vault 副本模式**：
+//! ```text
+//! TINYSSH_LIVE_DB=/path/to/vault_copy.db \
+//! TINYSSH_LIVE_HOST_ID=h-xxxxxxxx \
+//! TINYSSH_LIVE_SESSIOND_BIN=$PWD/target/x86_64-unknown-linux-musl/release/tinyssh-sessiond \
+//!   cargo test -p core-session --test live_persistent_e2e -- --ignored --nocapture
+//! ```
+
+use core_session::SessionManager;
+use ed25519_dalek::{Signer, SigningKey};
+use session_api::*;
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+fn env_req(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn human() -> Actor {
+    Actor::Human
+}
+
+async fn exec_fresh_str(m: &SessionManager, sid: &str, cmd: &str) -> String {
+    let res = m
+        .exec(
+            &human(),
+            sid.to_string(),
+            cmd,
+            ExecOpts {
+                mode: ExecMode::Fresh,
+                timeout: Some(Duration::from_secs(15)),
+                output_cap: Some(32 * 1024),
+                env: Default::default(),
+            },
+        )
+        .await
+        .expect("exec_fresh failed");
+    res.stdout
+}
+
+async fn wait_screen_contains(
+    m: &SessionManager,
+    sid: &str,
+    needle: &str,
+    timeout: Duration,
+) -> ScreenSnapshot {
+    let deadline = Instant::now() + timeout;
+    let mut last = m.read_screen(&human(), sid.to_string()).await.unwrap();
+    while Instant::now() < deadline {
+        if last.text.contains(needle) {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        last = m.read_screen(&human(), sid.to_string()).await.unwrap();
+    }
+    panic!(
+        "timed out waiting for screen to contain {needle:?}; last screen:\n{}",
+        last.text
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "需真实 Linux 服务器与环境变量（免密私钥或 Vault 副本模式）"]
+async fn g2_live_linux_server_persistent_session_full_matrix() {
+    let Some(bin_path) = env_req("TINYSSH_LIVE_SESSIOND_BIN").map(PathBuf::from) else {
+        eprintln!("skip: 需设置 TINYSSH_LIVE_SESSIOND_BIN");
+        return;
+    };
+
+    let _tmp_vault_dir;
+    let (m, host_id) = if let (Some(addr), Some(user), Some(key_path)) = (
+        env_req("TINYSSH_LIVE_ADDRESS"),
+        env_req("TINYSSH_LIVE_USER"),
+        env_req("TINYSSH_LIVE_SSH_KEY"),
+    ) {
+        // 免钥匙串模式：临时 vault + 测试固定主密钥，macOS 绝不弹钥匙串密码窗！
+        std::env::set_var("TINYSSH_MASTER_KEY", "07".repeat(32));
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("live_key_test.db");
+        let mgr = SessionManager::open(&db).expect("open ephemeral SessionManager");
+        let key_pem = std::fs::read_to_string(&key_path).expect("read TINYSSH_LIVE_SSH_KEY");
+        let ident = mgr
+            .create_identity(
+                &human(),
+                IdentityReq::Import {
+                    label: "live-g2-key".into(),
+                    pem: key_pem,
+                    passphrase: env_req("TINYSSH_LIVE_KEY_PASSPHRASE"),
+                },
+            )
+            .await
+            .expect("import SSH key identity");
+        let port: u16 = env_req("TINYSSH_LIVE_PORT")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(22);
+        let hid = mgr
+            .upsert_host(
+                &human(),
+                HostDraft {
+                    id: None,
+                    name: "live-g2-key".into(),
+                    address: addr,
+                    port: Some(port),
+                    username: user,
+                    auth: AuthDraft::Key {
+                        identity_id: ident.id,
+                    },
+                    tags: vec![],
+                    charset: Charset::Utf8,
+                    shell_integration: Some(true),
+                    jump_host_id: None,
+                    startup_command: None,
+                },
+            )
+            .await
+            .expect("upsert key host");
+        // 自动批准本临时库的首次 TOFU 指纹门
+        let mgr_tofu = mgr.clone();
+        tokio::spawn(async move {
+            let mut rx = mgr_tofu.center.hk_tx.subscribe();
+            while let Ok(hk) = rx.recv().await {
+                let _ = mgr_tofu.decide_host_key(&human(), &hk.id, true).await;
+            }
+        });
+        _tmp_vault_dir = Some(tmp);
+        (mgr, hid)
+    } else if let (Some(d), Some(h)) = (env_req("TINYSSH_LIVE_DB"), env_req("TINYSSH_LIVE_HOST_ID"))
+    {
+        _tmp_vault_dir = None;
+        (
+            SessionManager::open(&PathBuf::from(d)).expect("open SessionManager from vault copy"),
+            h,
+        )
+    } else {
+        eprintln!("skip: 需设置 TINYSSH_LIVE_ADDRESS/USER/SSH_KEY 或 TINYSSH_LIVE_DB/HOST_ID");
+        return;
+    };
+
+    // -----------------------------------------------------------------------
+    // Phase A: 直连 SSH 探测 + 记录远端 shell 启动文件基线（验证 100% 非侵入）
+    // -----------------------------------------------------------------------
+    let direct_sid = m
+        .create_session(
+            &human(),
+            CreateSessionReq {
+                host_id: host_id.clone(),
+            },
+        )
+        .await
+        .expect("direct SSH create_session failed");
+
+    // Optional one-time idempotent SSH pubkey setup when explicitly requested by user.
+    if let Some(pub_path) = env_req("TINYSSH_LIVE_INSTALL_PUBKEY") {
+        let pubkey = std::fs::read_to_string(&pub_path)
+            .expect("read TINYSSH_LIVE_INSTALL_PUBKEY")
+            .trim()
+            .to_string();
+        if !pubkey.is_empty() && !pubkey.contains('\n') && !pubkey.contains('\'') {
+            let cmd = format!(
+                "umask 077 && mkdir -p \"$HOME/.ssh\" && chmod 700 \"$HOME/.ssh\" && \
+                 touch \"$HOME/.ssh/authorized_keys\" && chmod 600 \"$HOME/.ssh/authorized_keys\" && \
+                 (grep -qxF '{pubkey}' \"$HOME/.ssh/authorized_keys\" || printf '%s\\n' '{pubkey}' >> \"$HOME/.ssh/authorized_keys\") && \
+                 echo PUBKEY_INSTALLED_OK"
+            );
+            let out = exec_fresh_str(&m, &direct_sid, &cmd).await;
+            eprintln!("=== [Phase A] SSH Pubkey Setup ===\n{out}");
+        }
+    }
+
+    let env_info = exec_fresh_str(
+        &m,
+        &direct_sid,
+        "uname -a; echo \"SHELL=$SHELL\"; \
+         (sshd -T 2>/dev/null | grep -iE 'maxsessions|clientalive' || true); \
+         (loginctl show-user \"$(whoami)\" -p Linger -p KillUserProcesses 2>/dev/null || true)",
+    )
+    .await;
+    eprintln!("\n=== [Phase A] Remote Host Info ===\n{env_info}");
+
+    let rc_hash_cmd = "for f in \"$HOME/.bashrc\" \"$HOME/.zshrc\" \"$HOME/.profile\"; do \
+         if [ -f \"$f\" ]; then sha256sum \"$f\"; else echo \"ABSENT $f\"; fi; done";
+    let rc_before = exec_fresh_str(&m, &direct_sid, rc_hash_cmd).await;
+
+    // Clean any leftover tinyssh-sessiond / yes from a prior aborted test run so Phase B
+    // always exercises the freshly compiled binary.
+    let _ = exec_fresh_str(
+        &m,
+        &direct_sid,
+        "pkill -f '[F]LOOD_LINE_0123456789' 2>/dev/null || true; \
+         pkill -f '[t]inyssh-sessiond daemon' 2>/dev/null || true",
+    )
+    .await;
+
+    let probe_before = m
+        .probe_persistent_host(&direct_sid)
+        .await
+        .expect("probe_persistent_host failed");
+    eprintln!("=== [Phase A] Probe Before Install ===\n{probe_before:#?}");
+    assert!(
+        probe_before.supported,
+        "remote host must be supported: {probe_before:?}"
+    );
+
+    // -----------------------------------------------------------------------
+    // Phase B: Ed25519 签名清单 + SessionManager::install_persistent_daemon 真机部署
+    // -----------------------------------------------------------------------
+    let bin_bytes = std::fs::read(&bin_path).expect("read cross-compiled tinyssh-sessiond");
+    eprintln!(
+        "=== [Phase B] Linux tinyssh-sessiond size: {} bytes ({:.2} MiB) ===",
+        bin_bytes.len(),
+        bin_bytes.len() as f64 / (1024.0 * 1024.0)
+    );
+    assert!(
+        bin_bytes.len() as u64 <= core_session::manifest::MAX_DAEMON_ARTIFACT_BYTES,
+        "binary exceeds 5 MiB gate"
+    );
+
+    let ver = env!("CARGO_PKG_VERSION");
+    let asset = core_session::installer::daemon_artifact_name(
+        ver,
+        &probe_before.target_os,
+        &probe_before.target_arch,
+        &probe_before.target_abi,
+    );
+    let sha256 = hex::encode(Sha256::digest(&bin_bytes));
+
+    let sk = SigningKey::from_bytes(&[0x5au8; 32]);
+    let pk_hex = hex::encode(sk.verifying_key().to_bytes());
+    let key_id = "tinyssh-live-g2-verify-v1";
+    std::env::set_var(
+        "TINYSSH_SESSIOND_TRUSTED_KEYS",
+        format!("{key_id}={pk_hex}"),
+    );
+
+    let manifest = DaemonManifest {
+        schema_version: 1,
+        version: ver.to_string(),
+        release_seq: 100,
+        target_os: probe_before.target_os.clone(),
+        target_arch: probe_before.target_arch.clone(),
+        abi: probe_before.target_abi.clone(),
+        size_bytes: bin_bytes.len() as u64,
+        sha256: sha256.clone(),
+        min_protocol_major: 2,
+        max_protocol_major: 2,
+        build_commit: "live-g2".into(),
+        key_id: key_id.into(),
+    };
+    let raw_manifest = serde_json::to_vec_pretty(&manifest).unwrap();
+    let sig = sk.sign(&raw_manifest).to_bytes();
+
+    let bundle_dir = tempfile::tempdir().unwrap();
+    std::fs::write(bundle_dir.path().join(&asset), &bin_bytes).unwrap();
+    std::fs::write(
+        bundle_dir.path().join(format!("{asset}.manifest.json")),
+        &raw_manifest,
+    )
+    .unwrap();
+    std::fs::write(
+        bundle_dir.path().join(format!("{asset}.manifest.json.sig")),
+        sig,
+    )
+    .unwrap();
+
+    let install_t0 = Instant::now();
+    let install_report = m
+        .install_persistent_daemon(&direct_sid, Some(bundle_dir.path()))
+        .await
+        .expect("install_persistent_daemon over real SSH/SFTP failed");
+    eprintln!(
+        "=== [Phase B] Verified SFTP Install OK in {:?} ===\n{install_report:#?}",
+        install_t0.elapsed()
+    );
+    assert_eq!(install_report.sha256, sha256);
+
+    let perm_and_ver = exec_fresh_str(
+        &m,
+        &direct_sid,
+        "stat -c '%a' \"$HOME/.tinyssh/sessiond/current/tinyssh-sessiond\"; \
+         \"$HOME/.tinyssh/sessiond/current/tinyssh-sessiond\" version",
+    )
+    .await;
+    eprintln!("=== [Phase B] Remote perm & version ===\n{perm_and_ver}");
+    assert!(perm_and_ver.contains("700"), "binary must be chmod 0700");
+    assert!(
+        perm_and_ver.contains("tinyssh-sessiond 2.0.0"),
+        "remote binary version mismatch"
+    );
+
+    let probe_after = m.probe_persistent_host(&direct_sid).await.unwrap();
+    assert!(
+        probe_after.installed,
+        "probe after install must report installed=true"
+    );
+
+    // -----------------------------------------------------------------------
+    // Phase C: 双持久会话复用单条 SSH bridge + 非侵入 OSC 133 + SGR 彩色 + 运行中实时块
+    // -----------------------------------------------------------------------
+    let (sid1, rep1) = m
+        .open_persistent_session(&human(), &host_id, None, Some("live-g2-s1"))
+        .await
+        .expect("open persistent session 1 failed");
+    let (sid2, rep2) = m
+        .open_persistent_session(&human(), &host_id, None, Some("live-g2-s2"))
+        .await
+        .expect("open persistent session 2 on SAME bridge failed");
+    eprintln!(
+        "=== [Phase C] Opened 2 multiplexed persistent sessions ===\ns1={rep1:?}\ns2={rep2:?}"
+    );
+    assert_ne!(rep1.session_id, rep2.session_id);
+
+    // Wait for non-invasive OSC 133 shell prompt ready in sid1
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    m.send_keys(
+        &human(),
+        sid1.clone(),
+        "printf '\\033[32mLIVE_SGR_COLOR_OK\\033[0m\\n'\r".into(),
+    )
+    .await
+    .unwrap();
+    wait_screen_contains(&m, &sid1, "LIVE_SGR_COLOR_OK", Duration::from_secs(8)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    let blocks = m.read_blocks(&human(), sid1.clone(), 10).await.unwrap();
+    eprintln!(
+        "=== [Phase C] OSC 133 Blocks ({} found) ===\n{blocks:#?}",
+        blocks.len()
+    );
+    let sgr_blk = blocks
+        .iter()
+        .find(|b| b.output.contains("LIVE_SGR_COLOR_OK"))
+        .expect("non-invasive OSC 133 must capture LIVE_SGR_COLOR_OK block");
+    assert!(
+        sgr_blk.command.contains("LIVE_SGR_COLOR_OK"),
+        "non-invasive Bash PS0 OSC 133 must capture exact command (got {:?})",
+        sgr_blk.command
+    );
+    assert!(
+        !sgr_blk.output.contains("root@") && !sgr_blk.output.contains("printf"),
+        "output must not contain prompt or command echo (got {:?})",
+        sgr_blk.output
+    );
+    assert!(
+        !sgr_blk.output.contains('\x1b'),
+        "plain output must strip ANSI"
+    );
+    assert!(
+        sgr_blk
+            .output_ansi
+            .as_deref()
+            .unwrap_or("")
+            .contains("\x1b[32mLIVE_SGR_COLOR_OK\x1b[0m"),
+        "output_ansi must preserve SGR color: {:?}",
+        sgr_blk.output_ansi
+    );
+
+    // Live in-flight running block check (C arrived, D not yet arrived)
+    m.send_keys(
+        &human(),
+        sid1.clone(),
+        "printf '\\033[36mINFLIGHT_STEP_1\\033[0m\\n'; sleep 2; printf 'INFLIGHT_DONE\\n'\r".into(),
+    )
+    .await
+    .unwrap();
+    let mut saw_live = false;
+    for _ in 0..25 {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let cur = m.read_blocks(&human(), sid1.clone(), 10).await.unwrap();
+        if let Some(last) = cur.last() {
+            if last.end.is_none()
+                && last.exit_code.is_none()
+                && last.output.contains("INFLIGHT_STEP_1")
+            {
+                saw_live = true;
+                eprintln!("=== [Phase C] Captured live in-flight block ===\n{last:#?}");
+                break;
+            }
+        }
+    }
+    assert!(
+        saw_live,
+        "must expose live in-flight running block before command completes"
+    );
+    wait_screen_contains(&m, &sid1, "INFLIGHT_DONE", Duration::from_secs(8)).await;
+
+    // -----------------------------------------------------------------------
+    // Phase D: DETACH 远端保活 + 毫秒级自我接管（不等 15s 租约过期）+ A0 热续流
+    // -----------------------------------------------------------------------
+    m.send_keys(
+        &human(),
+        sid1.clone(),
+        "(sleep 1.2 && printf 'DETACH_SURVIVED_A0_MARKER\\n') &\r".into(),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    m.close_session(&human(), sid1.clone())
+        .await
+        .expect("detach sid1 failed");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let reattach_t0 = Instant::now();
+    let (sid1_re, rep1_re) = m
+        .open_persistent_session(
+            &human(),
+            &host_id,
+            Some((&rep1.session_id, &rep1.session_epoch)),
+            Some("live-g2-s1"),
+        )
+        .await
+        .expect("reattach sid1 failed");
+    let reattach_elapsed = reattach_t0.elapsed();
+    eprintln!(
+        "=== [Phase D] A0 Reattach in {:?} ===\n{rep1_re:#?}",
+        reattach_elapsed
+    );
+    assert!(
+        reattach_elapsed < Duration::from_secs(6),
+        "self-takeover must not wait for 15s lease expiry (took {reattach_elapsed:?})"
+    );
+    assert_eq!(rep1_re.quality, PersistentResumeQuality::ExactWarm);
+    wait_screen_contains(
+        &m,
+        &sid1_re,
+        "DETACH_SURVIVED_A0_MARKER",
+        Duration::from_secs(5),
+    )
+    .await;
+
+    // -----------------------------------------------------------------------
+    // Phase E: 真实过夜 Gap（>9 MiB 冲刷 8 MiB 回放环）+ Route B 远端权威快照恢复备用屏 TUI
+    // -----------------------------------------------------------------------
+    let gap_cmd = concat!(
+        "sh -c 'sleep 1; ",
+        "head -c 9500000 /dev/zero | tr \"\\0\" \"X\"; ",
+        "printf \"\\033[?1049h\\033[2J\\033[1;1H=== LIVE_ROUTE_B_TUI_OK ===\\033[3;1HStatus: RUNNING\"; ",
+        "sleep 25' &\r"
+    );
+    m.send_keys(&human(), sid1_re.clone(), gap_cmd.into())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    m.close_session(&human(), sid1_re.clone()).await.unwrap();
+    // Wait for >9 MiB flood to overflow the 8 MiB EventRing and enter alt-screen TUI
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    let gap_t0 = Instant::now();
+    let (sid1_gap, rep_gap) = m
+        .open_persistent_session(
+            &human(),
+            &host_id,
+            Some((&rep1.session_id, &rep1.session_epoch)),
+            Some("live-g2-s1"),
+        )
+        .await
+        .expect("Route B gap reattach failed");
+    eprintln!(
+        "=== [Phase E] Route B Gap Recovery in {:?} ===\n{rep_gap:#?}",
+        gap_t0.elapsed()
+    );
+    assert_eq!(
+        rep_gap.quality,
+        PersistentResumeQuality::RemoteAuthoritativeSnapshot,
+        "overflowing 8 MiB ring must trigger Route B authoritative snapshot"
+    );
+    let tui_snap =
+        wait_screen_contains(&m, &sid1_gap, "LIVE_ROUTE_B_TUI_OK", Duration::from_secs(5)).await;
+    assert!(
+        tui_snap.alt_screen,
+        "Route B snapshot must restore DEC 1049 alt-screen TUI state"
+    );
+
+    // Exit background TUI cleanly
+    m.send_keys(&human(), sid1_gap.clone(), "\x03".into())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    m.send_keys(
+        &human(),
+        sid1_gap.clone(),
+        "printf '\\033[?1049l'; pkill -f 'LIVE_ROUTE_B_TUI_OK' 2>/dev/null || true\r".into(),
+    )
+    .await
+    .unwrap();
+
+    // -----------------------------------------------------------------------
+    // Phase F: 输出洪峰 + Ctrl-C 抢占响应延迟实测（T22）
+    // -----------------------------------------------------------------------
+    m.send_keys(
+        &human(),
+        sid2.clone(),
+        "yes 'FLOOD_LINE_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ'\r".into(),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let ctrlc_t0 = Instant::now();
+    m.send_keys(&human(), sid2.clone(), "\x03".into())
+        .await
+        .unwrap();
+    m.send_keys(
+        &human(),
+        sid2.clone(),
+        "printf 'CTRL_C_STOPPED_OK\\n'\r".into(),
+    )
+    .await
+    .unwrap();
+    wait_screen_contains(&m, &sid2, "CTRL_C_STOPPED_OK", Duration::from_secs(5)).await;
+    let ctrlc_ms = ctrlc_t0.elapsed().as_millis();
+    eprintln!("=== [Phase F] Flood -> Ctrl-C -> Prompt recovery latency: {ctrlc_ms} ms ===");
+    assert!(
+        ctrlc_ms < 2000,
+        "Ctrl-C preemption during flood took too long: {ctrlc_ms} ms"
+    );
+
+    // -----------------------------------------------------------------------
+    // Phase G: 优雅收尾清理远端测试会话 + 核对 ~/.bashrc / ~/.zshrc 零侵入
+    // -----------------------------------------------------------------------
+    let _ = m
+        .send_keys(&human(), sid1_gap.clone(), "exit\r".into())
+        .await;
+    let _ = m.send_keys(&human(), sid2.clone(), "exit\r".into()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let _ = m.close_session(&human(), sid1_gap).await;
+    let _ = m.close_session(&human(), sid2).await;
+
+    let rc_after = exec_fresh_str(&m, &direct_sid, rc_hash_cmd).await;
+    assert_eq!(
+        rc_before, rc_after,
+        "shell startup files MUST remain untouched!\nbefore:\n{rc_before}\nafter:\n{rc_after}"
+    );
+    eprintln!("=== [Phase G] Non-invasive check PASS (~/.bashrc/.zshrc/.profile unchanged) ===");
+
+    let _ = m.close_session(&human(), direct_sid).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "需真实 Linux 服务器与环境变量（免密私钥模式：12 路复用突破 MaxSessions=10 + 真机 vim/htop 断连恢复）"]
+async fn g2_live_maxsessions_multiplex_and_real_tui_vim_htop() {
+    let (addr, user, key_path) = match (
+        env_req("TINYSSH_LIVE_ADDRESS"),
+        env_req("TINYSSH_LIVE_USER"),
+        env_req("TINYSSH_LIVE_SSH_KEY"),
+    ) {
+        (Some(a), Some(u), Some(k)) => (a, u, k),
+        _ => {
+            eprintln!("skip: 需设置 TINYSSH_LIVE_ADDRESS, TINYSSH_LIVE_USER, TINYSSH_LIVE_SSH_KEY");
+            return;
+        }
+    };
+
+    std::env::set_var("TINYSSH_MASTER_KEY", "07".repeat(32));
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = SessionManager::open(&tmp.path().join("mux_test.db")).unwrap();
+    let key_pem = std::fs::read_to_string(&key_path).unwrap();
+    let ident = mgr
+        .create_identity(
+            &human(),
+            IdentityReq::Import {
+                label: "live-mux-key".into(),
+                pem: key_pem,
+                passphrase: env_req("TINYSSH_LIVE_KEY_PASSPHRASE"),
+            },
+        )
+        .await
+        .unwrap();
+    let port: u16 = env_req("TINYSSH_LIVE_PORT")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(22);
+    let host_id = mgr
+        .upsert_host(
+            &human(),
+            HostDraft {
+                id: None,
+                name: "live-g2-mux".into(),
+                address: addr,
+                port: Some(port),
+                username: user,
+                auth: AuthDraft::Key {
+                    identity_id: ident.id,
+                },
+                tags: vec![],
+                charset: Charset::Utf8,
+                shell_integration: Some(true),
+                jump_host_id: None,
+                startup_command: None,
+            },
+        )
+        .await
+        .unwrap();
+    let mgr_tofu = mgr.clone();
+    tokio::spawn(async move {
+        let mut rx = mgr_tofu.center.hk_tx.subscribe();
+        while let Ok(hk) = rx.recv().await {
+            let _ = mgr_tofu.decide_host_key(&human(), &hk.id, true).await;
+        }
+    });
+
+    // 1. Open 12 concurrent persistent sessions on a host with sshd MaxSessions=10
+    //    (all 12 multiplex through 1 single SSH exec bridge!).
+    let t0 = Instant::now();
+    let mut opened = Vec::with_capacity(12);
+    for i in 0..12 {
+        let (sid, rep) = mgr
+            .open_persistent_session(&human(), &host_id, None, Some(&format!("mux-{i}")))
+            .await
+            .unwrap_or_else(|e| {
+                panic!("failed opening multiplexed persistent session #{i}: {e:?}")
+            });
+        opened.push((sid, rep));
+    }
+    eprintln!(
+        "=== [Mux] Opened 12 concurrent persistent sessions over 1 bridge in {:?} (exceeding sshd MaxSessions=10) ===",
+        t0.elapsed()
+    );
+
+    // 2. Real `vim` TUI detach + Route B/A0 reattach test on session #0
+    let (vim_sid, vim_rep) = opened[0].clone();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    mgr.send_keys(&human(), vim_sid.clone(), "vim -u NONE -n\r".into())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    mgr.send_keys(
+        &human(),
+        vim_sid.clone(),
+        "iVIM_PERSISTENT_G2_SURVIVED\x1b".into(),
+    )
+    .await
+    .unwrap();
+    wait_screen_contains(
+        &mgr,
+        &vim_sid,
+        "VIM_PERSISTENT_G2_SURVIVED",
+        Duration::from_secs(5),
+    )
+    .await;
+
+    // Detach while vim is open, wait 1.5s, reattach and confirm vim buffer + alt-screen survived
+    mgr.close_session(&human(), vim_sid.clone()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let vim_re_t0 = Instant::now();
+    let (vim_sid_re, vim_rep_re) = mgr
+        .open_persistent_session(
+            &human(),
+            &host_id,
+            Some((&vim_rep.session_id, &vim_rep.session_epoch)),
+            Some("mux-0"),
+        )
+        .await
+        .expect("reattach vim session failed");
+    let vim_snap = wait_screen_contains(
+        &mgr,
+        &vim_sid_re,
+        "VIM_PERSISTENT_G2_SURVIVED",
+        Duration::from_secs(5),
+    )
+    .await;
+    eprintln!(
+        "=== [Real vim TUI] Reattached in {:?}, quality={:?}, alt_screen={} ===",
+        vim_re_t0.elapsed(),
+        vim_rep_re.quality,
+        vim_snap.alt_screen
+    );
+    assert!(
+        vim_snap.alt_screen,
+        "real vim must restore in alt_screen=true"
+    );
+    // Quit vim cleanly
+    mgr.send_keys(&human(), vim_sid_re.clone(), ":q!\r".into())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    opened[0].0 = vim_sid_re;
+
+    // 3. Real `htop` TUI detach + reattach test on session #1
+    let (htop_sid, htop_rep) = opened[1].clone();
+    mgr.send_keys(&human(), htop_sid.clone(), "htop\r".into())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    mgr.close_session(&human(), htop_sid.clone()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let htop_re_t0 = Instant::now();
+    let (htop_sid_re, htop_rep_re) = mgr
+        .open_persistent_session(
+            &human(),
+            &host_id,
+            Some((&htop_rep.session_id, &htop_rep.session_epoch)),
+            Some("mux-1"),
+        )
+        .await
+        .expect("reattach htop session failed");
+    let htop_snap =
+        wait_screen_contains(&mgr, &htop_sid_re, "Tasks:", Duration::from_secs(5)).await;
+    eprintln!(
+        "=== [Real htop TUI] Reattached in {:?}, quality={:?}, alt_screen={} ===",
+        htop_re_t0.elapsed(),
+        htop_rep_re.quality,
+        htop_snap.alt_screen
+    );
+    assert!(
+        htop_snap.alt_screen,
+        "real htop must restore in alt_screen=true"
+    );
+    mgr.send_keys(&human(), htop_sid_re.clone(), "q".into())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    opened[1].0 = htop_sid_re;
+
+    // 4. Cleanly exit all 12 remote shells so zero test processes linger on server
+    for (sid, _) in &opened {
+        let _ = mgr.send_keys(&human(), sid.clone(), "exit\r".into()).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for (sid, _) in opened {
+        let _ = mgr.close_session(&human(), sid).await;
+    }
+}

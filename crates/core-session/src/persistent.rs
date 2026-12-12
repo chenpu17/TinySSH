@@ -355,6 +355,12 @@ impl ReliableScreenConsumer {
                     vt_buf.extend_from_slice(&chunk.data);
                     expected_chunk_index += 1;
                 }
+                StreamEvent::Data { .. }
+                | StreamEvent::ResizeEvent { .. }
+                | StreamEvent::ReplayGap(_)
+                | StreamEvent::ReplayBegin(_)
+                | StreamEvent::ReplayEnd(_)
+                    if expected_chunk_index == 0 => {}
                 _ => {
                     return Err(ClientError::UnexpectedResponse(
                         "unexpected stream event while collecting SNAPSHOT_CHUNK",
