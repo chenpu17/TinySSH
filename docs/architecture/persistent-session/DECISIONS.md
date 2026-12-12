@@ -96,3 +96,11 @@
 当前仍需维护者确认：Beta 冷恢复最低矩阵、本地内容检查点默认和保留期限、G2 签名可信根/轮换、M0 测试主机授权、产品发布版本。协议数字和具体 schema 在 GF 评审后冻结；不因文档合入 main 即宣称生产就绪。
 
 后续记录格式：日期 | 决策 ID | 状态（Accepted/Experiment/Rejected/Superseded） | 依据（源码/测试/专家意见） | 责任人 | 关联 PR | 下一门禁。设计变更先更新相应权威文档；保留历史与不兼容原因，避免多个文档成为重复真源。
+
+## 5. Phase 1（GF / G0 / M1 / M2）实测证据与 G1 收敛结论
+
+| 日期 | 决策 ID | 状态 | 实测依据（`feat/v2.0`，macOS arm64 本地独立验证） | 下一门禁 |
+|---|---|---|---|---|
+| 2026-12-12 | D04 / D13 / D14 / D15 | Accepted (GF) | `crates/remote-protocol` 零 UI/vault/tokio/桌面依赖实现全量 35 种帧类型（`0x01`–`0x23`）、`TSSESS02` stdin nonce + ≤8 KiB stdout 对齐、`len∈[16,65584]`、严格 JSON 重复 key（含 `\uXXXX` 转义）/深度/数组/字符串/canonical u64 校验；12/12 套件通过（含 golden vectors、T26 负例及 3,000 次固定种子 `0x5453534553530002` 故障注入） | M3 接入 |
+| 2026-12-12 | D02 / D11 / D12 | Accepted (G0/M1) | `crates/remote-daemon`（`tinyssh-sessiond`）通过 6/6 集成测试：真实 `/bin/sh` PTY 在 bridge `SIGKILL` 后以同 `(session_id, session_epoch)` 存活并精确续流（含变量、`stty size` resize、Ctrl-C 作业控制、`TERMINATE`/`EXIT`）；4 KiB `.bashrc` 噪声对齐成功、9 KiB 超限明确失败；0700/0600 私有目录 + symlink/0755 拒绝 + `getpeereid`/`SO_PEERCRED` 校验；`takeover_token` 自我接管秒级撤销旧流 vs 跨客户端 `WriterBusy`；5 流多路复用与 `credit=0` 静音不断连。（注：真实 Linux x86_64/aarch64 musl 交叉产物与真机 sshd/logind 矩阵留待 M4/CI 补齐） | M4 Linux 真机复验 |
+| 2026-12-12 | D06 / D07 | **Accepted (G1 收敛为 A0 + Route B)** | `remote-daemon --features remote-screen`（`alacritty_terminal` 轻量 headless 状态 + alt-screen 进入前主屏快照）实测：**① 体积**：strip 后 `tinyssh-sessiond` 无 B = `1,788,552 B`（1.71 MiB），含真实启用 B = `2,007,464 B`（1.91 MiB），**增量仅 +218.9 KiB**（远低于 ≤5 MiB 门槛）；**② 吞吐**：9 MiB 彩色 ANSI 洪峰解析 **96.0 MiB/s**（93.79 ms）；**③ 快照体积**：双缓冲完整 VT 重同步流仅 **522 B**（稳落单帧 ≤64 KiB）；**④ 过夜 >8 MiB Gap TUI 恢复**：A1+A2 网格匹配 **0%**，Route B 备用屏/光标/模式 **100%** 且退出 TUI 后主屏 **100%** 还原；**⑤ T22 弱网 1 Mbps/100ms Ctrl-C 止停**：固定 4 MiB 窗 ~33.6s vs 自适应 credit 窗（31.25 KiB）**350 ms**。据此 G1 拍板收敛为 **A0 热续流 + Route B 远端权威快照**，M3 不再背负 A1 本地内容持久化与 A2 模式跟踪两套状态机 | Phase 2（M3 接入） |

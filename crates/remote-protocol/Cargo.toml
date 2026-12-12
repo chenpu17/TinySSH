@@ -1,0 +1,16 @@
+[package]
+name = "remote-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Wire protocol v2, framing, strict JSON codec, flow control, and deterministic reference state machines for TinySSH persistent sessions."
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+rand = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
+zeroize = { workspace = true }

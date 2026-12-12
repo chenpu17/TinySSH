@@ -1,0 +1,516 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use remote_protocol::frame::{FrameDecoder, InputPayload, RawFrame};
+use remote_protocol::id::{CanonicalU64, Cursor, Geometry, Id128, TakeoverToken};
+use remote_protocol::messages::*;
+use remote_protocol::preface::{negotiate_major, AlignStatus, BoundedPrefixAligner, ClientPreface};
+use remote_protocol::{
+    MAX_PREFACE_PREFIX_SCAN, MAX_SUPPORTED_MAJOR, MIN_SUPPORTED_MAJOR, ProtocolError,
+};
+use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{mpsc, oneshot, Mutex};
+
+#[derive(Debug, Error)]
+pub enum ClientError {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("protocol error: {0}")]
+    Protocol(#[from] ProtocolError),
+
+    #[error("handshake timed out")]
+    HandshakeTimeout,
+
+    #[error("remote wire error ({:?}): {}", .0.code, .0.detail)]
+    Remote(ErrorPayload),
+
+    #[error("bridge closed")]
+    Closed,
+
+    #[error("unexpected response frame: {0}")]
+    UnexpectedResponse(&'static str),
+}
+
+/// Async event delivered on a logical attached stream.
+#[derive(Debug, Clone)]
+pub enum StreamEvent {
+    ReplayBegin(ReplayBegin),
+    Data {
+        payload: remote_protocol::frame::DataPayload,
+        encoded_frame_len: usize,
+    },
+    ResizeEvent {
+        payload: ResizeEvent,
+        encoded_frame_len: usize,
+    },
+    ReplayEnd(ReplayEnd),
+    ReplayGap(ReplayGap),
+    Revoked(Revoked),
+    Exit(Exit),
+    Error(ErrorPayload),
+}
+
+struct PendingMap {
+    requests: HashMap<u64, oneshot::Sender<Result<Message, ClientError>>>,
+    streams: HashMap<u32, mpsc::UnboundedSender<StreamEvent>>,
+}
+
+/// Reusable async persistent-session client mux over any `AsyncRead + AsyncWrite` byte stream.
+///
+/// Zero UI, vault, or desktop assumptions — directly reusable by desktop, CLI harness,
+/// and Batch-2 Android clients.
+pub struct BridgeClient {
+    hello_ok: HelloOk,
+    skipped_prefix_bytes: usize,
+    next_req_id: AtomicU64,
+    next_stream_id: AtomicU32,
+    tx_out: mpsc::UnboundedSender<RawFrame>,
+    pending: Arc<Mutex<PendingMap>>,
+}
+
+impl BridgeClient {
+    /// Perform the `TSSESS02` nonce-aligned preface handshake (surviving up to 8 KiB
+    /// of remote `.bashrc`/`.zshenv` stdout noise) followed by `HELLO`/`HELLO_OK`.
+    pub async fn connect<R, W>(
+        mut reader: R,
+        mut writer: W,
+        timeout: Duration,
+    ) -> Result<Self, ClientError>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let client_preface = ClientPreface::default_random();
+        let preface_bytes = client_preface.encode()?;
+        writer.write_all(&preface_bytes).await?;
+        writer.flush().await?;
+
+        let mut aligner =
+            BoundedPrefixAligner::with_limit(client_preface.nonce, MAX_PREFACE_PREFIX_SCAN);
+        let mut buf = [0u8; 4096];
+
+        let (server_preface, skipped_prefix_bytes, trailing) = tokio::time::timeout(timeout, async {
+            loop {
+                let n = reader.read(&mut buf).await?;
+                if n == 0 {
+                    return Err(ClientError::Protocol(ProtocolError::PrefaceTruncated));
+                }
+                match aligner.feed(&buf[..n])? {
+                    AlignStatus::NeedMore => continue,
+                    AlignStatus::Aligned {
+                        preface,
+                        skipped_prefix_bytes,
+                        trailing_bytes,
+                    } => return Ok((preface, skipped_prefix_bytes, trailing_bytes)),
+                }
+            }
+        })
+        .await
+        .map_err(|_| ClientError::HandshakeTimeout)??;
+
+        let major = negotiate_major(
+            MIN_SUPPORTED_MAJOR,
+            MAX_SUPPORTED_MAJOR,
+            server_preface.min_major,
+            server_preface.max_major,
+        )?;
+
+        let (tx_out, mut rx_out) = mpsc::unbounded_channel::<RawFrame>();
+        let pending = Arc::new(Mutex::new(PendingMap {
+            requests: HashMap::new(),
+            streams: HashMap::new(),
+        }));
+
+        // Writer task
+        tokio::spawn(async move {
+            while let Some(frame) = rx_out.recv().await {
+                if let Ok(bytes) = frame.encode() {
+                    if writer.write_all(&bytes).await.is_err() {
+                        break;
+                    }
+                    if writer.flush().await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+
+        // Reader / demux task
+        let pending_reader = Arc::clone(&pending);
+        tokio::spawn(async move {
+            let mut decoder = FrameDecoder::new();
+            if !trailing.is_empty() && decoder.push(&trailing).is_err() {
+                fail_all(&pending_reader).await;
+                return;
+            }
+            dispatch_ready_frames(&mut decoder, &pending_reader).await;
+
+            let mut rbuf = vec![0u8; 32 * 1024];
+            loop {
+                match reader.read(&mut rbuf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if decoder.push(&rbuf[..n]).is_err() {
+                            break;
+                        }
+                        dispatch_ready_frames(&mut decoder, &pending_reader).await;
+                    }
+                }
+            }
+            fail_all(&pending_reader).await;
+        });
+
+        let client = Self {
+            hello_ok: HelloOk {
+                major,
+                caps: vec![],
+                bridge_id: Id128::ZERO,
+                daemon_instance: Id128::ZERO,
+                limits: NegotiatedLimits::default(),
+            },
+            skipped_prefix_bytes,
+            next_req_id: AtomicU64::new(1),
+            next_stream_id: AtomicU32::new(1),
+            tx_out,
+            pending,
+        };
+
+        let hello_ok = match client
+            .request(
+                0,
+                Message::Hello(Hello {
+                    major,
+                    caps: REQUIRED_CAPS.iter().map(|s| s.to_string()).collect(),
+                }),
+            )
+            .await?
+        {
+            Message::HelloOk(ok) => ok,
+            other => return Err(ClientError::UnexpectedResponse(other.kind().as_str())),
+        };
+
+        Ok(Self { hello_ok, ..client })
+    }
+
+    pub fn hello_ok(&self) -> &HelloOk {
+        &self.hello_ok
+    }
+
+    pub fn skipped_prefix_bytes(&self) -> usize {
+        self.skipped_prefix_bytes
+    }
+
+    async fn request(&self, stream_id: u32, msg: Message) -> Result<Message, ClientError> {
+        let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
+        let frame = msg.to_raw_frame(stream_id, req_id)?;
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut guard = self.pending.lock().await;
+            guard.requests.insert(req_id, tx);
+        }
+        self.tx_out.send(frame).map_err(|_| ClientError::Closed)?;
+        match rx.await {
+            Ok(Ok(Message::Error(err))) => Err(ClientError::Remote(err)),
+            Ok(Ok(m)) => Ok(m),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(ClientError::Closed),
+        }
+    }
+
+    fn send_async(&self, stream_id: u32, msg: Message) -> Result<(), ClientError> {
+        let frame = msg.to_raw_frame(stream_id, 0)?;
+        self.tx_out.send(frame).map_err(|_| ClientError::Closed)?;
+        Ok(())
+    }
+
+    pub async fn ping(&self) -> Result<Id128, ClientError> {
+        let nonce = Id128::random();
+        match self.request(0, Message::Ping(Ping { nonce })).await? {
+            Message::Pong(p) => Ok(p.nonce),
+            other => Err(ClientError::UnexpectedResponse(other.kind().as_str())),
+        }
+    }
+
+    pub async fn list(&self) -> Result<Sessions, ClientError> {
+        match self.request(0, Message::List(List {})).await? {
+            Message::Sessions(s) => Ok(s),
+            other => Err(ClientError::UnexpectedResponse(other.kind().as_str())),
+        }
+    }
+
+    pub async fn create(
+        &self,
+        op_id: Id128,
+        name: impl Into<String>,
+        geometry: Geometry,
+        terminal_profile: TerminalProfile,
+    ) -> Result<Created, ClientError> {
+        match self
+            .request(
+                0,
+                Message::Create(Create {
+                    op_id,
+                    name: name.into(),
+                    cols: geometry.cols,
+                    rows: geometry.rows,
+                    terminal_profile,
+                }),
+            )
+            .await?
+        {
+            Message::Created(c) => Ok(c),
+            other => Err(ClientError::UnexpectedResponse(other.kind().as_str())),
+        }
+    }
+
+    pub async fn attach(
+        &self,
+        req: Attach,
+    ) -> Result<(u32, Attached, mpsc::UnboundedReceiver<StreamEvent>), ClientError> {
+        let stream_id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
+        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        {
+            let mut guard = self.pending.lock().await;
+            guard.streams.insert(stream_id, ev_tx);
+        }
+        match self.request(stream_id, Message::Attach(req)).await {
+            Ok(Message::Attached(att)) => Ok((stream_id, att, ev_rx)),
+            Ok(other) => {
+                self.pending.lock().await.streams.remove(&stream_id);
+                Err(ClientError::UnexpectedResponse(other.kind().as_str()))
+            }
+            Err(e) => {
+                self.pending.lock().await.streams.remove(&stream_id);
+                Err(e)
+            }
+        }
+    }
+
+    pub fn send_credit(
+        &self,
+        stream_id: u32,
+        attachment_id: Id128,
+        credit_total: u64,
+    ) -> Result<(), ClientError> {
+        self.send_async(
+            stream_id,
+            Message::StreamCredit(StreamCredit {
+                attachment_id,
+                credit_total: CanonicalU64(credit_total),
+            }),
+        )
+    }
+
+    pub fn send_ack(
+        &self,
+        stream_id: u32,
+        attachment_id: Id128,
+        applied_cursor: Cursor,
+    ) -> Result<(), ClientError> {
+        self.send_async(
+            stream_id,
+            Message::OutputAck(OutputAck {
+                attachment_id,
+                applied_cursor,
+            }),
+        )
+    }
+
+    pub async fn acquire_writer(
+        &self,
+        stream_id: u32,
+        attachment_id: Id128,
+        prev_control_epoch: Option<u64>,
+        takeover_token: Option<TakeoverToken>,
+    ) -> Result<Lease, ClientError> {
+        match self
+            .request(
+                stream_id,
+                Message::AcquireWriter(AcquireWriter {
+                    attachment_id,
+                    prev_control_epoch: prev_control_epoch.map(CanonicalU64),
+                    takeover_token,
+                }),
+            )
+            .await?
+        {
+            Message::Lease(l) => Ok(l),
+            other => Err(ClientError::UnexpectedResponse(other.kind().as_str())),
+        }
+    }
+
+    pub async fn renew_writer(
+        &self,
+        stream_id: u32,
+        attachment_id: Id128,
+        control_epoch: u64,
+    ) -> Result<Renewed, ClientError> {
+        match self
+            .request(
+                stream_id,
+                Message::RenewWriter(RenewWriter {
+                    attachment_id,
+                    control_epoch: CanonicalU64(control_epoch),
+                }),
+            )
+            .await?
+        {
+            Message::Renewed(r) => Ok(r),
+            other => Err(ClientError::UnexpectedResponse(other.kind().as_str())),
+        }
+    }
+
+    pub async fn release_writer(
+        &self,
+        stream_id: u32,
+        attachment_id: Id128,
+        control_epoch: u64,
+    ) -> Result<Revoked, ClientError> {
+        match self
+            .request(
+                stream_id,
+                Message::ReleaseWriter(ReleaseWriter {
+                    attachment_id,
+                    control_epoch: CanonicalU64(control_epoch),
+                }),
+            )
+            .await?
+        {
+            Message::Revoked(r) => Ok(r),
+            other => Err(ClientError::UnexpectedResponse(other.kind().as_str())),
+        }
+    }
+
+    pub async fn send_input(
+        &self,
+        stream_id: u32,
+        attachment_id: Id128,
+        control_epoch: u64,
+        input_id: u64,
+        data: Vec<u8>,
+    ) -> Result<InputResult, ClientError> {
+        match self
+            .request(
+                stream_id,
+                Message::Input(InputPayload {
+                    attachment_id,
+                    control_epoch,
+                    input_id,
+                    data,
+                }),
+            )
+            .await?
+        {
+            Message::InputResult(r) => Ok(r),
+            other => Err(ClientError::UnexpectedResponse(other.kind().as_str())),
+        }
+    }
+
+    pub async fn resize(
+        &self,
+        stream_id: u32,
+        attachment_id: Id128,
+        control_epoch: u64,
+        geometry: Geometry,
+    ) -> Result<Resized, ClientError> {
+        match self
+            .request(
+                stream_id,
+                Message::Resize(Resize {
+                    attachment_id,
+                    control_epoch: CanonicalU64(control_epoch),
+                    cols: geometry.cols,
+                    rows: geometry.rows,
+                }),
+            )
+            .await?
+        {
+            Message::Resized(r) => Ok(r),
+            other => Err(ClientError::UnexpectedResponse(other.kind().as_str())),
+        }
+    }
+
+    pub async fn detach(&self, stream_id: u32, attachment_id: Id128) -> Result<Detached, ClientError> {
+        let res = match self
+            .request(stream_id, Message::Detach(Detach { attachment_id }))
+            .await?
+        {
+            Message::Detached(d) => Ok(d),
+            other => Err(ClientError::UnexpectedResponse(other.kind().as_str())),
+        };
+        self.pending.lock().await.streams.remove(&stream_id);
+        res
+    }
+
+    pub async fn terminate(&self, req: Terminate) -> Result<TerminateResult, ClientError> {
+        match self.request(0, Message::Terminate(req)).await? {
+            Message::TerminateResult(r) => Ok(r),
+            other => Err(ClientError::UnexpectedResponse(other.kind().as_str())),
+        }
+    }
+
+    pub async fn query_op(&self, op_id: Id128) -> Result<OpResult, ClientError> {
+        match self.request(0, Message::QueryOp(QueryOp { op_id })).await? {
+            Message::OpResult(r) => Ok(r),
+            other => Err(ClientError::UnexpectedResponse(other.kind().as_str())),
+        }
+    }
+}
+
+async fn dispatch_ready_frames(decoder: &mut FrameDecoder, pending: &Arc<Mutex<PendingMap>>) {
+    while let Some(raw) = decoder.next_frame() {
+        let encoded_len = raw.encoded_len();
+        let sid = raw.header.stream_id;
+        let rid = raw.header.request_id;
+        let Ok(msg) = Message::from_raw_frame(&raw) else {
+            break;
+        };
+
+        if rid != 0 {
+            let tx = pending.lock().await.requests.remove(&rid);
+            if let Some(tx) = tx {
+                let _ = tx.send(Ok(msg));
+            }
+            continue;
+        }
+
+        // Async event (request_id == 0)
+        if sid > 0 {
+            let ev = match msg {
+                Message::ReplayBegin(m) => Some(StreamEvent::ReplayBegin(m)),
+                Message::Data(payload) => Some(StreamEvent::Data {
+                    payload,
+                    encoded_frame_len: encoded_len,
+                }),
+                Message::ResizeEvent(payload) => Some(StreamEvent::ResizeEvent {
+                    payload,
+                    encoded_frame_len: encoded_len,
+                }),
+                Message::ReplayEnd(m) => Some(StreamEvent::ReplayEnd(m)),
+                Message::ReplayGap(m) => Some(StreamEvent::ReplayGap(m)),
+                Message::Revoked(m) => Some(StreamEvent::Revoked(m)),
+                Message::Exit(m) => Some(StreamEvent::Exit(m)),
+                Message::Error(m) => Some(StreamEvent::Error(m)),
+                _ => None,
+            };
+            if let Some(ev) = ev {
+                let guard = pending.lock().await;
+                if let Some(tx) = guard.streams.get(&sid) {
+                    let _ = tx.send(ev);
+                }
+            }
+        }
+    }
+}
+
+async fn fail_all(pending: &Arc<Mutex<PendingMap>>) {
+    let mut guard = pending.lock().await;
+    for (_, tx) in guard.requests.drain() {
+        let _ = tx.send(Err(ClientError::Closed));
+    }
+    guard.streams.clear();
+}
