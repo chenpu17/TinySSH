@@ -10,7 +10,7 @@
 
 ~~~mermaid
 flowchart TB
-  U[原有 UI / IPC / MCP] --> C[SessionManager 与现有审批]
+  U[UI / Tauri IPC（双态流式与经典终端）] --> C[SessionManager 与人类安全护栏]
   C --> D[Direct 与 tmux 既有路径]
   C --> P[PersistentSessionAdapter]
   D --> S[现有 SSH 传输]
@@ -147,7 +147,7 @@ flowchart LR
 | 模块 | 变更边界 |
 |---|---|
 | transport-ssh | 无 PTY 双向 exec 读写/EOF/status、连接能力与 Bridge 生命周期、bridge 专用有界 `russh` 通道窗口 |
-| core-session/session-api | RemoteSessionRef、能力、resume outcome、可靠消费、detach/terminate、保留 Human/Agent admission |
+| core-session/session-api | RemoteSessionRef、能力、resume outcome、可靠消费、detach/terminate、对接 2.0 拆分后的 `SessionBackend` 与人类安全护栏 |
 | term-core / UI checkpoint | A1/A2 的必要扩展以实验为准；可靠 core 与 UI resync 独立，不直接给所有旧模式改 wire |
 | vault/workspace | 版本化结构与可选加密内容，恢复失败保留身份；迁移原子、旧设置兼容 |
 | src-tauri/UI | 安装/管理/恢复状态，新增命令与 wire/demo 同步；无助手路径零副作用 |

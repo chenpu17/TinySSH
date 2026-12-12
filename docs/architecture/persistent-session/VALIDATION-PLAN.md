@@ -32,7 +32,7 @@ A = TinySSH Direct；B1 = 默认 tmux；B2 = 合理优化 tmux（实际版本、
 | T16 | 错签名/hash、畸形帧、symlink、并发安装/socket | 安全拒绝、无越权覆盖、fuzz 与负例通过 |
 | T17 | 新旧版本（`N` 连 `N-1` 及超窗口）、活任务升级、`current` 指针切换、卸载/CREATE 竞态 | 兼容窗口内无缝接入、超窗口不杀活任务并明确引导；原子回滚与结果对账 |
 | T18 | daemon/holder crash、OOM、服务器重启/身份变化 | 原身份 Lost/Unknown 准确，不新建冒充恢复 |
-| T19 | SFTP/fresh/forward/监控/既有 Human-Agent 策略、混合主机 | 原功能及默认路径无回归，无跨身份复用 |
+| T19 | SFTP/fresh/forward/监控/人类高危粘贴护栏、混合主机 | 原功能及默认路径无回归，无跨身份复用 |
 | T20 | 24h/168h 长稳 | 资源增长、错误分类、续流/恢复/终止统计，零错投误杀 |
 | T21 | MaxSessions=1/2/10，1/10/50 持久流 | 核验 SSH 实际 session channel 数；同上下文默认 1 bridge；其他通道受限时如实排队/失败，不绕过策略 |
 | T22 | 一流高吞吐（0.1/1/5 MiB/s 候选）+ 另 4/49 流交互 + **低带宽 1 Mbps/100ms 洪峰 Ctrl-C 停止** | 测每流 P95/P99、自适应 credit 与 `russh` 窗口、控制帧延迟，及 **`cat 大文件 → Ctrl-C → 画面停止且新提示符可见` 时延**；与 A/B2 对比 |
