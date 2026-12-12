@@ -45,42 +45,88 @@ function sgrFgClass(code: number): string | null {
 
 // eslint-disable-next-line no-control-regex
 const ANSI_SGR_RE = /\x1b\[([0-9;]*)m/g;
-const URL_RE = /\bhttps?:\/\/[^\s<>"'`)\]]+/g;
+// Single-pass matcher: URLs first (highest priority), then Unix/home file paths (e.g. /var/log/nginx/error.log:42 or ~/app/main.rs).
+const ENTITY_RE =
+  /(\bhttps?:\/\/[^\s<>"'`)\]]+)|((?:^|[\s"'(\[:=])((?:~\/|\/(?:[a-zA-Z0-9._-]+\/)+)[a-zA-Z0-9._+-]+(?::\d+(?::\d+)?)?))/g;
 
-function renderTextWithLinks(
+function stripLineColSuffix(rawPath: string): string {
+  return rawPath.replace(/:\d+(?::\d+)?$/, "");
+}
+
+function renderTextWithEntities(
   text: string,
   keyPrefix: string,
   onOpenUrl?: (url: string) => void,
+  onOpenPath?: (path: string) => void,
 ): ReactNode {
-  if (!text.includes("http://") && !text.includes("https://")) {
+  const maybeUrl = text.includes("http://") || text.includes("https://");
+  const maybePath = Boolean(onOpenPath) && (text.includes("/") || text.includes("~/"));
+  if (!maybeUrl && !maybePath) {
     return text;
   }
   const parts: ReactNode[] = [];
   let last = 0;
-  URL_RE.lastIndex = 0;
+  ENTITY_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   let idx = 0;
-  while ((m = URL_RE.exec(text)) !== null) {
-    if (m.index > last) {
-      parts.push(text.slice(last, m.index));
+  while ((m = ENTITY_RE.exec(text)) !== null) {
+    if (m[1]) {
+      // URL match
+      if (m.index > last) {
+        parts.push(text.slice(last, m.index));
+      }
+      const url = m[1];
+      parts.push(
+        <a
+          key={`${keyPrefix}-u-${idx++}`}
+          href={url}
+          className="sc-link"
+          rel="noreferrer"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onOpenUrl?.(url);
+          }}
+        >
+          {url}
+        </a>,
+      );
+      last = m.index + url.length;
+    } else if (m[3] && onOpenPath) {
+      const fullMatch = m[2];
+      const rawPath = m[3];
+      const cleanPath = stripLineColSuffix(rawPath);
+      // Skip device nodes (/dev/...) and trivial two-char matches
+      if (cleanPath.startsWith("/dev/") || cleanPath.length < 4) {
+        continue;
+      }
+      const prefixLen = fullMatch.length - rawPath.length;
+      const pathStart = m.index + prefixLen;
+      if (pathStart > last) {
+        parts.push(text.slice(last, pathStart));
+      }
+      parts.push(
+        <button
+          key={`${keyPrefix}-p-${idx++}`}
+          type="button"
+          className="sc-path-link"
+          data-testid="sc-path-link"
+          data-path={cleanPath}
+          title={`在 SFTP 面板定位 ${cleanPath}`}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onOpenPath(cleanPath);
+          }}
+        >
+          {rawPath}
+        </button>,
+      );
+      last = pathStart + rawPath.length;
     }
-    const url = m[0];
-    parts.push(
-      <a
-        key={`${keyPrefix}-u-${idx++}`}
-        href={url}
-        className="sc-link"
-        rel="noreferrer"
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          onOpenUrl?.(url);
-        }}
-      >
-        {url}
-      </a>,
-    );
-    last = m.index + url.length;
+  }
+  if (parts.length === 0) {
+    return text;
   }
   if (last < text.length) {
     parts.push(text.slice(last));
@@ -89,17 +135,18 @@ function renderTextWithLinks(
 }
 
 /**
- * Render terminal command output with lightweight ANSI SGR styling + clickable URLs,
+ * Render terminal command output with lightweight ANSI SGR styling + clickable URLs & SFTP file paths,
  * using 100% semantic theme CSS classes so all 18 themes & E-Ink stay WCAG 4.5:1 compliant.
  */
 export function renderAnsiOutput(
   raw: string,
   onOpenUrl?: (url: string) => void,
+  onOpenPath?: (path: string) => void,
 ): ReactNode {
   const normalized = raw.replace(/\r\n/g, "\n").replace(/\n$/, "");
-  // Fast path: no ESC sequences at all -> just linkify URLs.
+  // Fast path: no ESC sequences at all -> linkify URLs & file paths directly.
   if (!normalized.includes("\x1b[")) {
-    return renderTextWithLinks(normalized, "plain", onOpenUrl);
+    return renderTextWithEntities(normalized, "plain", onOpenUrl, onOpenPath);
   }
 
   const out: ReactNode[] = [];
@@ -117,7 +164,7 @@ export function renderAnsiOutput(
     if (style.italic) classes.push("sc-ansi-italic");
     if (style.underline) classes.push("sc-ansi-ul");
     if (style.fg) classes.push(style.fg);
-    const content = renderTextWithLinks(chunk, `s${segIdx}`, onOpenUrl);
+    const content = renderTextWithEntities(chunk, `s${segIdx}`, onOpenUrl, onOpenPath);
     if (classes.length === 0) {
       out.push(<span key={segIdx++}>{content}</span>);
     } else {

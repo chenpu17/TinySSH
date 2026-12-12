@@ -93,7 +93,97 @@ module.exports = {
     const clearedAfterEnter = await page.inputValue(inputSel);
     ck.check("Composer 按 Enter 执行后自动清空草稿", clearedAfterEnter === "", clearedAfterEnter);
 
-    // 7. 危险命令（shutdown -h now）经 Composer 提交触发人类粘贴安全护栏
+    // 7. Composer Ctrl+R 历史模糊搜索（子序列匹配 + Enter 填入草稿）
+    await page.click(inputSel);
+    await page.keyboard.press("Control+r");
+    await page.waitForTimeout(250);
+    const histOpen = await page.evaluate(
+      () => document.querySelector('[data-testid="stream-history-popover"]') !== null,
+    );
+    ck.check("Composer 按 Ctrl+R 弹出历史命令模糊搜索浮层", histOpen, "");
+    await page.keyboard.type("ngnx");
+    await page.waitForTimeout(200);
+    const histMatches = await page.evaluate(() =>
+      [...document.querySelectorAll('[data-testid="stream-history-item"]')].map((el) => el.textContent?.trim() ?? ""),
+    );
+    ck.check(
+      "Ctrl+R 支持子序列模糊匹配历史命令（ngnx → nginx 相关命令）",
+      histMatches.length >= 1 && histMatches.some((x) => x.includes("nginx")),
+      JSON.stringify(histMatches),
+    );
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(200);
+    const filledFromHist = await page.inputValue(inputSel);
+    ck.check(
+      "Ctrl+R 按 Enter 将命中历史命令填入 Composer 草稿",
+      filledFromHist.includes("nginx"),
+      filledFromHist,
+    );
+
+    // 7b. 回合卡片内文件路径可点击并直达 SFTP 文件面板定位
+    const pathButtons = await page.evaluate(() =>
+      [...document.querySelectorAll('[data-testid="sc-path-link"]')].map((el) => el.getAttribute("data-path")),
+    );
+    ck.check(
+      "回合输出中的 Unix 文件路径渲染为可点击定位按钮",
+      pathButtons.includes("/var/log") || pathButtons.includes("/var/lib/docker"),
+      JSON.stringify(pathButtons),
+    );
+    await page.click('[data-testid="sc-path-link"][data-path="/var/log"]');
+    await page.waitForTimeout(450);
+    const sftpOpened = await page.evaluate(() => ({
+      crumbs: document.querySelector('[data-testid="sftp-crumbs"]')?.getAttribute("title") ?? null,
+      listPresent: document.querySelector('[data-testid="sftp-list"]') !== null,
+      uploadPresent: document.querySelector('[data-testid="sftp-upload-btn"]') !== null,
+    }));
+    ck.check(
+      "点击回合内路径打开右侧 SFTP 文件面板并触发目录定位",
+      sftpOpened.crumbs !== null || sftpOpened.listPresent || sftpOpened.uploadPresent,
+      JSON.stringify(sftpOpened),
+    );
+
+    // 7c. 活块执行态（OSC 133 C->D）：运行条接管焦点并直通键盘到 PTY（无明文回显）
+    await page.evaluate(() => {
+      localStorage.setItem(
+        "ui.v2.blocksExtra:s-demo-0001",
+        JSON.stringify([
+          {
+            command: "sudo apt update",
+            start: new Date().toISOString(),
+            end: null,
+            exit_code: null,
+            source: "human",
+            exec_id: null,
+            output: "[sudo] password for dev:",
+            output_truncated: false,
+          },
+        ]),
+      );
+    });
+    await page.waitForTimeout(1700);
+    const runningBarInfo = await page.evaluate(() => {
+      const bar = document.querySelector('[data-testid="stream-running-bar"]');
+      return {
+        present: bar !== null,
+        text: bar?.textContent?.trim() ?? "",
+      };
+    });
+    ck.check(
+      "活块运行态收起 Composer 为运行条并提示直通 PTY",
+      runningBarInfo.present && runningBarInfo.text.includes("运行中"),
+      JSON.stringify(runningBarInfo),
+    );
+    await page.click('[data-testid="stream-running-bar"]');
+    await page.keyboard.type("secret123");
+    await page.keyboard.press("Enter");
+    const leakedPassword = await page.evaluate(
+      () => document.querySelector('[data-testid="stream-running-bar"]')?.textContent?.includes("secret123") ?? false,
+    );
+    ck.check("活块直通键入密码绝不回显明文到 DOM", !leakedPassword, "");
+    await page.evaluate(() => localStorage.removeItem("ui.v2.blocksExtra:s-demo-0001"));
+    await page.waitForTimeout(1700);
+
+    // 7d. 危险命令（shutdown -h now）经 Composer 提交触发人类粘贴安全护栏
     await page.fill(inputSel, "shutdown -h now");
     await page.keyboard.press("Enter");
     await page.waitForTimeout(500);

@@ -16,8 +16,10 @@ export interface StreamConsoleProps {
   resumeReport?: PersistentResumeReport | null;
   onSubmitCommand: (cmd: string) => void;
   onRerunCommand: (cmd: string) => void;
+  onSendRawKeys?: (keys: string) => void;
   onCopyText: (text: string, label: string) => void;
   onOpenUrl?: (url: string) => void;
+  onOpenPath?: (path: string) => void;
   onInterrupt: () => void;
   onSwitchClassic: () => void;
 }
@@ -39,8 +41,10 @@ export function StreamConsole({
   resumeReport = null,
   onSubmitCommand,
   onRerunCommand,
+  onSendRawKeys,
   onCopyText,
   onOpenUrl,
+  onOpenPath,
   onInterrupt,
   onSwitchClassic,
 }: StreamConsoleProps) {
@@ -164,6 +168,7 @@ export function StreamConsole({
                 onCopyOutput={(out) => onCopyText(out, t("已复制输出"))}
                 onRerun={onRerunCommand}
                 onOpenUrl={onOpenUrl}
+                onOpenPath={onOpenPath}
               />
             ))
           )}
@@ -190,8 +195,10 @@ export function StreamConsole({
         cwd={cwd}
         connected={connected}
         running={running}
+        runningStartedAt={running ? blocks[blocks.length - 1]?.start ?? null : null}
         history={history}
         onSubmitCommand={onSubmitCommand}
+        onSendRawKeys={onSendRawKeys}
         onInterrupt={onInterrupt}
         onSwitchClassic={onSwitchClassic}
       />

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n";
 
 export interface CommandComposerProps {
@@ -6,10 +6,88 @@ export interface CommandComposerProps {
   cwd: string | null;
   connected: boolean;
   running: boolean;
+  runningStartedAt?: string | null;
   history: string[];
   onSubmitCommand: (cmd: string) => void;
+  onSendRawKeys?: (keys: string) => void;
   onInterrupt: () => void;
   onSwitchClassic: () => void;
+}
+
+/** Encode a DOM KeyboardEvent into raw VT/PTY bytes for live running-block passthrough. */
+function encodeLiveKeyEvent(e: React.KeyboardEvent): string | null {
+  if (e.nativeEvent.isComposing || e.keyCode === 229) return null;
+  if (e.metaKey) return null;
+  if (e.ctrlKey && !e.altKey) {
+    const k = e.key.toLowerCase();
+    if (k.length === 1 && k >= "a" && k <= "z") {
+      return String.fromCharCode(k.charCodeAt(0) - 96);
+    }
+    if (k === "[") return "\x1b";
+    if (k === "\\") return "\x1c";
+    if (k === "]") return "\x1d";
+    return null;
+  }
+  switch (e.key) {
+    case "Enter":
+      return "\r";
+    case "Backspace":
+      return "\x7f";
+    case "Tab":
+      return "\t";
+    case "Escape":
+      return "\x1b";
+    case "ArrowUp":
+      return "\x1b[A";
+    case "ArrowDown":
+      return "\x1b[B";
+    case "ArrowRight":
+      return "\x1b[C";
+    case "ArrowLeft":
+      return "\x1b[D";
+    case "Home":
+      return "\x1b[H";
+    case "End":
+      return "\x1b[F";
+    case "Delete":
+      return "\x1b[3~";
+    default:
+      if (e.key.length === 1 && !e.altKey) {
+        return e.key;
+      }
+      return null;
+  }
+}
+
+interface FuzzyMatch {
+  cmd: string;
+  score: number;
+}
+
+/** Fast, zero-dependency fuzzy scorer: contiguous substring > ordered subsequence. */
+function scoreHistoryItem(cmd: string, query: string): number | null {
+  if (!query) return 1;
+  const hay = cmd.toLowerCase();
+  const q = query.toLowerCase();
+  const subIdx = hay.indexOf(q);
+  if (subIdx >= 0) {
+    // Prefer matches earlier in the command and closer to full command length.
+    return 1000 - subIdx * 2 - Math.min(200, hay.length - q.length);
+  }
+  let qi = 0;
+  let consecutive = 0;
+  let bonus = 0;
+  for (let i = 0; i < hay.length && qi < q.length; i++) {
+    if (hay[i] === q[qi]) {
+      qi++;
+      consecutive++;
+      bonus += consecutive * 4;
+    } else {
+      consecutive = 0;
+    }
+  }
+  if (qi < q.length) return null;
+  return 100 + bonus - Math.min(80, hay.length);
 }
 
 export function CommandComposer({
@@ -17,14 +95,99 @@ export function CommandComposer({
   cwd,
   connected,
   running,
+  runningStartedAt = null,
   history,
   onSubmitCommand,
+  onSendRawKeys,
   onInterrupt,
   onSwitchClassic,
 }: CommandComposerProps) {
   const [draft, setDraft] = useState("");
   const [histIdx, setHistIdx] = useState<number>(-1);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchCursor, setSearchCursor] = useState(0);
+  const [elapsedLabel, setElapsedLabel] = useState<string>("");
+  const [passthroughFocused, setPassthroughFocused] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const liveCaptureRef = useRef<HTMLDivElement | null>(null);
+
+  // Deduplicated history (most recent first) for Ctrl+R fuzzy search.
+  const uniqueRecentHistory = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (let i = history.length - 1; i >= 0; i--) {
+      const item = history[i]?.trim();
+      if (!item || seen.has(item)) continue;
+      seen.add(item);
+      out.push(item);
+    }
+    return out;
+  }, [history]);
+
+  const searchMatches: FuzzyMatch[] = useMemo(() => {
+    const q = searchQuery.trim();
+    const list: FuzzyMatch[] = [];
+    for (const cmd of uniqueRecentHistory) {
+      const score = scoreHistoryItem(cmd, q);
+      if (score !== null) {
+        list.push({ cmd, score });
+      }
+    }
+    if (q) {
+      list.sort((a, b) => b.score - a.score);
+    }
+    return list.slice(0, 8);
+  }, [uniqueRecentHistory, searchQuery]);
+
+  // Focus live PTY passthrough target automatically when entering running state.
+  useEffect(() => {
+    if (!running) {
+      setElapsedLabel("");
+      return;
+    }
+    setSearchOpen(false);
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      const isUserInput =
+        active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
+      if (!isUserInput) {
+        liveCaptureRef.current?.focus();
+      }
+    });
+    const baseMs = runningStartedAt ? new Date(runningStartedAt).getTime() : Date.now();
+    const tick = () => {
+      const secs = Math.max(0, Math.floor((Date.now() - baseMs) / 1000));
+      setElapsedLabel(secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, "0")}s`);
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [running, runningStartedAt]);
+
+  useEffect(() => {
+    if (searchOpen) {
+      setSearchCursor(0);
+      queueMicrotask(() => searchInputRef.current?.focus());
+    }
+  }, [searchOpen]);
+
+  const acceptHistoryChoice = (cmd: string) => {
+    setDraft(cmd);
+    setHistIdx(-1);
+    setSearchOpen(false);
+    setSearchQuery("");
+    queueMicrotask(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(cmd.length, cmd.length);
+        el.style.height = "auto";
+        el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+      }
+    });
+  };
 
   const submit = () => {
     const trimmed = draft.trim();
@@ -32,19 +195,57 @@ export function CommandComposer({
     onSubmitCommand(trimmed);
     setDraft("");
     setHistIdx(-1);
+    setSearchOpen(false);
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
   };
 
-  // Running state (OSC 133 C->D): collapse composer into sleek status bar so keyboard
-  // input passes straight to the live PTY for sudo passwords / y/n prompts / progress bars.
+  // Running state (OSC 133 C->D): collapse composer into sleek status bar with
+  // zero-echo direct-to-PTY keyboard passthrough (sudo passwords, y/n, REPLs).
   if (running) {
     return (
-      <div className="sc-composer sc-composer-running" data-testid="stream-running-bar">
+      <div
+        ref={liveCaptureRef}
+        tabIndex={0}
+        role="region"
+        aria-label={t("命令运行中，键盘输入直通远端 PTY")}
+        className={"sc-composer sc-composer-running" + (passthroughFocused ? " sc-passthrough-on" : "")}
+        data-testid="stream-running-bar"
+        onFocus={() => setPassthroughFocused(true)}
+        onBlur={() => setPassthroughFocused(false)}
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest("button")) return;
+          liveCaptureRef.current?.focus();
+        }}
+        onPaste={(e) => {
+          if (!connected || !onSendRawKeys) return;
+          const text = e.clipboardData?.getData("text");
+          if (text) {
+            e.preventDefault();
+            e.stopPropagation();
+            onSendRawKeys(text);
+          }
+        }}
+        onKeyDown={(e) => {
+          if ((e.target as HTMLElement).closest("button")) return;
+          if (!connected) return;
+          const seq = encodeLiveKeyEvent(e);
+          if (seq === null) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (seq === "\x03") {
+            onInterrupt();
+          } else {
+            onSendRawKeys?.(seq);
+          }
+        }}
+      >
         <span className="sc-run-dot" aria-hidden="true" />
         <span className="sc-run-label">
-          {t("命令运行中 · 交互输入可切经典终端直通 PTY")}
+          {passthroughFocused
+            ? t("运行中{0} · 键盘已直通 PTY（可直接输入 sudo 密码或 y/n，无明文回显）", elapsedLabel ? ` ${elapsedLabel}` : "")
+            : t("运行中{0} · 点击此处直接键入交互输入", elapsedLabel ? ` ${elapsedLabel}` : "")}
         </span>
         <span style={{ flex: 1 }} />
         <button
@@ -64,6 +265,85 @@ export function CommandComposer({
 
   return (
     <div className="sc-composer" data-testid="stream-composer">
+      {searchOpen && (
+        <div className="sc-hist-popover" data-testid="stream-history-popover" role="dialog" aria-label={t("历史命令模糊搜索")}>
+          <div className="sc-hist-head">
+            <span className="sc-hist-badge mono">Ctrl+R</span>
+            <input
+              ref={searchInputRef}
+              type="text"
+              className="sc-hist-input mono"
+              data-testid="stream-history-input"
+              placeholder={t("模糊搜索本会话历史命令（↑↓ 选择，Enter 填入，Esc 关闭）…")}
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setSearchCursor(0);
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setSearchOpen(false);
+                  textareaRef.current?.focus();
+                  return;
+                }
+                if (e.key === "ArrowDown" || (e.ctrlKey && e.key.toLowerCase() === "r")) {
+                  e.preventDefault();
+                  if (searchMatches.length > 0) {
+                    setSearchCursor((c) => (c + 1) % searchMatches.length);
+                  }
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  if (searchMatches.length > 0) {
+                    setSearchCursor((c) => (c - 1 + searchMatches.length) % searchMatches.length);
+                  }
+                  return;
+                }
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  const chosen = searchMatches[searchCursor];
+                  if (chosen) {
+                    acceptHistoryChoice(chosen.cmd);
+                  } else {
+                    setSearchOpen(false);
+                    textareaRef.current?.focus();
+                  }
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="ghost sc-act-btn"
+              onClick={() => {
+                setSearchOpen(false);
+                textareaRef.current?.focus();
+              }}
+            >Esc</button>
+          </div>
+          <ul className="sc-hist-list" role="listbox">
+            {searchMatches.length === 0 ? (
+              <li className="sc-hist-empty dim">{t("无匹配历史命令")}</li>
+            ) : (
+              searchMatches.map((m, idx) => (
+                <li key={m.cmd} role="option" aria-selected={idx === searchCursor}>
+                  <button
+                    type="button"
+                    className={"sc-hist-item mono" + (idx === searchCursor ? " on" : "")}
+                    data-testid="stream-history-item"
+                    onMouseEnter={() => setSearchCursor(idx)}
+                    onClick={() => acceptHistoryChoice(m.cmd)}
+                  >
+                    {m.cmd}
+                  </button>
+                </li>
+              ))
+            )}
+          </ul>
+        </div>
+      )}
       <div className="sc-composer-ctx">
         <span className={"sc-ctx-dot " + (connected ? "ok" : "err")} aria-hidden="true" />
         <span className="sc-ctx-host mono">{hostName}</span>
@@ -88,7 +368,7 @@ export function CommandComposer({
           disabled={!connected}
           placeholder={
             connected
-              ? t("输入命令并按 Enter 执行（Shift+Enter 换行，↑↓ 翻历史）…")
+              ? t("输入命令并按 Enter 执行（Shift+Enter 换行，Ctrl+R 搜历史）…")
               : t("会话未连接，输入已暂停")
           }
           value={draft}
@@ -102,6 +382,12 @@ export function CommandComposer({
           onKeyDown={(e) => {
             e.stopPropagation();
             if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "r") {
+              e.preventDefault();
+              setSearchQuery(draft.trim());
+              setSearchOpen(true);
+              return;
+            }
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               submit();
@@ -142,15 +428,29 @@ export function CommandComposer({
         />
         <div className="sc-composer-foot">
           <span className="dim sc-composer-hint">
-            {t("Shift+Enter 换行 · ↵ 执行")}
+            {t("Shift+Enter 换行 · Ctrl+R 搜历史 · ↵ 执行")}
           </span>
-          <button
-            type="button"
-            className="sc-send-btn"
-            data-testid="stream-composer-submit"
-            disabled={!connected || draft.trim().length === 0}
-            onClick={submit}
-          >{t("执行")}</button>
+          <div className="sc-composer-foot-actions">
+            {uniqueRecentHistory.length > 0 && (
+              <button
+                type="button"
+                className="ghost sc-act-btn"
+                data-testid="stream-history-btn"
+                title={t("模糊搜索命令历史 (Ctrl+R)")}
+                onClick={() => {
+                  setSearchQuery(draft.trim());
+                  setSearchOpen((v) => !v);
+                }}
+              >{t("历史")}</button>
+            )}
+            <button
+              type="button"
+              className="sc-send-btn"
+              data-testid="stream-composer-submit"
+              disabled={!connected || draft.trim().length === 0}
+              onClick={submit}
+            >{t("执行")}</button>
+          </div>
         </div>
       </div>
     </div>

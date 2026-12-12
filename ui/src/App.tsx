@@ -10582,10 +10582,34 @@ export default function App() {
               resumeReport={persistentResumeBySid[current.id] ?? null}
               onSubmitCommand={(cmd) => rerunCommand(current.id, cmd)}
               onRerunCommand={(cmd) => rerunCommand(current.id, cmd)}
+              onSendRawKeys={(keys) => {
+                void invoke("send_keys", { sid: current.id, keys }).catch(() => {});
+              }}
               onCopyText={(text, label) => {
                 void copyBlock(text, label);
               }}
               onOpenUrl={openExternal}
+              onOpenPath={(rawPath) => {
+                setRightPanel("files");
+                const sidNow = current.id;
+                const clean = rawPath.replace(/\/+$/, "") || "/";
+                const parentDir = (() => {
+                  const idx = clean.lastIndexOf("/");
+                  if (idx <= 0) return "/";
+                  return clean.slice(0, idx);
+                })();
+                void (async () => {
+                  try {
+                    const st = await invoke("sftp_stat", { sid: sidNow, path: clean });
+                    const targetDir = st.is_dir ? clean : parentDir;
+                    const ok = await navigateTo(targetDir);
+                    if (ok) pushToast("ok", t("已在文件面板定位：{0}", targetDir));
+                  } catch {
+                    const ok = await navigateTo(parentDir);
+                    if (ok) pushToast("ok", t("已在文件面板定位：{0}", parentDir));
+                  }
+                })();
+              }}
               onInterrupt={() => {
                 void invoke("send_keys", { sid: current.id, keys: "\x03" }).catch(() => {});
               }}

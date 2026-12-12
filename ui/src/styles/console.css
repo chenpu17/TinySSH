@@ -39,6 +39,26 @@
 .sc-link:hover {
   opacity: 0.85;
 }
+.sc-path-link {
+  display: inline;
+  padding: 0 2px;
+  margin: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.sc-path-link:hover,
+.sc-path-link:focus-visible {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  text-decoration-style: solid;
+}
 .sc-resume-banner.sc-resume-ok {
   border-color: var(--ok-line);
   background: var(--ok-soft);
@@ -436,6 +456,98 @@
   align-items: center;
   gap: 8px;
   padding: 8px 20px;
+  outline: none;
+  cursor: text;
+}
+
+.sc-composer-running.sc-passthrough-on {
+  border-top-color: var(--accent);
+  box-shadow: inset 0 1px 0 var(--accent-line);
+}
+
+.sc-composer-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Ctrl+R Fuzzy History Search Popover */
+.sc-hist-popover {
+  max-width: 960px;
+  margin: 0 auto 8px;
+  border-radius: 10px;
+  background: var(--panel2);
+  border: 1px solid var(--border-hover);
+  box-shadow: 0 6px 20px var(--shadow-dialog);
+  overflow: hidden;
+}
+
+.sc-hist-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.sc-hist-badge {
+  font-size: calc(10.5px * var(--ui-font-scale));
+  padding: 1px 6px;
+  border-radius: 5px;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  flex: none;
+}
+
+.sc-hist-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(12px * var(--ui-font-scale));
+}
+
+.sc-hist-input::placeholder {
+  color: var(--dim);
+}
+
+.sc-hist-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.sc-hist-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 5px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(12px * var(--ui-font-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.sc-hist-item.on,
+.sc-hist-item:hover {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.sc-hist-empty {
+  padding: 8px 10px;
+  font-size: calc(12px * var(--ui-font-scale));
 }
 
 .sc-run-dot {

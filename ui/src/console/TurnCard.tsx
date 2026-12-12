@@ -12,6 +12,7 @@ export interface TurnCardProps {
   onCopyOutput: (out: string) => void;
   onRerun: (cmd: string) => void;
   onOpenUrl?: (url: string) => void;
+  onOpenPath?: (path: string) => void;
 }
 
 export function TurnCard({
@@ -22,6 +23,7 @@ export function TurnCard({
   onCopyOutput,
   onRerun,
   onOpenUrl,
+  onOpenPath,
 }: TurnCardProps) {
   const [expanded, setExpanded] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -152,12 +154,12 @@ export function TurnCard({
           {filteredLines !== null ? (
             <pre className="sc-pre">
               {filteredLines.length > 0
-                ? renderAnsiOutput(filteredLines.join("\n"), onOpenUrl)
+                ? renderAnsiOutput(filteredLines.join("\n"), onOpenUrl, onOpenPath)
                 : t("无匹配行")}
             </pre>
           ) : folded.folded && !expanded ? (
             <>
-              <pre className="sc-pre">{renderAnsiOutput(folded.headLines.join("\n"), onOpenUrl)}</pre>
+              <pre className="sc-pre">{renderAnsiOutput(folded.headLines.join("\n"), onOpenUrl, onOpenPath)}</pre>
               <button
                 type="button"
                 className="ghost sc-fold-bar"
@@ -166,11 +168,11 @@ export function TurnCard({
               >
                 {t("… 省略中间 {0} 行 · 展开全部 {1} 行", folded.omitted, folded.totalLines)}
               </button>
-              <pre className="sc-pre">{renderAnsiOutput(folded.tailLines.join("\n"), onOpenUrl)}</pre>
+              <pre className="sc-pre">{renderAnsiOutput(folded.tailLines.join("\n"), onOpenUrl, onOpenPath)}</pre>
             </>
           ) : (
             <>
-              <pre className="sc-pre">{renderAnsiOutput(richOutput, onOpenUrl)}</pre>
+              <pre className="sc-pre">{renderAnsiOutput(richOutput, onOpenUrl, onOpenPath)}</pre>
               {folded.folded && expanded && (
                 <button
                   type="button"
