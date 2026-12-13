@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "core-session"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4514,7 +4514,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "remote-daemon"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "alacritty_terminal",
  "libc",
@@ -4533,7 +4533,7 @@ dependencies = [
 
 [[package]]
 name = "remote-protocol"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "hex",
  "rand 0.9.5",
@@ -5340,7 +5340,7 @@ dependencies = [
 
 [[package]]
 name = "session-api"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6232,7 +6232,7 @@ dependencies = [
 
 [[package]]
 name = "term-core"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "alacritty_terminal",
  "chrono",
@@ -6350,7 +6350,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-app"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6389,7 +6389,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-cli"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6411,7 +6411,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-platform-android"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "android-native-keyring-store",
  "keyring-core",
@@ -6423,7 +6423,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-platform-api"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "async-trait",
  "session-api",
@@ -6432,7 +6432,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-testbed"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "futures",
  "libc",
@@ -6448,7 +6448,7 @@ dependencies = [
 
 [[package]]
 name = "tinyssh-vault"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -6758,7 +6758,7 @@ dependencies = [
 
 [[package]]
 name = "transport-pty"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "async-trait",
  "dirs 6.0.0",
@@ -6776,7 +6776,7 @@ dependencies = [
 
 [[package]]
 name = "transport-ssh"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "anyhow",
  "async-trait",
