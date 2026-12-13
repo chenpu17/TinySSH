@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Disposable local SSH target. No host mounts, saved hosts or existing credentials.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+case "${1:-}" in
+  aarch64) platform=arm64 ;;
+  x86_64) platform=amd64 ;;
+  *) echo "usage: bash scripts/ci/linux-ssh-smoke.sh aarch64|x86_64" >&2; exit 2 ;;
+esac
+target=$1-unknown-linux-musl
+image=${TINYSSH_SMOKE_IMAGE:-alpine:3.22}
+endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}
+case "$endpoint" in
+  unix://*) ;;
+  *) echo 'Use a local Docker socket.' >&2; exit 2 ;;
+esac
+unset DOCKER_CONTEXT
+export DOCKER_HOST="$endpoint"
+
+tmp=$(mktemp -d)
+container=""
+cleanup() {
+  if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+unset TINYSSH_LIVE_INSTALL_PUBKEY TINYSSH_LIVE_DB TINYSSH_LIVE_HOST_ID TINYSSH_LIVE_KEY_PASSPHRASE
+export TINYSSH_DB="$tmp/smoke.db"
+export TINYSSH_LIVE_ADDRESS=127.0.0.1 TINYSSH_LIVE_USER=tester TINYSSH_LIVE_SSH_KEY="$tmp/id"
+export TINYSSH_LIVE_SESSIOND_BIN="${CARGO_TARGET_DIR:-$PWD/target}/$target/release/tinyssh-sessiond"
+export "CARGO_TARGET_$(printf %s "$target" | tr 'a-z-' 'A-Z_')_LINKER=rust-lld"
+CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked -j 4 --release -p remote-daemon \
+  --features remote-screen --bin tinyssh-sessiond --target "$target"
+cargo test --locked -j 4 -p core-session --test live_persistent_e2e --no-run
+ssh-keygen -q -t ed25519 -N '' -C smoke -f "$tmp/id"
+container=$(docker run -d --rm --init --platform "linux/$platform" -p 127.0.0.1::22 \
+  -e "TEST_KEY=$(<"$tmp/id.pub")" "$image" timeout 300 sh -ec '
+    apk add --no-cache openssh-server bash vim htop procps coreutils
+    adduser -D -s /bin/bash tester
+    passwd -d tester
+    mkdir -p /run/sshd /home/tester/.ssh
+    echo "$TEST_KEY" > /home/tester/.ssh/authorized_keys
+    chown -R tester:tester /home/tester/.ssh
+    ssh-keygen -A
+    exec /usr/sbin/sshd -D -e -f /dev/null -o PasswordAuthentication=no \
+      -o AuthenticationMethods=publickey -o MaxSessions=10 -o "Subsystem=sftp internal-sftp"
+  ')
+port=$(docker port "$container" 22/tcp)
+[[ $port =~ ^127\.0\.0\.1:([0-9]+)$ ]]
+export TINYSSH_LIVE_PORT="${BASH_REMATCH[1]}"
+for ((i=0;i<90;i++)); do
+  if docker logs "$container" 2>&1 | grep -q 'Server listening'; then break; fi
+  docker inspect "$container" >/dev/null
+  sleep 1
+done
+if ((i == 90)); then docker logs "$container"; exit 1; fi
+[[ $(docker exec "$container" uname -m) == "$1" ]]
+# The second case depends on the helper installed by the first.
+for test in g2_live_linux_server_persistent_session_full_matrix g2_live_maxsessions_multiplex_and_real_tui_vim_htop; do
+  cargo test --locked -j 4 -p core-session --test live_persistent_e2e -- "$test" --exact --ignored --nocapture 2>&1 | tee "$tmp/test.log"
+  grep -q '1 passed; 0 failed' "$tmp/test.log"
+  if grep -q '^skip:' "$tmp/test.log"; then exit 1; fi
+done

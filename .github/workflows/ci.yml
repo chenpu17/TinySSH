@@ -1,15 +1,15 @@
 # CI（开源轮重写，GitHub Actions 为准；档位定义见 scripts/ci/run.sh，本地同款门禁）：
 # - tier1（每次 push/PR，ubuntu）：fmt + clippy + 除桌面壳外全 crate 测试 + ui 前端构建。
-# - windows（每次 push/PR）：全 workspace cargo test + ui build——Windows 是产品第一平台，
+# - windows（每次 push/PR）：客户端 cargo test + ui build——Windows 是产品第一平台，
 #   与本机验证矩阵同构（tauri 桌面壳在 ubuntu 需 webkit2gtk 系统库，linux 侧按 crate 排除）。
-# - tier2（PR/手动，ubuntu）：UI specs 全量（playwright chromium 供浏览器域，demo 模式跨平台）
+# - tier2（2.0 分支/PR/手动，ubuntu）：UI specs 全量（playwright chromium 供浏览器域，demo 模式跨平台）
 #   + android 缩水档（aarch64 debug APK + 16 KB 页对齐门，首跑约 20-40min；只编不签名）。
 # - tier3（手动，ubuntu）：docker sshd 容器 + e2e 全量。
 # 16 KB 门禁脚本 scripts/ci/check-android-16kb.sh 同时是本地入口（见 scripts/ci/README.md）。
 name: ci
 on:
   push:
-    branches: [main]
+    branches: [main, 'feat/v2.0']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -30,6 +30,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm, cache-dependency-path: ui/package-lock.json }
       - run: cargo fmt --all --check
+      - run: node --test scripts/ci/sessiond-manifest.test.mjs
       # 元数据/依赖拉取探针：把解析阶段失败与编译失败分开定位
       - run: |
           set -o pipefail
@@ -110,7 +111,8 @@ jobs:
       - run: npm run build
         working-directory: ui
       - run: |
-          cargo test --workspace -j 4 2>&1 | Tee-Object -FilePath test.log
+          # sessiond 仅运行在 Unix，Windows 仍覆盖完整客户端和协议。
+          cargo test --workspace --exclude remote-daemon -j 4 2>&1 | Tee-Object -FilePath test.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         shell: pwsh
       - name: 失败时测试失败尾部进 step summary + 注解（注解经公开 API 匿名可读）
@@ -136,9 +138,10 @@ jobs:
           if ($chunk -and $n -lt 10) { Write-Host "::error::TESTS $chunk" }
 
   tier2:
-    name: ubuntu · UI specs（PR / 手动）
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    name: ubuntu · UI specs（2.0 分支 / PR / 手动）
+    if: github.event_name != 'push' || github.ref == 'refs/heads/feat/v2.0'
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -148,7 +151,7 @@ jobs:
         with: { node-version: 24, cache: npm, cache-dependency-path: ui/package-lock.json }
       - run: npm ci
         working-directory: ui
-      - run: cargo test --workspace --exclude tinyssh-app
+      - run: cargo test --locked --workspace --exclude tinyssh-app --features remote-daemon/remote-screen
       # playwright-core 不带 install CLI，临时拉完整版 playwright 装 chromium。
       # 版本必须与 ui 里 vendored 的 playwright-core 对齐（driver 与浏览器同发布
       # 分支），不钉会随 npx 拿到最新 Chrome：浏览器行为漂移会让断言假红（2026-11-24
@@ -156,11 +159,14 @@ jobs:
       # 浏览器可执行路径由 test/browser.cjs 从 ms-playwright 缓存自动发现。
       - run: npx -y "playwright@$(node -p 'require("playwright-core/package.json").version')" install chromium
         working-directory: ui
-      - run: |
-          npm run dev -- --port 5183 &
-          sleep 6
-          npm test
+      - run: npm run test:isolated
         working-directory: ui
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-results-${{ github.sha }}
+          path: ui/test/result.json
+          if-no-files-found: ignore
 
   # Android 缩水档（tier2 档位）：只编 aarch64 debug APK + 16 KB 页对齐门。
   # 不签名、不产 AAB、不上 Play；push 不跑（冷构建 35-50min，push 档已有 windows 全量）。
@@ -265,6 +271,53 @@ jobs:
           name: android-debug-apk
           path: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
           retention-days: 7
+
+  desktop-smoke:
+    if: github.event.inputs.tier == '3'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: ui/package-lock.json }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev xvfb
+      - run: npm ci
+        working-directory: ui
+      - run: npm run build
+        working-directory: ui
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a node scripts/ci/desktop-smoke.mjs
+      - if: runner.os != 'Linux'
+        run: node scripts/ci/desktop-smoke.mjs
+
+  persistent-ssh:
+    if: github.event.inputs.tier == '3'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.arch }}-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - run: bash scripts/ci/linux-ssh-smoke.sh ${{ matrix.arch }}
 
   tier3:
     name: ubuntu · e2e（docker sshd，手动档 3）

@@ -22,7 +22,7 @@ permissions:
 # 排队卡在等不到 runner 的旧 run 后面（实测翻车）。
 
 jobs:
-  # tag 不触发 ci.yml（CI 只监听 main/PR），所以发布必须自带测试门：
+  # tag 不触发 ci.yml，所以发布必须自带测试门：
   # 编译绿 ≠ 可发布，尤其 core/审批/传输这类跨 crate 改动。这里跑与
   # tier1 同构的 fmt + 单元测试 + 前端构建；完整 UI specs 仍由 PR 档覆盖。
   verify:
@@ -38,6 +38,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm, cache-dependency-path: ui/package-lock.json }
       - run: cargo fmt --all --check
+      - run: node --test scripts/ci/sessiond-manifest.test.mjs
       - run: cargo test --workspace --exclude tinyssh-app --lib --bins -- --test-threads=1
         timeout-minutes: 40
       - run: cargo test -p session-api --tests -- --test-threads=1
@@ -665,8 +666,6 @@ jobs:
       - name: 构建 stripped tinyssh-sessiond（A0 + Route B remote-screen）并校验 ≤5 MiB 体积门
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
-          TINYSSH_SESSIOND_SIGNING_KEY: ${{ secrets.TINYSSH_SESSIOND_SIGNING_KEY }}
-          TINYSSH_SESSIOND_KEY_ID: ${{ secrets.TINYSSH_SESSIOND_KEY_ID }}
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -680,52 +679,12 @@ jobs:
           strip "$X64_OUT"
           aarch64-linux-gnu-strip "$ARM_OUT"
 
-          MAX_BYTES=$((5 * 1024 * 1024))
-          for entry in "x86_64:$X64_OUT" "aarch64:$ARM_OUT"; do
-            ARCH="${entry%%:*}"
-            BIN="${entry#*:}"
-            SIZE=$(stat -c%s "$BIN")
-            SHA=$(sha256sum "$BIN" | awk '{print $1}')
-            echo "tinyssh-sessiond ($ARCH): ${SIZE} bytes, sha256=${SHA}"
-            if [ "$SIZE" -gt "$MAX_BYTES" ]; then
-              echo "::error::tinyssh-sessiond ($ARCH) 超出 5 MiB 体积门（实测 ${SIZE} B）"
-              exit 1
-            fi
-            # 生成与 core-session::manifest::DaemonManifest 严格对齐的 canonical JSON 清单（TDD §6）
-            # 若配置了 TINYSSH_SESSIOND_SIGNING_KEY（Ed25519 PKCS8 PEM），同步生成 64B 原始 Ed25519 签名 .manifest.json.sig
-            node -e '
-              const fs = require("fs");
-              const crypto = require("crypto");
-              const signPem = (process.env.TINYSSH_SESSIOND_SIGNING_KEY || "").trim();
-              const keyId = signPem
-                ? ((process.env.TINYSSH_SESSIOND_KEY_ID || "").trim() || "tinyssh-sessiond-release-2026-v1")
-                : "tinyssh-sessiond-release-unsigned";
-              const manifest = {
-                schema_version: 1,
-                version: process.env.VER,
-                release_seq: Number(process.env.GITHUB_RUN_NUMBER || 1),
-                target_os: "linux",
-                target_arch: process.argv[1],
-                abi: "musl",
-                size_bytes: Number(process.argv[2]),
-                sha256: process.argv[3],
-                min_protocol_major: 2,
-                max_protocol_major: 2,
-                build_commit: process.env.GITHUB_SHA,
-                key_id: keyId
-              };
-              const raw = Buffer.from(JSON.stringify(manifest, null, 2) + "\n", "utf8");
-              const manifestPath = process.argv[4] + ".manifest.json";
-              fs.writeFileSync(manifestPath, raw);
-              if (signPem) {
-                const keyObj = crypto.createPrivateKey(signPem);
-                const sig = crypto.sign(null, raw, keyObj);
-                fs.writeFileSync(manifestPath + ".sig", sig);
-                console.log("Signed", manifestPath, "with key_id=" + keyId, "(" + sig.length + "B Ed25519)");
-              }
-            ' "$ARCH" "$SIZE" "$SHA" "$BIN"
-          done
-          ls -lh dist/
+      - name: 校验并签署双架构助手清单
+        env:
+          TINYSSH_SESSIOND_SIGNING_KEY: ${{ secrets.TINYSSH_SESSIOND_SIGNING_KEY }}
+          TINYSSH_SESSIOND_PUBKEY_HEX: ${{ secrets.TINYSSH_SESSIOND_PUBKEY_HEX }}
+          TINYSSH_SESSIOND_KEY_ID: ${{ secrets.TINYSSH_SESSIOND_KEY_ID }}
+        run: node scripts/ci/sessiond-manifest.mjs sign dist
       - uses: actions/upload-artifact@v4
         with:
           name: dist-sessiond
@@ -735,14 +694,20 @@ jobs:
   release:
     name: GitHub Release
     needs: [build, android, sessiond]
-    # always()：android/sessiond 跳过时也不得吞掉桌面发布——
-    # PC 是主链路。真正的底线是 build 三平台成功（失败则不发 Release）。
-    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success'
+    # Android 可选。缺失或未签名的助手不能成为正式版安装源。
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.sessiond.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
       - uses: actions/download-artifact@v4
         with: { pattern: "dist-*", merge-multiple: true, path: rel }
+      - name: 发布前复核两个助手的签名、版本、提交与哈希
+        env:
+          TINYSSH_SESSIOND_PUBKEY_HEX: ${{ secrets.TINYSSH_SESSIOND_PUBKEY_HEX }}
+          TINYSSH_SESSIOND_KEY_ID: ${{ secrets.TINYSSH_SESSIOND_KEY_ID }}
+        run: node scripts/ci/sessiond-manifest.mjs verify rel
       - name: 合并更新清单（updater-frag-* → latest.json；无片段如实跳过）
         run: |
           cd rel
@@ -816,7 +781,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
-          # 本作业不 checkout，rel/ 下没有 .git：gh 无法自行推断仓库。
+          # 显式指定发布目标，不依赖 gh 从产物目录推断仓库。
           # 此前靠 curl 兜底「碰巧」成功（v0.12.6），一旦 Release 已存在，
           # 兜底 POST 422 就整步失败（v0.12.7 源码包之外无产物）。
           GH_REPO: ${{ github.repository }}

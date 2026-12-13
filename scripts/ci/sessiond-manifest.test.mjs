@@ -1,0 +1,36 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { processBundle } from "./sessiond-manifest.mjs";
+
+test("sessiond release requires both artifacts and matching pinned signatures", t => {
+  const dir = mkdtempSync(join(tmpdir(), "tinyssh-manifest-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const version = JSON.parse(readFileSync(new URL("../../ui/package.json", import.meta.url))).version;
+  const env = {
+    GITHUB_REF_TYPE: "tag", GITHUB_REF_NAME: "v" + version, GITHUB_RUN_NUMBER: "10", GITHUB_SHA: "a".repeat(40),
+    TINYSSH_SESSIOND_KEY_ID: "test",
+    TINYSSH_SESSIOND_PUBKEY_HEX: Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("hex"),
+  };
+  const sign = { ...env, TINYSSH_SESSIOND_SIGNING_KEY: privateKey.export({ type: "pkcs8", format: "pem" }) };
+  const file = arch => join(dir, `tinyssh-sessiond_${version}_linux_${arch}_musl`);
+  writeFileSync(file("x86_64"), "test-x64");
+  assert.throws(() => processBundle("sign", dir, sign), /ENOENT/);
+  const arm = file("aarch64");
+  writeFileSync(arm, "test-arm");
+  assert.throws(() => processBundle("sign", dir, env));
+  assert.throws(() => processBundle("sign", dir, { ...sign, TINYSSH_SESSIOND_PUBKEY_HEX: "01".repeat(32) }));
+  processBundle("sign", dir, sign);
+  processBundle("verify", dir, env);
+  assert.throws(() => processBundle("verify", dir, { ...env, GITHUB_REF_NAME: "v0" }));
+  assert.throws(() => processBundle("verify", dir, { ...env, GITHUB_SHA: "b".repeat(40) }));
+  writeFileSync(arm, "tampered");
+  assert.throws(() => processBundle("verify", dir, env));
+  writeFileSync(arm, "test-arm");
+  writeFileSync(arm + ".manifest.json.sig", Buffer.alloc(64));
+  assert.throws(() => processBundle("verify", dir, env));
+});
