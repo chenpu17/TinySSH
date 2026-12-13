@@ -804,6 +804,19 @@ async fn g2_live_maxsessions_multiplex_and_real_tui_vim_htop() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     opened[1].0 = htop_sid_re;
 
+    if let Some(value) = env_req("TINYSSH_CONTAINER_SOAK_SECONDS") {
+        let seconds = value.parse::<u64>().unwrap();
+        if seconds > 0 {
+            assert!(matches!(seconds, 8 | 86400 | 604800));
+            assert_eq!(
+                env_req("TINYSSH_LIVE_ADDRESS").as_deref(),
+                Some("127.0.0.1")
+            );
+            let (sid, report) = &mut opened[2];
+            soak(&mgr, &host_id, sid, report, Duration::from_secs(seconds)).await;
+        }
+    }
+
     // 4. Cleanly exit all 12 remote shells so zero test processes linger on server
     for (sid, _) in &opened {
         let _ = mgr.send_keys(&human(), sid.clone(), "exit\r".into()).await;
@@ -812,4 +825,65 @@ async fn g2_live_maxsessions_multiplex_and_real_tui_vim_htop() {
     for (sid, _) in opened {
         let _ = mgr.close_session(&human(), sid).await;
     }
+}
+
+/// T20 只在一次性 Linux 容器中启用。保留另外 11 路，周期性验证同一 PTY 的接回。
+async fn soak(
+    mgr: &SessionManager,
+    host: &str,
+    sid: &mut String,
+    report: &PersistentResumeReport,
+    duration: Duration,
+) {
+    let start = Instant::now();
+    let interval = Duration::from_secs(if duration.as_secs() == 8 { 2 } else { 60 });
+    let mut daemon = None;
+    let mut round = 0;
+    let mut restores = 0;
+    mgr.send_keys(&human(), sid.clone(), "T20_ID=survived\r")
+        .await
+        .unwrap();
+    loop {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let mut recovery_ms = 0;
+            if round % 10 == 1 {
+                mgr.close_session(&human(), sid.clone()).await.unwrap();
+                let t = Instant::now();
+                let (next, rep) = mgr.open_persistent_session(
+                    &human(), host, Some((&report.session_id, &report.session_epoch)), Some("mux-2")
+                ).await.unwrap();
+                recovery_ms = t.elapsed().as_millis();
+                assert_eq!(rep.session_id, report.session_id);
+                assert_eq!(rep.session_epoch, report.session_epoch);
+                assert_eq!(rep.quality, PersistentResumeQuality::ExactWarm);
+                *sid = next;
+                restores += 1;
+            }
+            let cmd = format!("printf 'T20_%s_%s\\n' \"$T20_ID\" '{round}'\r");
+            mgr.send_keys(&human(), sid.clone(), &cmd).await.unwrap();
+            wait_screen_contains(mgr, sid, &format!("T20_survived_{round}"), Duration::from_secs(5)).await;
+            let stats = exec_fresh_str(mgr, sid, r#"
+                p=$(pgrep -u "$(id -u)" -f '[t]inyssh-sessiond daemon' | head -1)
+                test -n "$p" || exit 1
+                printf '%s %s %s\n' "$p" "$(awk '/^VmRSS:/ {print $2}' /proc/$p/status)" "$(ls /proc/$p/fd | wc -l)"
+            "#).await;
+            let values: Vec<u64> = stats.split_whitespace().map(|s| s.parse().unwrap()).collect();
+            assert_eq!(values.len(), 3);
+            assert!(values.iter().all(|n| *n > 0));
+            assert_eq!(*daemon.get_or_insert(values[0]), values[0], "助手进程已更换");
+            assert_eq!(mgr.ssh_pool.len(), 1);
+            eprintln!("[T20] elapsed_s={} sample={round} rss_kib={} fds={} resumes={restores} resume_ms={recovery_ms}",
+                start.elapsed().as_secs(), values[1], values[2]);
+        }).await.expect("T20 采样超过 30 秒");
+        if start.elapsed() >= duration {
+            break;
+        }
+        round += 1;
+        tokio::time::sleep(interval.min(duration.saturating_sub(start.elapsed()))).await;
+    }
+    assert!(restores > 0);
+    eprintln!(
+        "[T20] complete elapsed_s={} resumes={restores}",
+        start.elapsed().as_secs()
+    );
 }

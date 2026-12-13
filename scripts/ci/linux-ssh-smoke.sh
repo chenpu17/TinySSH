@@ -8,6 +8,21 @@ case "${1:-}" in
   *) echo "usage: bash scripts/ci/linux-ssh-smoke.sh aarch64|x86_64" >&2; exit 2 ;;
 esac
 target=$1-unknown-linux-musl
+case "${2:-}" in
+  "") seconds=0 ;;
+  probe) seconds=8 ;;
+  24h) seconds=86400 ;;
+  168h) seconds=604800 ;;
+  *) echo 'Expected probe, 24h or 168h' >&2; exit 2 ;;
+esac
+export TINYSSH_CONTAINER_SOAK_SECONDS="$seconds"
+if ((seconds > 0)); then
+  echo "[T20] sha=$(git rev-parse HEAD) target=$target seconds=$seconds"
+  if [[ -n $(git status --porcelain) ]]; then
+    echo "[T20] dirty=true"
+    if ((seconds >= 86400)); then echo "需使用干净的候选提交记录正式长稳数据" >&2; exit 2; fi
+  fi
+fi
 image=${TINYSSH_SMOKE_IMAGE:-alpine:3.22}
 endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}
 case "$endpoint" in
@@ -35,7 +50,7 @@ CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked -j 4 --release -p remot
 cargo test --locked -j 4 -p core-session --test live_persistent_e2e --no-run
 ssh-keygen -q -t ed25519 -N '' -C smoke -f "$tmp/id"
 container=$(docker run -d --rm --init --platform "linux/$platform" -p 127.0.0.1::22 \
-  -e "TEST_KEY=$(<"$tmp/id.pub")" "$image" timeout 300 sh -ec '
+  -e "TEST_KEY=$(<"$tmp/id.pub")" "$image" timeout "$((seconds + 300))" sh -ec '
     apk add --no-cache openssh-server bash vim htop procps coreutils
     adduser -D -s /bin/bash tester
     passwd -d tester
