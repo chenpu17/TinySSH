@@ -275,14 +275,10 @@ impl SessionManager {
             hops: jump_hops,
         };
 
-        let bridge_key = self.build_bridge_key(&host);
-        let ssh = if let Some(existing) = self.ssh_pool.get_alive(&bridge_key).await {
-            existing
-        } else {
-            let ch = SshChannel::connect_for_bridge(target).await?;
-            self.ssh_pool.insert(bridge_key.clone(), Arc::clone(&ch));
-            ch
-        };
+        let (bridge_key, ssh) = self
+            .ssh_pool
+            .connect_bridge(|| self.build_bridge_key(&host), target)
+            .await?;
 
         let label = session_name
             .map(str::trim)
@@ -299,6 +295,7 @@ impl SessionManager {
             label.clone(),
             cols,
             rows,
+            host.charset,
         )
         .await?;
 
@@ -472,11 +469,11 @@ impl SessionManager {
 
     /// Build a strictly security-context scoped `BridgeKey` (zero raw secrets).
     pub fn build_bridge_key(&self, host: &Host) -> transport_ssh::BridgeKey {
-        let fp = host
-            .fingerprint
-            .clone()
-            .or_else(|| self.center.vault.host_fingerprint(&host.id).ok().flatten())
-            .unwrap_or_else(|| format!("unpinned:{}", host.id));
+        let fp = match self.center.quick_hosts.lock().unwrap().get(&host.id) {
+            Some(qh) => qh.fingerprint.lock().unwrap().clone(),
+            None => self.center.vault.host_fingerprint(&host.id).ok().flatten(),
+        }
+        .unwrap_or_else(|| format!("unpinned:{}", host.id));
         let auth_ref = match host.auth_type {
             AuthType::Key => format!(
                 "vault-key:{}",
@@ -537,15 +534,18 @@ impl SessionManager {
         channel: Arc<crate::persistent_channel::PersistentChannelHandle>,
     ) -> Result<SessionId> {
         let sid = format!("s-{}", uuid::Uuid::new_v4());
-        let screen = term_core::Screen::new(term_core::ScreenConfig::default());
-        let handle = SessionHandle::new(
-            sid.clone(),
-            host.clone(),
-            "ssh".to_string(),
-            channel,
-            screen,
-            self.center.clone(),
-        );
+        let handle = channel
+            .mount(|screen| {
+                SessionHandle::new(
+                    sid.clone(),
+                    host.clone(),
+                    "ssh".to_string(),
+                    channel.clone(),
+                    screen,
+                    self.center.clone(),
+                )
+            })
+            .await?;
         let pump_rx = handle.channel.subscribe_output();
         spawn_pump(handle.clone(), pump_rx);
         self.sessions
@@ -1637,7 +1637,7 @@ pub(crate) async fn auth_prompt_gate(
     }
 }
 
-pub(crate) fn spawn_pump(h: Arc<SessionHandle>, mut rx: tokio::sync::broadcast::Receiver<Vec<u8>>) {
+pub(crate) fn spawn_pump(h: Arc<SessionHandle>, rx: tokio::sync::broadcast::Receiver<Vec<u8>>) {
     // 泵代际：本泵持有 spawn 时刻的号。手动重连（以及任何未来再拉泵的路径）
     // 都会经 spawn_pump 递增代际——旧泵从重连等长 await 醒来后发现代际已换，
     // 立即退出，不得再订阅/喂屏（双泵双写屏），更不得把健康会话判死。
@@ -1646,10 +1646,17 @@ pub(crate) fn spawn_pump(h: Arc<SessionHandle>, mut rx: tokio::sync::broadcast::
         // 会话级流式解码器（GBK）：多字节序列可跨 chunk 切开，须全程同一实例；
         // 解码后屏态与订阅广播只见 UTF-8（GBK 尾字节撞 ASCII，裸喂会腐蚀屏态）
         let mut decoder = charset::CharsetDecoder::new(h.host.charset);
+        // 持久通道直接写入核心，泵只监测存活。丢弃原始字节订阅，避免拷贝和重复解析。
+        let mut rx = (!h.channel.is_persistent()).then_some(rx);
         loop {
-            let mut lost = false;
             loop {
-                match tokio::time::timeout(std::time::Duration::from_millis(500), rx.recv()).await {
+                let recv = async {
+                    match &mut rx {
+                        Some(receiver) => receiver.recv().await,
+                        None => std::future::pending().await,
+                    }
+                };
+                match tokio::time::timeout(std::time::Duration::from_millis(500), recv).await {
                     Ok(Ok(data)) => {
                         let data = decoder.feed(&data);
                         // 线性化点内部完成 seq/重放环/订阅广播（C10）
@@ -1669,7 +1676,6 @@ pub(crate) fn spawn_pump(h: Arc<SessionHandle>, mut rx: tokio::sync::broadcast::
                         if !tail.is_empty() {
                             h.feed_output(&tail).await;
                         }
-                        lost = true;
                         break;
                     }
                     Err(_timeout) => {
@@ -1681,13 +1687,11 @@ pub(crate) fn spawn_pump(h: Arc<SessionHandle>, mut rx: tokio::sync::broadcast::
                             .flush_stale_capture(std::time::Duration::from_millis(300));
                         h.log_flush();
                         if !h.channel.is_alive().await {
-                            lost = true;
                             break;
                         }
                     }
                 }
             }
-            let _ = lost;
             // 通路关闭：本地 = 进程退出；SSH = 断线 → 重连 + 重确认
             if h.kind != "ssh" {
                 *h.state.lock().await = SessionState::Disconnected;
@@ -1721,7 +1725,9 @@ pub(crate) fn spawn_pump(h: Arc<SessionHandle>, mut rx: tokio::sync::broadcast::
             }
             // 先订阅新通道、再注入集成：远端回显与首个标记提示符不得落入
             // 无订阅者窗口（broadcast 无接收者即丢——并发回归中标记迟到 10s 的根因）
-            rx = h.channel.subscribe_output();
+            if rx.is_some() {
+                rx = Some(h.channel.subscribe_output());
+            }
             h.reinject_integration().await;
             // 外层循环：以新订阅继续泵
         }

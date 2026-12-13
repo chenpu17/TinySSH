@@ -10,11 +10,12 @@
 //!   buffering behind Ctrl-C on low-bandwidth links.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use sha2::{Digest, Sha256};
 
 use crate::SshChannel;
+use session_api::transport::ChannelHandle;
 
 /// Bounded `russh` receive window size for persistent-session bridge channels (256 KiB vs 2 MiB default).
 pub const BRIDGE_RUSSH_WINDOW_SIZE: u32 = 256 * 1024;
@@ -129,6 +130,29 @@ fn normalize_host(host: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// 同一安全上下文的首次建连串行化；全局锁只保护索引，绝不跨网络等待。
+#[derive(Default)]
+pub struct BridgeKeyLocks {
+    locks: Mutex<HashMap<BridgeKey, Weak<tokio::sync::Mutex<()>>>>,
+}
+
+impl BridgeKeyLocks {
+    pub async fn acquire(&self, key: &BridgeKey) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.locks.lock().unwrap();
+            locks.retain(|_, weak| weak.strong_count() > 0);
+            if let Some(active) = locks.get(key).and_then(Weak::upgrade) {
+                active
+            } else {
+                let active = Arc::new(tokio::sync::Mutex::new(()));
+                locks.insert(key.clone(), Arc::downgrade(&active));
+                active
+            }
+        };
+        lock.lock_owned().await
+    }
+}
+
 /// Security-context scoped SSH connection pool.
 ///
 /// Maps each distinct `BridgeKey` to at most one shared authenticated `SshChannel` transport.
@@ -136,11 +160,48 @@ fn normalize_host(host: &str) -> String {
 #[derive(Default)]
 pub struct SshConnectionPool {
     entries: Mutex<HashMap<BridgeKey, Arc<SshChannel>>>,
+    opening: BridgeKeyLocks,
 }
 
 impl SshConnectionPool {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub async fn connect_bridge(
+        &self,
+        resolve_key: impl Fn() -> BridgeKey,
+        target: crate::SshTarget,
+    ) -> session_api::Result<(BridgeKey, Arc<SshChannel>)> {
+        // 首连等待信任确认时，后来的请求可能已读到新指纹。等待用的键允许跨
+        // 这次变更，查表及登记则必须使用完整安全上下文，不能复用旧指纹。
+        let mut opening = resolve_key();
+        opening.verified_host_fingerprint.clear();
+        for hop in &mut opening.jump_chain {
+            hop.verified_host_fingerprint.clear();
+        }
+        let _guard = self.opening.acquire(&opening).await;
+        let mut key = resolve_key();
+        if let Some(channel) = self.get_alive(&key).await {
+            return Ok((key, channel));
+        }
+        let channel = SshChannel::connect_for_bridge(target).await?;
+        key.verified_host_fingerprint = channel.seen_fingerprint().await.ok_or_else(|| {
+            session_api::Error::ConnectFailed("missing verified SSH fingerprint".into())
+        })?;
+        {
+            let fingerprints = channel.hop_fingerprints.lock().await;
+            if fingerprints.len() != key.jump_chain.len() {
+                return Err(session_api::Error::ConnectFailed(
+                    "SSH jump chain changed".into(),
+                ));
+            }
+            for (hop, fp) in key.jump_chain.iter_mut().zip(fingerprints.iter()) {
+                hop.verified_host_fingerprint.clone_from(fp);
+            }
+        }
+        self.insert(key.clone(), Arc::clone(&channel));
+        Ok((key, channel))
     }
 
     /// Look up a live pooled SSH connection for an exact `BridgeKey`.
@@ -150,7 +211,13 @@ impl SshConnectionPool {
             let guard = self.entries.lock().unwrap();
             guard.get(key).cloned()
         }?;
-        if candidate.is_transport_alive() {
+        if candidate.is_alive().await
+            && candidate.seen_fingerprint().await.as_ref() == Some(&key.verified_host_fingerprint)
+            && candidate.hop_fingerprints.lock().await.iter().eq(key
+                .jump_chain
+                .iter()
+                .map(|hop| &hop.verified_host_fingerprint))
+        {
             Some(candidate)
         } else {
             let mut guard = self.entries.lock().unwrap();
@@ -197,6 +264,25 @@ impl SshConnectionPool {
 mod tests {
     use super::*;
     use crate::ssh_bridge_config;
+
+    #[tokio::test]
+    async fn concurrent_open_serializes_only_the_same_identity_and_survives_cancellation() {
+        let locks = BridgeKeyLocks::default();
+        let key = sample_key();
+        let mut other = key.clone();
+        other.username = "bob".to_owned();
+        let first = locks.acquire(&key).await;
+        let mut waiting = Box::pin(locks.acquire(&key));
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("同一身份不应重复握手"),
+            _ = locks.acquire(&other) => (),
+        }
+        drop(waiting);
+        drop(first);
+        let _again = locks.acquire(&key).await;
+        assert_eq!(locks.locks.lock().unwrap().len(), 1);
+    }
 
     fn sample_key() -> BridgeKey {
         BridgeKey::new(

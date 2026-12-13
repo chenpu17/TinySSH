@@ -263,6 +263,7 @@ where
                         continue;
                     }
 
+                    let snapshot = matches!(&msg, Message::SnapshotRequest(_));
                     handle_message(
                         &daemon,
                         &ev_tx,
@@ -277,6 +278,11 @@ where
                     )
                     .await;
 
+                    // A second overflow in pump_streams drops queued data for this stream.
+                    // Finish the snapshot reply (including SNAPSHOT_END) before pulling again.
+                    if snapshot {
+                        flush_scheduler(&mut writer, &mut scheduler).await?;
+                    }
                     if req_id != 0 {
                         inflight_reqs.remove(&req_id);
                     }

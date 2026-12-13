@@ -3,7 +3,8 @@
 
 pub mod pool;
 pub use pool::{
-    BridgeKey, JumpKey, SshConnectionPool, BRIDGE_RUSSH_MAX_PACKET_SIZE, BRIDGE_RUSSH_WINDOW_SIZE,
+    BridgeKey, BridgeKeyLocks, JumpKey, SshConnectionPool, BRIDGE_RUSSH_MAX_PACKET_SIZE,
+    BRIDGE_RUSSH_WINDOW_SIZE,
 };
 
 use async_trait::async_trait;
@@ -195,6 +196,9 @@ pub struct SshTarget {
 }
 
 pub struct SshChannel {
+    bridge_only: bool,
+    reconnecting: Mutex<()>,
+    hop_fingerprints: Mutex<Vec<String>>,
     target: SshTarget,
     handle: Mutex<Option<Handle<ClientHandler>>>,
     /// ProxyJump：存活的跳板 Handle 链（顺序=连接顺序）。Handle 的 Drop 只打
@@ -402,6 +406,9 @@ impl SshChannel {
             router,
             self_ref: StdMutex::new(None),
             forward_cb: StdMutex::new(None),
+            bridge_only: false,
+            reconnecting: Mutex::new(()),
+            hop_fingerprints: Mutex::new(Vec::new()),
             target,
         });
         *chan.self_ref.lock().unwrap() = Some(Arc::downgrade(&chan));
@@ -432,6 +439,9 @@ impl SshChannel {
             router,
             self_ref: StdMutex::new(None),
             forward_cb: StdMutex::new(None),
+            bridge_only: true,
+            reconnecting: Mutex::new(()),
+            hop_fingerprints: Mutex::new(Vec::new()),
             target,
         });
         *chan.self_ref.lock().unwrap() = Some(Arc::downgrade(&chan));
@@ -513,7 +523,15 @@ impl SshChannel {
         // alive 再武装之前（闸窗口在武装与推进之间，见 reconnect）。
         let mut hops: Vec<Handle<ClientHandler>> = Vec::new();
         let r = self
-            .establish_chain_with_config(&mut hops, ssh_config(), true)
+            .establish_chain_with_config(
+                &mut hops,
+                if self.bridge_only {
+                    ssh_bridge_config()
+                } else {
+                    ssh_config()
+                },
+                !self.bridge_only,
+            )
             .await;
         if r.is_err() {
             for h in hops.drain(..) {
@@ -535,6 +553,7 @@ impl SshChannel {
     ) -> Result<()> {
         // —— 逐跳：hops[i] 握手成功后向下一节点（后续跳板或最终目标）开转发通道 ——
         let mut prev_stream: Option<russh::ChannelStream<russh::client::Msg>> = None;
+        let mut fingerprints = Vec::new();
         for (i, hop) in self.target.hops.iter().enumerate() {
             let handler = ClientHandler {
                 host_key_check: hop.host_key_check.clone(),
@@ -548,6 +567,7 @@ impl SshChannel {
             };
             // handler 被 connect 消费，指纹门标志先克隆出来供超时判定共用。
             let hop_gate = handler.gate_pending.clone();
+            let hop_fingerprint = handler.seen_fingerprint.clone();
             let mut handle = match prev_stream.take() {
                 None => connect_bounded(
                     russh::client::connect(cfg.clone(), (hop.address.as_str(), hop.port), handler),
@@ -580,6 +600,9 @@ impl SshChannel {
                     other => Error::ConnectFailed(format!("{other}")),
                 })?,
             };
+            if let Some(fp) = hop_fingerprint.lock().await.clone() {
+                fingerprints.push(fp);
+            }
             self.authenticate_node(
                 &mut handle,
                 &hop.username,
@@ -659,6 +682,7 @@ impl SshChannel {
         .await?;
 
         if !open_pty_shell {
+            *self.hop_fingerprints.lock().await = fingerprints;
             *self.handle.lock().await = Some(handle);
             self.restore_remote_forwards().await;
             return Ok(());
@@ -1515,6 +1539,11 @@ impl ChannelHandle for SshChannel {
     }
 
     async fn reconnect(&self) -> Result<()> {
+        let _guard = self.reconnecting.lock().await;
+        // 同一连接上的多个会话可能同时发现断线。后到的重连不能拆掉刚恢复的桥。
+        if self.bridge_only && self.is_alive().await {
+            return Ok(());
+        }
         // 断开旧连接，重建
         if let Some(old) = self.handle.lock().await.take() {
             let _ = old

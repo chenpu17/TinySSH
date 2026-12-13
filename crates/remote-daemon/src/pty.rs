@@ -52,7 +52,7 @@ impl PtyHandle {
         geometry: Geometry,
         profile: &TerminalProfile,
         shell_override: Option<(String, Vec<String>)>,
-        event_tx: mpsc::UnboundedSender<PtyEvent>,
+        event_tx: mpsc::Sender<PtyEvent>,
     ) -> Result<Self, PtyError> {
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -120,7 +120,10 @@ impl PtyHandle {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
-                            if event_tx.send(PtyEvent::Output(buf[..n].to_vec())).is_err() {
+                            if event_tx
+                                .blocking_send(PtyEvent::Output(buf[..n].to_vec()))
+                                .is_err()
+                            {
                                 // Manager dropped; exit reader thread cleanly.
                                 break;
                             }
@@ -147,7 +150,7 @@ impl PtyHandle {
                     Err(_) => (None, None),
                 };
                 exited_flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                let _ = event_tx.send(PtyEvent::Exited { exit_code, signal });
+                let _ = event_tx.blocking_send(PtyEvent::Exited { exit_code, signal });
             })
             .map_err(|e| PtyError::Open(e.to_string()))?;
 

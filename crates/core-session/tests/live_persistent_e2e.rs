@@ -613,16 +613,23 @@ async fn g2_live_maxsessions_multiplex_and_real_tui_vim_htop() {
     // 1. Open 12 concurrent persistent sessions on a host with sshd MaxSessions=10
     //    (all 12 multiplex through 1 single SSH exec bridge!).
     let t0 = Instant::now();
-    let mut opened = Vec::with_capacity(12);
-    for i in 0..12 {
-        let (sid, rep) = mgr
-            .open_persistent_session(&human(), &host_id, None, Some(&format!("mux-{i}")))
-            .await
-            .unwrap_or_else(|e| {
-                panic!("failed opening multiplexed persistent session #{i}: {e:?}")
-            });
-        opened.push((sid, rep));
-    }
+    let mut opened = futures::future::join_all((0..12).map(|i| {
+        let mgr = mgr.clone();
+        let host_id = host_id.clone();
+        async move {
+            mgr.open_persistent_session(&human(), &host_id, None, Some(&format!("mux-{i}")))
+                .await
+                .unwrap_or_else(|e| {
+                    panic!("failed opening multiplexed persistent session #{i}: {e:?}")
+                })
+        }
+    }))
+    .await;
+    assert_eq!(
+        mgr.ssh_pool.len(),
+        1,
+        "first-use trust must not split the pool"
+    );
     eprintln!(
         "=== [Mux] Opened 12 concurrent persistent sessions over 1 bridge in {:?} (exceeding sshd MaxSessions=10) ===",
         t0.elapsed()

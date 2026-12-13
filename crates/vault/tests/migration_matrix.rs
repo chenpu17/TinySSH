@@ -516,14 +516,50 @@ fn r44_migrate_on_latest_is_noop() {
 /// 2.0 升级兼容验证：含旧 1.x `agents`/`approvals` 数据的老库在 2.0 打开后零报错、主机与凭据完好。
 #[test]
 fn v2_upgrade_opens_legacy_db_with_agents_cleanly() {
+    use base64::Engine;
+    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+    use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+
     set_key();
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("legacy-upgrade.db");
     build_at(&p, 1);
 
-    let v = tinyssh_vault::Vault::open(&p).unwrap();
-    let hosts = v.list_hosts().unwrap();
-    assert!(hosts.iter().any(|h| h.id == "h-ssh"), "老库主机必须保留");
-    let ids = v.list_identities().unwrap();
-    assert!(ids.iter().any(|i| i.id == "i-1"), "老库凭据必须保留");
+    // 按 v1.1.4 的密文格式独立构造，不能用当前 seal 自证向后兼容。
+    let nonce = [3u8; 24];
+    let ciphertext = XChaCha20Poly1305::new_from_slice(&[9u8; 32])
+        .unwrap()
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: b"migration-fixture",
+                aad: b"tinyssh-identity",
+            },
+        )
+        .unwrap();
+    let blob =
+        base64::engine::general_purpose::STANDARD.encode([nonce.as_slice(), &ciphertext].concat());
+    {
+        let db = Connection::open(&p).unwrap();
+        db.execute(
+            "UPDATE identities SET secret_blob=?1 WHERE id='i-1'",
+            [&blob],
+        )
+        .unwrap();
+        db.execute("UPDATE hosts SET identity_id='i-1' WHERE id='h-ssh'", [])
+            .unwrap();
+    }
+    for _ in 0..2 {
+        let v = tinyssh_vault::Vault::open(&p).unwrap();
+        let hosts = v.list_hosts().unwrap();
+        let old = hosts.iter().find(|h| h.id == "h-ssh").unwrap();
+        assert_eq!(old.identity_id.as_deref(), Some("i-1"));
+        assert_eq!(v.host_secret(old).unwrap().1.as_str(), "migration-fixture");
+        assert!(v.list_identities().unwrap().iter().any(|i| i.id == "i-1"));
+        assert_eq!(
+            scalar_text(&p, "SELECT secret_blob FROM identities WHERE id='i-1'").as_ref(),
+            Some(&blob)
+        );
+        assert_eq!(scalar_i64(&p, "SELECT COUNT(*) FROM approvals"), 1);
+    }
 }

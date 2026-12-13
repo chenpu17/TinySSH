@@ -38,6 +38,7 @@ struct CachedWriterTakeover {
 #[derive(Default)]
 pub struct PersistentBridgeRegistry {
     bridges: StdMutex<HashMap<BridgeKey, Arc<BridgeClient>>>,
+    opening: transport_ssh::BridgeKeyLocks,
     takeover_tokens: StdMutex<HashMap<(Id128, Id128), CachedWriterTakeover>>,
 }
 
@@ -79,6 +80,8 @@ impl PersistentBridgeRegistry {
         exec_command: &str,
         handshake_timeout: Duration,
     ) -> session_api::Result<Arc<BridgeClient>> {
+        // 一个 SSH 传输上只建立一个复用桥；失败或取消后由下一个等待者重试。
+        let _guard = self.opening.acquire(&key).await;
         if let Some(existing) = self.get_live_bridge(&key) {
             return Ok(existing);
         }

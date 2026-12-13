@@ -173,6 +173,7 @@ enum DaemonCmd {
         session_id: Id128,
         session_epoch: Id128,
         event: PtyEvent,
+        _slot: tokio::sync::OwnedSemaphorePermit,
     },
     LiveSessionCount {
         reply: oneshot::Sender<usize>,
@@ -526,7 +527,7 @@ pub fn spawn_session_manager(config: DaemonConfig) -> DaemonHandle {
                     match cmd {
                         DaemonCmd::List { reply } => {
                             let mut entries: Vec<SessionEntry> =
-                                sessions.values().map(ManagedSession::to_entry).collect();
+                                sessions.values().filter(|s| s.lifecycle==SessionLifecycle::Running).map(ManagedSession::to_entry).collect();
                             entries.extend(exited_summaries.iter().cloned());
                             let _ = reply.send(Sessions { entries });
                         }
@@ -763,6 +764,7 @@ pub fn spawn_session_manager(config: DaemonConfig) -> DaemonHandle {
                             if let Ok(sess) = get_session_mut(&mut sessions, session_id, session_epoch) {
                                 sess.subscribers.remove(&attachment_id);
                                 let _ = sess.writer.detach_attachment(attachment_id);
+                                if sess.lifecycle==SessionLifecycle::Exited && sess.subscribers.is_empty(){sessions.remove(&session_id);}
                                 // DETACH NEVER terminates the PTY!
                             }
                             let _ = reply.send(());
@@ -783,7 +785,7 @@ pub fn spawn_session_manager(config: DaemonConfig) -> DaemonHandle {
                             };
                             let _ = reply.send(res);
                         }
-                        DaemonCmd::PtyEvent { session_id, session_epoch, event } => {
+                        DaemonCmd::PtyEvent { session_id, session_epoch, event, _slot } => {
                             if let Some(sess) = sessions.get_mut(&session_id) {
                                 if sess.session_epoch != session_epoch {
                                     continue;
@@ -821,6 +823,7 @@ pub fn spawn_session_manager(config: DaemonConfig) -> DaemonHandle {
                                             exited_summaries.pop_front();
                                         }
                                         exited_summaries.push_back(entry);
+                                        if sess.subscribers.is_empty(){sessions.remove(&session_id);}
                                     }
                                 }
                             }
@@ -943,7 +946,10 @@ fn handle_create(
     let session_epoch = Id128::random();
     let geometry = Geometry::new(req.cols, req.rows);
 
-    let (pty_tx, mut pty_rx) = mpsc::unbounded_channel::<PtyEvent>();
+    // Backpressure must reach the blocking PTY reader. Bound both queues so a flood
+    // cannot bury input, snapshots or other sessions under pending 16 KiB reads.
+    const OUTPUT_SLOTS: usize = 8;
+    let (pty_tx, mut pty_rx) = mpsc::channel::<PtyEvent>(OUTPUT_SLOTS);
     let pty = match PtyHandle::spawn(
         geometry,
         &req.terminal_profile,
@@ -965,12 +971,17 @@ fn handle_create(
     // Bridge PTY reader thread events back into the serialized manager actor.
     let fwd_tx = cmd_tx.clone();
     tokio::spawn(async move {
+        let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(OUTPUT_SLOTS));
         while let Some(ev) = pty_rx.recv().await {
+            let Ok(slot) = slots.clone().acquire_owned().await else {
+                break;
+            };
             if fwd_tx
                 .send(DaemonCmd::PtyEvent {
                     session_id,
                     session_epoch,
                     event: ev,
+                    _slot: slot,
                 })
                 .is_err()
             {

@@ -116,7 +116,7 @@ pub struct RemoteScreen {
     geometry: Geometry,
     term: Term<NoopListener>,
     parser: Processor,
-    was_alt_screen: bool,
+    pending_alt: Vec<u8>,
     saved_primary: Option<ScreenGridSnapshot>,
 }
 
@@ -135,7 +135,7 @@ impl RemoteScreen {
             geometry,
             term,
             parser: Processor::new(),
-            was_alt_screen: false,
+            pending_alt: Vec::new(),
             saved_primary: None,
         }
     }
@@ -147,28 +147,39 @@ impl RemoteScreen {
     /// Feed raw PTY output bytes into the headless terminal.
     /// Detects alt-screen entry to preserve a faithful primary-buffer snapshot.
     pub fn feed(&mut self, bytes: &[u8]) {
-        // Fast path: if bytes contain ESC[?1049h or ESC[?47h or ESC[?1047h and we are currently
-        // on primary screen, snapshot primary right before switching (or scan around marker).
-        if !self.was_alt_screen {
-            if let Some(split_idx) = find_alt_enter_pos(bytes) {
-                if split_idx > 0 {
-                    self.parser.advance(&mut self.term, &bytes[..split_idx]);
-                }
-                if !self.term.mode().contains(TermMode::ALT_SCREEN) {
+        // PTY 读取边界可能落在 DECSET 内。只暂存未完成的短前缀。
+        let mut joined;
+        let bytes = if self.pending_alt.is_empty() {
+            bytes
+        } else {
+            joined = std::mem::take(&mut self.pending_alt);
+            joined.extend_from_slice(bytes);
+            &joined
+        };
+        let mut rest = bytes;
+        while let Some(pos) = rest.iter().position(|&b| b == 0x1b) {
+            self.parser.advance(&mut self.term, &rest[..pos]);
+            rest = &rest[pos..];
+            if let Some(marker) = ALT_ENTRIES.iter().find(|m| rest.starts_with(m)) {
+                if !self.modes().alt_screen {
                     self.saved_primary = Some(self.capture_active_grid());
                 }
-                self.parser.advance(&mut self.term, &bytes[split_idx..]);
-                self.was_alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
-                return;
+                self.parser.advance(&mut self.term, &rest[..marker.len()]);
+                rest = &rest[marker.len()..];
+            } else if ALT_ENTRIES.iter().any(|m| m.starts_with(rest)) {
+                self.pending_alt.extend_from_slice(rest);
+                break;
+            } else {
+                self.parser.advance(&mut self.term, &rest[..1]);
+                rest = &rest[1..];
             }
         }
-
-        self.parser.advance(&mut self.term, bytes);
-        let now_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
-        if self.was_alt_screen && !now_alt {
+        if self.pending_alt.is_empty() {
+            self.parser.advance(&mut self.term, rest);
+        }
+        if !self.modes().alt_screen {
             self.saved_primary = None;
         }
-        self.was_alt_screen = now_alt;
     }
 
     pub fn resize(&mut self, geometry: Geometry) {
@@ -324,12 +335,26 @@ impl RemoteScreen {
     }
 }
 
-fn find_alt_enter_pos(bytes: &[u8]) -> Option<usize> {
-    const PATTERNS: &[&[u8]] = &[b"\x1b[?1049h", b"\x1b[?1047h", b"\x1b[?47h"];
-    PATTERNS
-        .iter()
-        .filter_map(|pat| bytes.windows(pat.len()).position(|w| w == *pat))
-        .min()
+const ALT_ENTRIES: &[&[u8]] = &[b"\x1b[?1049h", b"\x1b[?1047h", b"\x1b[?47h"];
+
+#[test]
+fn split_alt_entry_preserves_primary_after_restore() {
+    let marker = b"\x1b[?1049h";
+    for at in 0..=marker.len() {
+        let mut src = RemoteScreen::new(Geometry::new(80, 24), 0);
+        src.feed(b"BEFORE");
+        src.feed(&marker[..at]);
+        src.feed(&marker[at..]);
+        src.feed(b"EDITOR");
+        let mut restored = RemoteScreen::new(Geometry::new(80, 24), 0);
+        restored.feed(&src.export_resync_vt());
+        assert!(restored.visible_lines().join("").contains("EDITOR"));
+        restored.feed(b"\x1b[?1049l");
+        assert!(
+            restored.visible_lines().join("").contains("BEFORE"),
+            "split at {at}"
+        );
+    }
 }
 
 fn emit_sgr(out: &mut Vec<u8>, fg: Color, bg: Color, bold: bool, underline: bool, inverse: bool) {

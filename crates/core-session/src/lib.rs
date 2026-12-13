@@ -427,7 +427,9 @@ impl SessionManager {
             .await;
             return Err(e);
         }
-        h.reset_scene_after_reconnect().await;
+        if !h.channel.is_persistent() {
+            h.reset_scene_after_reconnect().await;
+        }
         spawn_pump(h.clone(), rx);
         if h.kind == "ssh" {
             h.reinject_integration().await;

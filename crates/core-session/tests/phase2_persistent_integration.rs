@@ -529,6 +529,36 @@ async fn session_manager_persistent_channel_lifecycle_detach_keeps_pty_alive() {
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].state, SessionState::Connected);
 
+    // 自动重连要保留接收器切换期间的历史输出，并且只分发实时通知。
+    let mut notices = mgr.center.notice_tx.subscribe();
+    ch.write(b"sleep 0.2; printf 'DURING_%s\\n\\033]9;OLD\\007' LOSS\n")
+        .await
+        .unwrap();
+    ch.close().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            if ch.is_alive().await
+                && mgr
+                    .read_screen(&actor, sid.clone())
+                    .await
+                    .unwrap()
+                    .text
+                    .contains("DURING_LOSS")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("断线期间的输出须实际到达屏幕");
+    ch.write(b"printf '\\033]9;NEW\\007'\n").await.unwrap();
+    let notice = tokio::time::timeout(Duration::from_secs(3), notices.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(notice.body, "NEW");
+
     // 3. Closing the local tab sends DETACH ONLY — remote PTY keeps running!
     mgr.close_session(&actor, sid).await.unwrap();
     assert_eq!(
@@ -546,4 +576,109 @@ async fn session_manager_persistent_channel_lifecycle_detach_keeps_pty_alive() {
     assert_eq!(daemon.live_session_count().await, 0);
 
     daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn cold_attach_keeps_more_than_four_mib() {
+    use core_session::persistent_channel::PersistentChannelHandle;
+    use session_api::transport::ChannelHandle;
+    let daemon = spawn_session_manager(DaemonConfig {
+        shell_override: Some(("/bin/sh".into(), vec![])),
+        ..DaemonConfig::default()
+    });
+    let client = connect_in_process_bridge(daemon.clone()).await;
+    let geom = Geometry::new(80, 24);
+    let created = client
+        .create(
+            Id128::random(),
+            "cold-history",
+            geom,
+            TerminalProfile::default(),
+        )
+        .await
+        .unwrap();
+    let registry = Arc::new(PersistentBridgeRegistry::new());
+    let attach = || {
+        PersistentChannelHandle::attach_from_client(
+            None,
+            client.clone(),
+            registry.clone(),
+            None,
+            created.session_id,
+            created.session_epoch,
+            None,
+            BaselineKind::None,
+            geom,
+        )
+    };
+    let ch = attach().await.unwrap();
+    let mut rx = ch.subscribe_output();
+    ch.write(
+        b"printf 'START_%s\\n' HISTORY; head -c 5242880 /dev/zero; printf 'END_%s\\n' HISTORY\n",
+    )
+    .await
+    .unwrap();
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            bytes.extend(rx.recv().await.unwrap());
+            if bytes[bytes.len().saturating_sub(128)..]
+                .windows(11)
+                .any(|s| s == b"END_HISTORY")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    ch.close().await.unwrap();
+    let cold = attach().await.unwrap();
+    let report = cold.persistent_resume_report().unwrap();
+    assert_eq!(report.quality, PersistentResumeQuality::ExactWarm);
+    let output = cold.subscribe_output().try_recv().unwrap();
+    assert_eq!(output.len() as u64, report.replayed_bytes);
+    assert!(output.starts_with(&bytes));
+    cold.terminate_persistent(true).await.unwrap();
+}
+
+#[tokio::test]
+async fn peer_eof_rejects_requests_and_exited_sessions_are_listed_once() {
+    let daemon = spawn_session_manager(DaemonConfig {
+        shell_override: Some(("/bin/sh".into(), vec!["-c".into(), "exit 0".into()])),
+        ..DaemonConfig::default()
+    });
+    let (a, b) = tokio::io::duplex(128 * 1024);
+    let (ar, aw) = tokio::io::split(a);
+    let (br, bw) = tokio::io::split(b);
+    let bridge = tokio::spawn(serve_bridge_connection(br, bw, daemon.clone()));
+    let client = BridgeClient::connect(ar, aw, Duration::from_secs(3))
+        .await
+        .unwrap();
+    client
+        .create(
+            Id128::random(),
+            "short",
+            Geometry::new(80, 24),
+            TerminalProfile::default(),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while daemon.live_session_count().await != 0 {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(client.list().await.unwrap().entries.len(), 1);
+    bridge.abort();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !client.is_closed() {
+            tokio::task::yield_now().await;
+        }
+        assert!(client.ping().await.is_err());
+    })
+    .await
+    .unwrap();
 }

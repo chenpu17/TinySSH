@@ -71,6 +71,7 @@ pub struct BridgeClient {
     next_stream_id: AtomicU32,
     tx_out: mpsc::UnboundedSender<RawFrame>,
     pending: Arc<Mutex<PendingMap>>,
+    closed: tokio::sync::watch::Sender<bool>,
 }
 
 impl BridgeClient {
@@ -127,40 +128,55 @@ impl BridgeClient {
             streams: HashMap::new(),
         }));
 
+        let (closed, mut stopped) = tokio::sync::watch::channel(false);
+        let mut read_stop = stopped.clone();
+        let write_closed = closed.clone();
+        let read_closed = closed.clone();
+        let pending_writer = pending.clone();
         tokio::spawn(async move {
-            while let Some(frame) = rx_out.recv().await {
-                if let Ok(bytes) = frame.encode() {
-                    if writer.write_all(&bytes).await.is_err() {
-                        break;
-                    }
-                    if writer.flush().await.is_err() {
+            let write = async {
+                while let Some(frame) = rx_out.recv().await {
+                    let Ok(bytes) = frame.encode() else { break };
+                    if writer.write_all(&bytes).await.is_err() || writer.flush().await.is_err() {
                         break;
                     }
                 }
+            };
+            tokio::select! {
+                _ = stopped.changed() => return,
+                _ = write => {}
             }
+            write_closed.send_replace(true);
+            fail_all(&pending_writer).await;
         });
 
         let pending_reader = Arc::clone(&pending);
         tokio::spawn(async move {
-            let mut decoder = FrameDecoder::new();
-            if !trailing.is_empty() && decoder.push(&trailing).is_err() {
-                fail_all(&pending_reader).await;
-                return;
-            }
-            dispatch_ready_frames(&mut decoder, &pending_reader).await;
+            let read = async {
+                let mut decoder = FrameDecoder::new();
+                if !trailing.is_empty() && decoder.push(&trailing).is_err() {
+                    return;
+                }
+                dispatch_ready_frames(&mut decoder, &pending_reader).await;
 
-            let mut rbuf = vec![0u8; 32 * 1024];
-            loop {
-                match reader.read(&mut rbuf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if decoder.push(&rbuf[..n]).is_err() {
-                            break;
+                let mut rbuf = vec![0u8; 32 * 1024];
+                loop {
+                    match reader.read(&mut rbuf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if decoder.push(&rbuf[..n]).is_err() {
+                                break;
+                            }
+                            dispatch_ready_frames(&mut decoder, &pending_reader).await;
                         }
-                        dispatch_ready_frames(&mut decoder, &pending_reader).await;
                     }
                 }
+            };
+            tokio::select! {
+                _ = read_stop.changed() => return,
+                _ = read => {}
             }
+            read_closed.send_replace(true);
             fail_all(&pending_reader).await;
         });
 
@@ -176,6 +192,7 @@ impl BridgeClient {
             next_req_id: AtomicU64::new(1),
             next_stream_id: AtomicU32::new(1),
             tx_out,
+            closed,
             pending,
         };
 
@@ -206,7 +223,7 @@ impl BridgeClient {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.tx_out.is_closed()
+        *self.closed.borrow() || self.tx_out.is_closed()
     }
 
     async fn request(&self, stream_id: u32, msg: Message) -> Result<Message, ClientError> {
@@ -215,10 +232,19 @@ impl BridgeClient {
         let (tx, rx) = oneshot::channel();
         {
             let mut guard = self.pending.lock().await;
+            if self.is_closed() {
+                return Err(ClientError::Closed);
+            }
             guard.requests.insert(req_id, tx);
         }
         self.tx_out.send(frame).map_err(|_| ClientError::Closed)?;
-        match rx.await {
+        let result = tokio::time::timeout(Duration::from_secs(15), rx).await;
+        let Ok(reply) = result else {
+            self.closed.send_replace(true);
+            fail_all(&self.pending).await;
+            return Err(ClientError::Closed);
+        };
+        match reply {
             Ok(Ok(Message::Error(err))) => Err(ClientError::Remote(err)),
             Ok(Ok(m)) => Ok(m),
             Ok(Err(e)) => Err(e),
@@ -227,6 +253,9 @@ impl BridgeClient {
     }
 
     fn send_async(&self, stream_id: u32, msg: Message) -> Result<(), ClientError> {
+        if self.is_closed() {
+            return Err(ClientError::Closed);
+        }
         let frame = msg.to_raw_frame(stream_id, 0)?;
         self.tx_out.send(frame).map_err(|_| ClientError::Closed)?;
         Ok(())
