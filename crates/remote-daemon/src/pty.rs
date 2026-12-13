@@ -1,10 +1,11 @@
 use std::fs;
 use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use remote_protocol::id::Geometry;
@@ -64,6 +65,21 @@ impl PtyHandle {
             })
             .map_err(|e| PtyError::Open(e.to_string()))?;
 
+        // dup 共享 O_NONBLOCK。读线程持有独立 fd 用于 poll，不能借用可能先释放的 master。
+        let fd = pair
+            .master
+            .as_raw_fd()
+            .ok_or_else(|| PtyError::Open("missing master fd".into()))?;
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(PtyError::Open(std::io::Error::last_os_error().to_string()));
+        }
+        let mut reader = fs::File::from(
+            unsafe { BorrowedFd::borrow_raw(fd) }
+                .try_clone_to_owned()
+                .map_err(|e| PtyError::Open(e.to_string()))?,
+        );
+
         let account = AccountInfo::current_user();
         let ambient: Vec<(String, String)> = std::env::vars().collect();
         let mut env_map = build_whitelisted_env(&account, profile, &ambient);
@@ -99,10 +115,6 @@ impl PtyHandle {
         // Close slave in parent so EOF is observed cleanly when child exits.
         drop(pair.slave);
 
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| PtyError::Open(e.to_string()))?;
         let writer = pair
             .master
             .take_writer()
@@ -129,6 +141,23 @@ impl PtyHandle {
                             }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            let mut poll = libc::pollfd {
+                                fd: reader.as_raw_fd(),
+                                events: libc::POLLIN,
+                                revents: 0,
+                            };
+                            let rc = unsafe { libc::poll(&mut poll, 1, -1) };
+                            if rc < 0
+                                && std::io::Error::last_os_error().kind()
+                                    != std::io::ErrorKind::Interrupted
+                            {
+                                break;
+                            }
+                            if rc > 0 && poll.revents & libc::POLLIN == 0 {
+                                break;
+                            }
+                        }
                         Err(_) => {
                             // EIO on Linux PTY master when slave closes is normal EOF.
                             break;
@@ -178,29 +207,47 @@ impl PtyHandle {
         let Ok(mut guard) = self.writer.lock() else {
             return PtyWriteOutcome::Rejected;
         };
+        // manager 必须能继续消费 PTY 输出。整帧共享预算，禁止逐次重置超时。
+        let deadline = Instant::now() + Duration::from_millis(8);
         let mut written = 0usize;
-        while written < data.len() {
+        while written < data.len() && Instant::now() < deadline {
             match guard.write(&data[written..]) {
-                Ok(0) => {
-                    return if written == 0 {
-                        PtyWriteOutcome::Rejected
-                    } else {
-                        PtyWriteOutcome::Partial(written as u32)
-                    };
-                }
+                Ok(0) => break,
                 Ok(n) => written += n,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => {
-                    return if written == 0 {
-                        PtyWriteOutcome::Rejected
-                    } else {
-                        PtyWriteOutcome::Partial(written as u32)
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    let Some(fd) = self
+                        .master
+                        .lock()
+                        .ok()
+                        .and_then(|master| master.as_raw_fd())
+                    else {
+                        break;
                     };
+                    let mut poll = libc::pollfd {
+                        fd,
+                        events: libc::POLLOUT,
+                        revents: 0,
+                    };
+                    let ms = deadline
+                        .saturating_duration_since(Instant::now())
+                        .as_millis() as i32;
+                    if unsafe { libc::poll(&mut poll, 1, ms) } <= 0
+                        || poll.revents & libc::POLLOUT == 0
+                    {
+                        break;
+                    }
                 }
+                Err(_) => break,
             }
         }
-        let _ = guard.flush();
-        PtyWriteOutcome::Written(written as u32)
+        if written == data.len() {
+            PtyWriteOutcome::Written(written as u32)
+        } else if written == 0 {
+            PtyWriteOutcome::Rejected
+        } else {
+            PtyWriteOutcome::Partial(written as u32)
+        }
     }
 
     pub fn resize(&self, geometry: Geometry) -> Result<(), PtyError> {
@@ -429,6 +476,36 @@ fn sh_single_quote(s: &str) -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn full_output_and_unread_stdin_do_not_block_the_manager() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let pty = Arc::new(
+            PtyHandle::spawn(
+                Geometry::new(80, 24),
+                &TerminalProfile::default(),
+                Some((
+                    "/bin/sh".into(),
+                    vec!["-c".into(), "stty raw -echo && exec yes".into()],
+                )),
+                tx,
+            )
+            .unwrap(),
+        );
+        let (done, result) = std::sync::mpsc::channel();
+        let writer = Arc::clone(&pty);
+        assert!(matches!(rx.blocking_recv(), Some(PtyEvent::Output(_))));
+        let task = thread::spawn(move || {
+            let outcome = writer.write_input(&vec![b'x'; 1024 * 1024]);
+            let _ = done.send(outcome);
+        });
+        let outcome = result.recv_timeout(Duration::from_secs(2));
+        pty.terminate(TerminationPolicy::ForceKill);
+        drop(rx);
+        let outcome = outcome.expect("PTY write blocked");
+        task.join().unwrap();
+        assert!(matches!(outcome, PtyWriteOutcome::Partial(n) if n > 0 && n < 1024 * 1024));
+    }
 
     #[test]
     fn non_invasive_osc133_init_builds_cleanly_for_bash_zsh_fish_and_sh() {

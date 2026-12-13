@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, Mutex, MutexGuard};
+use tokio::sync::{broadcast, Mutex};
 
 /// TOFU 主机指纹回调：异步（人类确认可能跨秒级等待）。None = 全接受（测试专用）。
 pub type HostKeyCheck = Arc<
@@ -262,13 +262,6 @@ pub(crate) fn ssh_bridge_config() -> Arc<client::Config> {
     })
 }
 
-/// SFTP 临时通道（upload/download/list_dir/resolve/stat 同模式）：
-/// handle guard 与 session 成对返回（guard 保活期间连接不可被并发 close）。
-type SftpBorne<'a> = (
-    MutexGuard<'a, Option<Handle<ClientHandler>>>,
-    russh_sftp::client::SftpSession,
-);
-
 /// C4（R30）：SFTP 状态码 → 可区别错误（不存在/权限不足 → 专用变体），其余归 Io。
 fn map_sftp_err(op: &str, path: &str, e: russh_sftp::client::error::Error) -> Error {
     if let russh_sftp::client::error::Error::Status(st) = &e {
@@ -361,9 +354,12 @@ fn wrap_hop(hop: &JumpHop, e: Error) -> Error {
 }
 
 impl SshChannel {
-    /// SFTP 临时通道开启（subsystem + init）。guard 与 session 成对——调用方
-    /// 在使用期间持有 guard，防并发 close 拆掉连接。
-    async fn sftp_channel(&self) -> Result<SftpBorne<'_>> {
+    fn forward_callback(&self) -> Option<ForwardStateCb> {
+        self.forward_cb.lock().unwrap().clone()
+    }
+
+    /// 只在打开独立通道时占用共享 SSH 句柄，后续 RPC 由通道自行报告断线。
+    async fn sftp_channel(&self) -> Result<russh_sftp::client::SftpSession> {
         let guard = self.handle.lock().await;
         if guard.is_none() {
             return Err(Error::SessionClosed);
@@ -373,6 +369,7 @@ impl SshChannel {
             Error::ConnectFailed(format!("sftp channel: {e}"))
         })
         .await?;
+        drop(guard);
         sftp_step(channel.request_subsystem(true, "sftp"), |e| {
             Error::ConnectFailed(format!("sftp subsystem: {e}"))
         })
@@ -382,7 +379,7 @@ impl SshChannel {
             |e| Error::ConnectFailed(format!("sftp init: {e}")),
         )
         .await?;
-        Ok((guard, sftp))
+        Ok(sftp)
     }
 
     pub async fn connect(target: SshTarget, cols: u16, rows: u16) -> Result<Arc<Self>> {
@@ -1563,7 +1560,11 @@ impl ChannelHandle for SshChannel {
         // 执行，gen 未变仍等于其 my_gen，会把刚武装的 alive=true 撤销。
         self.gen.fetch_add(1, Ordering::SeqCst);
         self.alive.store(true, Ordering::SeqCst);
-        self.establish().await
+        let result = self.establish().await;
+        if result.is_err() {
+            self.alive.store(false, Ordering::SeqCst);
+        }
+        result
     }
 
     async fn close(&self) -> Result<()> {
@@ -1787,7 +1788,7 @@ impl ChannelHandle for SshChannel {
     /// C4（R30）：路径规范化。path=None → SFTP 初始目录（canonicalize "."）。
     async fn resolve_path(&self, path: Option<&str>) -> Result<PathResolved> {
         let target = path.unwrap_or(".");
-        let (_guard, sftp) = self.sftp_channel().await?;
+        let sftp = self.sftp_channel().await?;
         let canon = sftp_step(sftp.canonicalize(target), |e| {
             map_sftp_err("realpath", target, e)
         })
@@ -1799,7 +1800,7 @@ impl ChannelHandle for SshChannel {
     /// C4（R30）：条目元数据。kind/symlink_target=lstat 语义；is_dir/size/mtime=
     /// 跟随语义（链接取目标，失败回落链接本体）；canonical 悬空链接为 None（§352 不猜路径）。
     async fn stat_entry(&self, path: &str) -> Result<EntryStat> {
-        let (_guard, sftp) = self.sftp_channel().await?;
+        let sftp = self.sftp_channel().await?;
         let lst = sftp_step(sftp.symlink_metadata(path), |e| {
             map_sftp_err("lstat", path, e)
         })
@@ -1848,7 +1849,7 @@ impl ChannelHandle for SshChannel {
     /// （服务端已裁决失败，含目标已存在竞态）→ Rejected；IO/Timeout 等=请求已
     /// 发出、应答丢失/失稳 → Ambiguous（提交与否不可知，调用方落 OutcomeUnknown）。
     async fn publish_hardlink(&self, existing: &str, new: &str) -> Result<PublishOutcome> {
-        let (_guard, sftp) = self.sftp_channel().await?;
+        let sftp = self.sftp_channel().await?;
         let r = match tokio::time::timeout(
             std::time::Duration::from_secs(SFTP_STEP_SECS),
             sftp.hardlink(existing, new),
@@ -1872,7 +1873,7 @@ impl ChannelHandle for SshChannel {
 
     /// C6/R34：远端文件删除（temp 清理；不存在=幂等 Ok）。
     async fn remove_file(&self, path: &str) -> Result<()> {
-        let (_guard, sftp) = self.sftp_channel().await?;
+        let sftp = self.sftp_channel().await?;
         let r = match tokio::time::timeout(
             std::time::Duration::from_secs(SFTP_STEP_SECS),
             sftp.remove_file(path),
@@ -1905,7 +1906,7 @@ impl ChannelHandle for SshChannel {
         if from == to {
             return Err(Error::InvalidInput("新名称与原名称相同".into()));
         }
-        let (_guard, sftp) = self.sftp_channel().await?;
+        let sftp = self.sftp_channel().await?;
         let probe = sftp_step(sftp.symlink_metadata(to), |e| map_sftp_err("lstat", to, e)).await;
         match probe {
             Ok(_) => {
@@ -1941,7 +1942,7 @@ impl ChannelHandle for SshChannel {
     /// #29：远端目录删除（**不递归**——非空由服务端裁决失败，绝不连带子树；
     /// 不存在=幂等 Ok，与 remove_file 同口径）。
     async fn remove_dir(&self, path: &str) -> Result<()> {
-        let (_guard, sftp) = self.sftp_channel().await?;
+        let sftp = self.sftp_channel().await?;
         let r = match tokio::time::timeout(
             std::time::Duration::from_secs(SFTP_STEP_SECS),
             sftp.remove_dir(path),
@@ -1978,7 +1979,7 @@ impl ChannelHandle for SshChannel {
     /// 重命名同款的「未创建」提示，只有 NoSuchFile 才动手。判存在与建目录之间的
     /// 竞态由服务端 mkdir 自身兜底（已存在必失败，既有条目不受影响）。
     async fn make_dir(&self, path: &str) -> Result<()> {
-        let (_guard, sftp) = self.sftp_channel().await?;
+        let sftp = self.sftp_channel().await?;
         let probe = sftp_step(sftp.symlink_metadata(path), |e| {
             map_sftp_err("lstat", path, e)
         })
@@ -2214,49 +2215,53 @@ fn mark_failed(
     id: &str,
     msg: String,
 ) {
-    if let Some(e) = m.lock().unwrap().get_mut(id) {
-        *e.state.lock().unwrap() = ("Failed".into(), Some(msg));
-        if let Some(cb) = e.callback.as_ref().or(cb.as_ref()) {
-            cb(&id.to_string());
-        }
-    }
+    transition_forward(m, cb, id, None, "Failed", Some(msg));
 }
 
-/// 数据面降级（审核中-4）：监听仍在但隧道当前不可用（断线/通道开启失败）。
-/// 仅从 Listening 降级——不覆盖 Failed（配置性失败）与已是 Degraded 的旧原因。
 fn mark_degraded(
     m: &StdMutex<HashMap<ForwardId, FwdEntry>>,
     cb: &Option<ForwardStateCb>,
     id: &str,
     msg: &str,
 ) {
-    if let Some(e) = m.lock().unwrap().get(id) {
-        let mut st = e.state.lock().unwrap();
-        if st.0 == "Listening" {
-            *st = ("Degraded".into(), Some(msg.to_string()));
-            drop(st);
-            if let Some(cb) = e.callback.as_ref().or(cb.as_ref()) {
-                cb(&id.to_string());
-            }
-        }
-    }
+    transition_forward(
+        m,
+        cb,
+        id,
+        Some("Listening"),
+        "Degraded",
+        Some(msg.to_owned()),
+    );
 }
 
-/// 下一连接成功即恢复（仅 Degraded → Listening；不动 Failed）
 fn mark_recovered(
     m: &StdMutex<HashMap<ForwardId, FwdEntry>>,
     cb: &Option<ForwardStateCb>,
     id: &str,
 ) {
-    if let Some(e) = m.lock().unwrap().get(id) {
-        let mut st = e.state.lock().unwrap();
-        if st.0 == "Degraded" {
-            *st = ("Listening".into(), None);
-            drop(st);
-            if let Some(cb) = e.callback.as_ref().or(cb.as_ref()) {
-                cb(&id.to_string());
-            }
+    transition_forward(m, cb, id, Some("Degraded"), "Listening", None);
+}
+
+fn transition_forward(
+    m: &StdMutex<HashMap<ForwardId, FwdEntry>>,
+    fallback: &Option<ForwardStateCb>,
+    id: &str,
+    from: Option<&str>,
+    to: &str,
+    reason: Option<String>,
+) {
+    let notify = {
+        let entries = m.lock().unwrap();
+        let Some(e) = entries.get(id) else { return };
+        let mut state = e.state.lock().unwrap();
+        if from.is_some_and(|required| state.0 != required) {
+            return;
         }
+        *state = (to.into(), reason);
+        e.callback.clone().or_else(|| fallback.clone())
+    };
+    if let Some(cb) = notify {
+        cb(&id.to_string());
     }
 }
 
@@ -2357,7 +2362,7 @@ async fn pump_direct(
             }
             mark_degraded(
                 &this.forwards,
-                &this.forward_cb.lock().unwrap(),
+                &this.forward_callback(),
                 fwd_id,
                 "会话未连接（重连后自动恢复）",
             );
@@ -2383,7 +2388,7 @@ async fn pump_direct(
             if socks5 {
                 let _ = tcp.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await;
             }
-            mark_recovered(&this.forwards, &this.forward_cb.lock().unwrap(), fwd_id);
+            mark_recovered(&this.forwards, &this.forward_callback(), fwd_id);
             let mut stream = chan.into_stream();
             let copied = tokio::io::copy_bidirectional(&mut tcp, &mut stream)
                 .await
@@ -2396,7 +2401,7 @@ async fn pump_direct(
                 tracing::info!(forward = fwd_id, "direct 通道零字节即闭——目标侧拒绝");
                 mark_degraded(
                     &this.forwards,
-                    &this.forward_cb.lock().unwrap(),
+                    &this.forward_callback(),
                     fwd_id,
                     "目标不可达或被拒绝（连接即断）",
                 );
@@ -2427,12 +2432,7 @@ async fn pump_direct(
             } else {
                 format!("目标不可达或被拒绝：{e}")
             };
-            mark_degraded(
-                &this.forwards,
-                &this.forward_cb.lock().unwrap(),
-                fwd_id,
-                &msg,
-            );
+            mark_degraded(&this.forwards, &this.forward_callback(), fwd_id, &msg);
         }
     }
 }
@@ -2546,9 +2546,16 @@ mod t44_tests {
     fn forward_state_cb_fires_on_write_paths() {
         let hits: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
         let h2 = hits.clone();
-        let cb: ForwardStateCb = Arc::new(move |id| h2.lock().unwrap().push(id.to_string()));
+        let m = Arc::new(StdMutex::new(HashMap::new()));
+        let weak = Arc::downgrade(&m);
+        let cb: ForwardStateCb = Arc::new(move |id| {
+            assert!(
+                weak.upgrade().unwrap().try_lock().is_ok(),
+                "callback under forwards lock"
+            );
+            h2.lock().unwrap().push(id.to_string());
+        });
         let cb = Some(cb);
-        let m: StdMutex<HashMap<ForwardId, FwdEntry>> = StdMutex::new(HashMap::new());
         insert_entry(
             &m,
             &cb,

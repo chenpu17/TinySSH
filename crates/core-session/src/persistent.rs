@@ -71,6 +71,16 @@ impl PersistentBridgeRegistry {
         guard.remove(key)
     }
 
+    pub fn evict_bridge_if_same(&self, key: &BridgeKey, stale: &Arc<BridgeClient>) {
+        let mut guard = self.bridges.lock().unwrap();
+        if guard
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, stale))
+        {
+            guard.remove(key);
+        }
+    }
+
     /// Open a non-PTY SSH `exec` bridge channel on an authenticated `SshChannel`,
     /// run the `TSSESS02` nonce-aligned handshake, and register it under `key`.
     pub async fn connect_over_ssh(

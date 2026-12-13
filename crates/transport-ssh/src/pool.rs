@@ -186,12 +186,18 @@ impl SshConnectionPool {
             return Ok((key, channel));
         }
         let channel = SshChannel::connect_for_bridge(target).await?;
-        key.verified_host_fingerprint = channel.seen_fingerprint().await.ok_or_else(|| {
-            session_api::Error::ConnectFailed("missing verified SSH fingerprint".into())
-        })?;
+        let Some(fp) = channel.seen_fingerprint().await else {
+            let _ = channel.close().await;
+            return Err(session_api::Error::ConnectFailed(
+                "missing verified SSH fingerprint".into(),
+            ));
+        };
+        key.verified_host_fingerprint = fp;
         {
             let fingerprints = channel.hop_fingerprints.lock().await;
             if fingerprints.len() != key.jump_chain.len() {
+                drop(fingerprints);
+                let _ = channel.close().await;
                 return Err(session_api::Error::ConnectFailed(
                     "SSH jump chain changed".into(),
                 ));

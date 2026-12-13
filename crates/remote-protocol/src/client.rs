@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,6 +55,8 @@ pub enum StreamEvent {
 }
 
 struct PendingMap {
+    next_req_id: u64,
+    next_stream_id: u32,
     requests: HashMap<u64, oneshot::Sender<Result<Message, ClientError>>>,
     streams: HashMap<u32, mpsc::UnboundedSender<StreamEvent>>,
 }
@@ -67,11 +68,15 @@ struct PendingMap {
 pub struct BridgeClient {
     hello_ok: HelloOk,
     skipped_prefix_bytes: usize,
-    next_req_id: AtomicU64,
-    next_stream_id: AtomicU32,
     tx_out: mpsc::UnboundedSender<RawFrame>,
     pending: Arc<Mutex<PendingMap>>,
     closed: tokio::sync::watch::Sender<bool>,
+}
+
+impl Drop for BridgeClient {
+    fn drop(&mut self) {
+        self.closed.send_replace(true);
+    }
 }
 
 impl BridgeClient {
@@ -86,17 +91,18 @@ impl BridgeClient {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        let deadline = tokio::time::Instant::now() + timeout;
         let client_preface = ClientPreface::default_random();
         let preface_bytes = client_preface.encode()?;
-        writer.write_all(&preface_bytes).await?;
-        writer.flush().await?;
 
         let mut aligner =
             BoundedPrefixAligner::with_limit(client_preface.nonce, MAX_PREFACE_PREFIX_SCAN);
         let mut buf = [0u8; 4096];
 
         let (server_preface, skipped_prefix_bytes, trailing) =
-            tokio::time::timeout(timeout, async {
+            tokio::time::timeout_at(deadline, async {
+                writer.write_all(&preface_bytes).await?;
+                writer.flush().await?;
                 loop {
                     let n = reader.read(&mut buf).await?;
                     if n == 0 {
@@ -124,6 +130,8 @@ impl BridgeClient {
 
         let (tx_out, mut rx_out) = mpsc::unbounded_channel::<RawFrame>();
         let pending = Arc::new(Mutex::new(PendingMap {
+            next_req_id: 1,
+            next_stream_id: 1,
             requests: HashMap::new(),
             streams: HashMap::new(),
         }));
@@ -180,7 +188,7 @@ impl BridgeClient {
             fail_all(&pending_reader).await;
         });
 
-        let client = Self {
+        let mut client = Self {
             hello_ok: HelloOk {
                 major,
                 caps: vec![],
@@ -189,8 +197,6 @@ impl BridgeClient {
                 limits: NegotiatedLimits::default(),
             },
             skipped_prefix_bytes,
-            next_req_id: AtomicU64::new(1),
-            next_stream_id: AtomicU32::new(1),
             tx_out,
             closed,
             pending,
@@ -199,15 +205,18 @@ impl BridgeClient {
         let mut caps: Vec<String> = REQUIRED_CAPS.iter().map(|s| s.to_string()).collect();
         caps.push(CAP_REMOTE_SCREEN_V1.to_string());
 
-        let hello_ok = match client
-            .request(0, Message::Hello(Hello { major, caps }))
-            .await?
+        client.hello_ok = match tokio::time::timeout_at(
+            deadline,
+            client.request(0, Message::Hello(Hello { major, caps })),
+        )
+        .await
+        .map_err(|_| ClientError::HandshakeTimeout)??
         {
             Message::HelloOk(ok) => ok,
             other => return Err(ClientError::UnexpectedResponse(other.kind().as_str())),
         };
 
-        Ok(Self { hello_ok, ..client })
+        Ok(client)
     }
 
     pub fn hello_ok(&self) -> &HelloOk {
@@ -227,17 +236,35 @@ impl BridgeClient {
     }
 
     async fn request(&self, stream_id: u32, msg: Message) -> Result<Message, ClientError> {
-        let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
+        let rx = {
+            let mut guard = self.pending.lock().await;
+            self.enqueue(&mut guard, stream_id, msg)?
+        };
+        self.receive(rx).await
+    }
+
+    fn enqueue(
+        &self,
+        guard: &mut PendingMap,
+        stream_id: u32,
+        msg: Message,
+    ) -> Result<oneshot::Receiver<Result<Message, ClientError>>, ClientError> {
+        if self.is_closed() {
+            return Err(ClientError::Closed);
+        }
+        let req_id = guard.next_req_id;
+        guard.next_req_id = req_id.checked_add(1).ok_or(ClientError::Closed)?;
         let frame = msg.to_raw_frame(stream_id, req_id)?;
         let (tx, rx) = oneshot::channel();
-        {
-            let mut guard = self.pending.lock().await;
-            if self.is_closed() {
-                return Err(ClientError::Closed);
-            }
-            guard.requests.insert(req_id, tx);
-        }
         self.tx_out.send(frame).map_err(|_| ClientError::Closed)?;
+        guard.requests.insert(req_id, tx);
+        Ok(rx)
+    }
+
+    async fn receive(
+        &self,
+        rx: oneshot::Receiver<Result<Message, ClientError>>,
+    ) -> Result<Message, ClientError> {
         let result = tokio::time::timeout(Duration::from_secs(15), rx).await;
         let Ok(reply) = result else {
             self.closed.send_replace(true);
@@ -305,13 +332,18 @@ impl BridgeClient {
         &self,
         req: Attach,
     ) -> Result<(u32, Attached, mpsc::UnboundedReceiver<StreamEvent>), ClientError> {
-        let stream_id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
+        // 服务端要求 ATTACH 的 stream_id 严格递增。分配和排队必须共用一把锁，
+        // 响应分发也持有此锁，所以在解锁前完成注册即可。
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
-        {
+        let (stream_id, rx) = {
             let mut guard = self.pending.lock().await;
-            guard.streams.insert(stream_id, ev_tx);
-        }
-        match self.request(stream_id, Message::Attach(req)).await {
+            let id = guard.next_stream_id;
+            guard.next_stream_id = id.checked_add(1).ok_or(ClientError::Closed)?;
+            let rx = self.enqueue(&mut guard, id, Message::Attach(req))?;
+            guard.streams.insert(id, ev_tx);
+            (id, rx)
+        };
+        match self.receive(rx).await {
             Ok(Message::Attached(att)) => Ok((stream_id, att, ev_rx)),
             Ok(other) => {
                 self.pending.lock().await.streams.remove(&stream_id);
@@ -473,15 +505,14 @@ impl BridgeClient {
         stream_id: u32,
         attachment_id: Id128,
     ) -> Result<Detached, ClientError> {
-        let res = match self
+        let res = self
             .request(stream_id, Message::Detach(Detach { attachment_id }))
-            .await?
-        {
+            .await;
+        self.pending.lock().await.streams.remove(&stream_id);
+        match res? {
             Message::Detached(d) => Ok(d),
             other => Err(ClientError::UnexpectedResponse(other.kind().as_str())),
-        };
-        self.pending.lock().await.streams.remove(&stream_id);
-        res
+        }
     }
 
     pub async fn terminate(&self, req: Terminate) -> Result<TerminateResult, ClientError> {

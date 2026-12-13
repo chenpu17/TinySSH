@@ -160,19 +160,15 @@ impl RemoteScreen {
         while let Some(pos) = rest.iter().position(|&b| b == 0x1b) {
             self.parser.advance(&mut self.term, &rest[..pos]);
             rest = &rest[pos..];
-            if let Some(marker) = ALT_ENTRIES.iter().find(|m| rest.starts_with(m)) {
-                if !self.modes().alt_screen {
-                    self.saved_primary = Some(self.capture_active_grid());
-                }
-                self.parser.advance(&mut self.term, &rest[..marker.len()]);
-                rest = &rest[marker.len()..];
-            } else if ALT_ENTRIES.iter().any(|m| m.starts_with(rest)) {
+            let Some(len) = alt_entry_len(rest) else {
                 self.pending_alt.extend_from_slice(rest);
                 break;
-            } else {
-                self.parser.advance(&mut self.term, &rest[..1]);
-                rest = &rest[1..];
+            };
+            if len > 1 && !self.modes().alt_screen {
+                self.saved_primary = Some(self.capture_active_grid());
             }
+            self.parser.advance(&mut self.term, &rest[..len]);
+            rest = &rest[len..];
         }
         if self.pending_alt.is_empty() {
             self.parser.advance(&mut self.term, rest);
@@ -335,25 +331,55 @@ impl RemoteScreen {
     }
 }
 
-const ALT_ENTRIES: &[&[u8]] = &[b"\x1b[?1049h", b"\x1b[?1047h", b"\x1b[?47h"];
+// None 表示 DECSET 尚未收全。限制前缀长度，防止畸形参数无限截留终端输出。
+fn alt_entry_len(bytes: &[u8]) -> Option<usize> {
+    const PREFIX: &[u8] = b"\x1b[?";
+    if PREFIX.starts_with(bytes) {
+        return None;
+    }
+    let Some(params) = bytes.strip_prefix(PREFIX) else {
+        return Some(1);
+    };
+    let Some(end) = params
+        .iter()
+        .take(128)
+        .position(|b| !b.is_ascii_digit() && *b != b';')
+    else {
+        return (params.len() >= 128).then_some(1);
+    };
+    if params[end] == b'h'
+        && params[..end]
+            .split(|&b| b == b';')
+            .any(|mode| matches!(mode, b"1049" | b"1047" | b"47"))
+    {
+        Some(PREFIX.len() + end + 1)
+    } else {
+        Some(1)
+    }
+}
 
 #[test]
 fn split_alt_entry_preserves_primary_after_restore() {
-    let marker = b"\x1b[?1049h";
-    for at in 0..=marker.len() {
-        let mut src = RemoteScreen::new(Geometry::new(80, 24), 0);
-        src.feed(b"BEFORE");
-        src.feed(&marker[..at]);
-        src.feed(&marker[at..]);
-        src.feed(b"EDITOR");
-        let mut restored = RemoteScreen::new(Geometry::new(80, 24), 0);
-        restored.feed(&src.export_resync_vt());
-        assert!(restored.visible_lines().join("").contains("EDITOR"));
-        restored.feed(b"\x1b[?1049l");
-        assert!(
-            restored.visible_lines().join("").contains("BEFORE"),
-            "split at {at}"
-        );
+    for marker in [
+        b"\x1b[?1049h".as_slice(),
+        b"\x1b[?1049;2004h",
+        b"\x1b[?2004;1049h",
+    ] {
+        for at in 0..=marker.len() {
+            let mut src = RemoteScreen::new(Geometry::new(80, 24), 0);
+            src.feed(b"BEFORE");
+            src.feed(&marker[..at]);
+            src.feed(&marker[at..]);
+            src.feed(b"EDITOR");
+            let mut restored = RemoteScreen::new(Geometry::new(80, 24), 0);
+            restored.feed(&src.export_resync_vt());
+            assert!(restored.visible_lines().join("").contains("EDITOR"));
+            restored.feed(b"\x1b[?1049l");
+            assert!(
+                restored.visible_lines().join("").contains("BEFORE"),
+                "split at {at}"
+            );
+        }
     }
 }
 

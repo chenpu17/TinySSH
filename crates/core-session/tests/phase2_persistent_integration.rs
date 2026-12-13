@@ -27,6 +27,57 @@ async fn connect_in_process_bridge(daemon: DaemonHandle) -> Arc<BridgeClient> {
     )
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_attach_preserves_wire_order() {
+    let daemon = spawn_session_manager(DaemonConfig {
+        session_ring_bytes: 512 * 1024,
+        writer_ttl_ms: 15_000,
+        shell_override: Some(("/bin/sh".into(), vec![])),
+    });
+    let client = connect_in_process_bridge(daemon).await;
+    let session = client
+        .create(
+            Id128::random(),
+            "concurrent",
+            Geometry::new(80, 24),
+            TerminalProfile::default(),
+        )
+        .await
+        .unwrap();
+    for _ in 0..8 {
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let client = Arc::clone(&client);
+            tasks.spawn(async move {
+                let (id, att, _rx) = client
+                    .attach(remote_protocol::messages::Attach {
+                        session_id: session.session_id,
+                        session_epoch: session.session_epoch,
+                        resume_cursor: Some(Cursor::ZERO),
+                        baseline_kind: BaselineKind::Initial,
+                        baseline_geometry: Some(Geometry::new(80, 24)),
+                    })
+                    .await
+                    .unwrap();
+                client.detach(id, att.attachment_id).await.unwrap();
+            });
+        }
+        while let Some(result) = tasks.join_next().await {
+            result.unwrap();
+        }
+    }
+    client.ping().await.unwrap();
+    PersistentBridgeRegistry::new()
+        .terminate_session(
+            &client,
+            session.session_id,
+            session.session_epoch,
+            TerminationPolicy::ForceKill,
+        )
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn phase2_reliable_screen_consumer_t12_no_dup_notices_and_self_takeover() {
     let daemon = spawn_session_manager(DaemonConfig {
@@ -50,6 +101,15 @@ async fn phase2_reliable_screen_consumer_t12_no_dup_notices_and_self_takeover() 
 
     // Bridge #1 connected and registered under exact BridgeKey
     let client1 = connect_in_process_bridge(daemon.clone()).await;
+    registry.insert_bridge(key.clone(), Arc::clone(&client1));
+    let stale = connect_in_process_bridge(daemon.clone()).await;
+    registry.evict_bridge_if_same(&key, &stale);
+    assert!(Arc::ptr_eq(
+        &registry.get_live_bridge(&key).unwrap(),
+        &client1
+    ));
+    registry.evict_bridge_if_same(&key, &client1);
+    assert!(registry.get_live_bridge(&key).is_none());
     registry.insert_bridge(key.clone(), Arc::clone(&client1));
     assert!(registry.get_live_bridge(&key).is_some());
 
@@ -504,7 +564,11 @@ async fn session_manager_persistent_channel_lifecycle_detach_keeps_pty_alive() {
     );
 
     // 2. Explicit reconnect via PersistentChannelHandle keeps session Connected & writable!
-    ch.reconnect().await.unwrap();
+    for _ in 0..3 {
+        ch.reconnect().await.unwrap();
+        tokio::task::yield_now().await;
+        assert!(ch.is_alive().await);
+    }
     mgr.send_keys(
         &actor,
         sid.clone(),
