@@ -43,8 +43,11 @@ module.exports = {
     await page.waitForTimeout(600);
     const split = await page.evaluate(() => [...document.querySelectorAll("[role=menu] *")].map((e) => e.textContent.trim()).join(" | "));
     ck.check("分屏菜单有「在右侧显示已有会话」", split.includes("在右侧显示已有会话"), "");
-    // 十一轮：预武装模式退役——菜单指引右键标签路径
-    ck.check("分屏菜单提示「右键标签」路径（预武装退役）", split.includes("右键标签"), "");
+    await page.keyboard.press("Escape");
+    await page.locator(".tab-active").first().click({ button: "right" });
+    await page.locator(".ctx-menu .sm-item").filter({ hasText: "分屏（选择右侧会话）" }).click();
+    ck.check("右键当前标签的分屏操作可打开已有会话列表",
+      await page.locator(".split-menu .sm-item").first().isVisible());
     await page.keyboard.press("Escape");
     await page.waitForTimeout(300);
 

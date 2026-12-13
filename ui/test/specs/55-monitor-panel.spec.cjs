@@ -24,12 +24,13 @@ const cardSel = (page, key) => page.evaluate((k) => {
 const countText = (page) => page.evaluate(() =>
   document.querySelector('[data-testid="monitor-count"]')?.textContent.replace(/\s+/g, " ") ?? "");
 const dashCovers = async (page) => page.evaluate(() => {
-  // 覆盖层语义：标签条中心命中的最上层元素落在大屏内（终端/标签被盖住而非卸载）
+  // 终端仍被大屏覆盖，合并到标题栏的标签既不能被点击，也不能收键盘焦点。
   const tab = document.querySelector(".tab");
   if (!tab) return false;
-  const r = tab.getBoundingClientRect();
+  const row = tab.closest(".tabbar-row");
+  const r = document.querySelector(".main").getBoundingClientRect();
   const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-  return !!hit && !!hit.closest(".mon-dash");
+  return !!hit?.closest(".mon-dash") && row.inert && getComputedStyle(row).visibility === "hidden";
 });
 const cpuPts = (page, key) => page.evaluate((k) =>
   document.querySelector(`[data-mon-key="${k}"] .mon-spark.cpu polyline`)?.points.length ?? 0, key);

@@ -42,15 +42,13 @@ export function ConfirmDialogs({
                   （转发数），任务/传输状态未知时明确未知，不声称空闲 */}
               <div className="hk-title" id="dlg-close-title">{t("关闭与 {0} 的会话？", confirm.hostName)}</div>
               <div>{t("终端现场不可恢复——重连会是全新现场（记录保留）。")}</div>
-              <div className="dim" style={{ marginTop: 6, fontSize: "calc(12px * var(--ui-font-scale))" }}>
-                · {t("将受影响的转发：")}{confirmImpact ? (confirmImpact.forwards > 0 ? t("{0} 条（随会话关闭）", confirmImpact.forwards) : t("无")) : t("状态未知（查询失败）")}
-                <br />· {t("正在运行的任务/传输：状态未知——如有重要作业请先确认")}
+              <ul className="session-impact">
+                <li>{t("将受影响的转发：")}{confirmImpact ? (confirmImpact.forwards > 0 ? t("{0} 条（随会话关闭）", confirmImpact.forwards) : t("无")) : t("状态未知（查询失败）")}</li>
+                <li>{t("正在运行的任务/传输：状态未知——如有重要作业请先确认")}</li>
                 {confirm.paneCount > 0 && (
-                  <>
-                    <br />· {t("面板中的 {0} 个 tmux 格子会一并关闭视图；tmux 会话仍在远端运行。", String(confirm.paneCount))}
-                  </>
+                  <li>{t("面板中的 {0} 个 tmux 格子会一并关闭视图；tmux 会话仍在远端运行。", String(confirm.paneCount))}</li>
                 )}
-              </div>
+              </ul>
               <div className="hk-actions">
                 <button className="danger" disabled={confirmBusy} onClick={confirmAction}>{confirmBusy ? t("关闭中…") : t("关闭会话")}</button>
                 <button className="ghost" data-autofocus disabled={confirmBusy} onClick={() => setConfirm(null)}>{t("取消")}</button>

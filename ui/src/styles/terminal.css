@@ -12,29 +12,29 @@
    运行 → 网络 → 磁盘，主机名可省略，CPU/内存恒在。 */
 .metrics-bar {
   flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 14px;
-  font-size: calc(11px * var(--ui-font-scale)); color: var(--text-sub);
+  font-size: var(--type-caption); color: var(--text-sub);
   white-space: nowrap; overflow: hidden;
   -webkit-user-select: none; user-select: none;
   container-type: inline-size;
 }
-.metrics-bar .mhost { flex: 0 1 auto; min-width: 48px; color: var(--accent); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.metrics-bar .mhost { flex: 0 1 auto; min-width: 48px; color: var(--accent); font-weight: var(--weight-label); overflow: hidden; text-overflow: ellipsis; }
 .metrics-bar .mseg { flex: none; display: inline-flex; align-items: center; gap: 5px; }
-.metrics-bar .mspacer { flex: 1 1 auto; min-width: 0; }
-/* 分档阈值按合并后的实际可用宽调低约 100px：状态条右端任务入口与 SSH 短标
-   也占同一行（此前监控条独占终端栏整宽） */
-@container (max-width: 880px) { .metrics-bar .mseg[data-pri="3"] { display: none; } }
-@container (max-width: 780px) { .metrics-bar .mseg[data-pri="2"] { display: none; } }
-@container (max-width: 680px) { .metrics-bar .mseg[data-pri="1"] { display: none; } }
+/* em 按监控栏的实际字号折算，大字档先让出进度线，保留主机名和即时数字。 */
+@container (max-width: 80em) { .metrics-bar .mseg[data-pri="3"] { display: none; } }
+@container (max-width: 71em) { .metrics-bar .mseg[data-pri="2"] { display: none; } }
+@container (max-width: 62em) { .metrics-bar .mseg[data-pri="1"] { display: none; } }
+@container (max-width: 36em) { .metrics-bar .mseg .mbar { display: none; } }
 /* #37 专注态时钟：accent 描边 + 大圆角药丸（与 tmux 快接钮同形态），数值
    tabular-nums 防分钟跳变时整条抖动 */
 .metrics-bar .mclock {
+  margin-left: auto;
   flex: none; display: inline-flex; align-items: center; height: 18px; padding: 0 9px;
   border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums;
   letter-spacing: 0.03em;
 }
-.metrics-bar .mlabel { color: var(--dim); letter-spacing: 0.02em; }
+.metrics-bar .mlabel { color: var(--dim); letter-spacing: 0; }
 .metrics-bar .mval { color: var(--text-sub); }
 .metrics-bar .mnum { font-variant-numeric: tabular-nums; }
 .metrics-bar .down { color: var(--accent); }
@@ -52,9 +52,11 @@
 .metrics-bar .mpause {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
   width: 20px; height: 20px; padding: 0; border: none; border-radius: 5px;
+  margin-left: auto;
   background: transparent; color: var(--dim); cursor: pointer; box-shadow: none;
 }
 .metrics-bar .mpause:hover { background: var(--panel3); color: var(--text); }
+.metrics-bar .mclock + .mpause { margin-left: 0; }
 #term {
   width: 100%; height: 100%; position: relative;
   /* 多视图卡缝与终端正文同底（#48）：旧值混入 10% --text，3px 外框在双子视图
@@ -91,6 +93,13 @@
 /* 分割条：10px 命中区（视线只有 1px，拖拽不跟丢），中线悬停/拖拽时亮 accent-glow；
    拖拽期间全窗锁光标（capture 后指针会跑出条外）并禁选中文本 */
 .pane-div { position: absolute; z-index: 6; touch-action: none; }
+.pane-div::before {
+  content: ""; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  border-radius: 2px; background: var(--border-hover); pointer-events: none;
+}
+.pane-div.div-lr::before { width: 3px; height: 36px; }
+.pane-div.div-tb::before { width: 36px; height: 3px; }
+.pane-div:hover::before, body.split-dragging .pane-div::before { background: var(--accent); }
 .pane-div.div-lr { top: 0; bottom: 0; left: calc(var(--split-frac, 0.5) * 100% - 5px); width: 10px; cursor: col-resize; }
 .pane-div.div-tb { left: 0; right: 0; top: calc(var(--split-frac, 0.5) * 100% - 5px); height: 10px; cursor: row-resize; }
 /* #59：分屏窗格卡片化后已自带 3px 卡缝 + 1px 细描边（找茬五轮 C-1），条中线不再
@@ -99,7 +108,7 @@
 .pane-div::after { content: ""; position: absolute; background: transparent; }
 .pane-div.div-lr::after { top: 0; bottom: 0; left: calc(50% - 0.5px); width: 1px; }
 .pane-div.div-tb::after { left: 0; right: 0; top: calc(50% - 0.5px); height: 1px; }
-.pane-div:hover::after, body.split-dragging .pane-div::after { background: var(--accent-glow); }
+.pane-div:hover::after, body.split-dragging .pane-div::after { background: var(--accent); }
 /* 键盘可达（Tab 聚焦分割条/组名胶囊）：焦点环只落在那条 1px 中线上，不糊满 10px 命中区 */
 .pane-div:focus-visible { outline: none; }
 .pane-div:focus-visible::after { background: var(--accent); box-shadow: 0 0 0 2px var(--accent-glow); }
@@ -159,16 +168,16 @@ body.split-dragging .pane-div .div-group { opacity: 1; pointer-events: auto; }
   display: none; position: absolute; inset: 0; z-index: 4;
   flex-direction: column; align-items: center; justify-content: center; gap: 6px;
   padding: 26px 12px 12px; text-align: center;
-  background: var(--dead-scrim);
+  background: color-mix(in srgb, var(--bg) 60%, transparent);
   -webkit-user-select: none; user-select: none;
 }
 .term-session.pane-left.pane-dead .pane-scrim,
 .term-session.pane-right.pane-dead .pane-scrim,
 .term-session.pane-top.pane-dead .pane-scrim,
 .term-session.pane-bottom.pane-dead .pane-scrim { display: flex; }
-.pane-scrim-state { font-size: calc(13px * var(--ui-font-scale)); color: var(--text); }
+.pane-scrim-state { font-size: calc(14px * var(--ui-font-scale)); color: var(--text); }
 .pane-scrim-hint { max-width: 320px; font-size: calc(11px * var(--ui-font-scale)); line-height: 1.6; color: var(--text-sub); }
-.pane-scrim-actions { display: flex; gap: 8px; margin-top: 2px; }
+.pane-scrim-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }
 .pane-scrim-actions button { padding: 4px 12px; font-size: calc(12px * var(--ui-font-scale)); }
 .pane-scrim-actions button:disabled { opacity: 0.55; cursor: default; }
 .pane-tag {
@@ -207,7 +216,8 @@ button.ghost.pane-split-btn.pane-exit-btn:not(:disabled):hover {
    pointer-events 维持 none：分屏换位走标签拖拽手势，标题栏不新增交互面 */
 .term-session.pane-left, .term-session.pane-right,
 .term-session.pane-top, .term-session.pane-bottom {
-  padding-top: 28px;
+  --split-head-h: max(30px, calc(24px * var(--ui-font-scale)));
+  padding-top: calc(var(--split-head-h) + 6px);
   /* 子窗口卡片化：3px 卡缝用「页面底」色（--view-seam，见 #term）而非透明——
      两格之间约 6px 的呼吸缝与卡片外壳 --pane-shell 拉开一档色差，子窗口像浮在页面上；
      圆角与 #term 外框同语言。border-box 下外框几何不变（分屏比例/拖拽/回归
@@ -229,12 +239,26 @@ button.ghost.pane-split-btn.pane-exit-btn:not(:disabled):hover {
 }
 .term-session.pane-left .pane-tag, .term-session.pane-right .pane-tag,
 .term-session.pane-top .pane-tag, .term-session.pane-bottom .pane-tag {
-  display: flex; align-items: center; gap: 6px; top: 0; left: 0; right: 0; height: 22px;
-  padding: 0 8px; border-radius: 0; font-size: calc(11px * var(--ui-font-scale));
+  display: flex; align-items: center; gap: 3px; top: 0; left: 0; right: 0; height: var(--split-head-h);
+  padding: 0 5px 0 10px; border-radius: 0; font-size: calc(12px * var(--ui-font-scale));
   background: var(--panel); border-bottom: 1px solid var(--border);
   -webkit-user-select: none; user-select: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.term-session.pane-focused .pane-tag { color: var(--accent); }
+.term-session.pane-focused .pane-tag {
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg));
+  color: var(--accent-text); font-weight: 600;
+}
+.term-session.pane-focused .pane-tag::before {
+  content: ""; width: 3px; height: 14px; margin-right: 4px; background: currentColor; border-radius: 2px;
+}
+.term-session.pane-dead .pane-tag-label { color: var(--warn-text); }
+.term-session .pane-tag button.pane-split-btn {
+  width: 24px; height: 23px; border-radius: 5px; color: var(--text-sub); box-shadow: none;
+}
+.term-session .pane-tag button.pane-split-btn:not(:hover) { background: transparent; border-color: transparent; }
+.term-session.pane-dead .pane-scrim {
+  top: var(--split-head-h); padding: 10px; overflow: auto; justify-content: safe center;
+}
 
 /* tmux 面板（一标签多 tmux 会话）：主视图 + 格子按 paneGrid 平铺（几何由 JS 写内联
    left/top/right/bottom 百分比）。格子 = 标题栏（会话名 + 关闭钮）+ 正文（xterm 挂载
@@ -507,10 +531,7 @@ body.tile-dragging, body.tile-dragging * { cursor: grabbing !important; }
 
 /* 标签页（T19）：中栏顶部一条，与会话一一对应
    精致化（§5.3）：浏览器式上圆角改全圆角 pill，去常显描边，active 用轻投影圈 */
-/* 标签栏（药丸重设计，对标 Termius）：行容器钉住滚动钮与尾部控件；.tabbar 只做
-   横向滚动。标签改浮岛药丸——放弃旧「激活标签与工具栏底缘相接」的连接隐喻，
-   换辨识度：药丸在井色条带上一眼可数，激活态 accent 软底 + 描边 + 微浮阴影，
-   悬停有 120ms 过渡。溢出时用固定 ‹ › 钮与方向渐隐共同提示隐藏标签 */
+/* 只有标签容器横向滚动，两侧操作和溢出箭头固定。 */
 .tabbar-row {
   display: flex; align-items: center; gap: 4px; flex: none;
   padding: 0 10px; height: var(--chrome-tabs-h);
@@ -519,6 +540,8 @@ body.tile-dragging, body.tile-dragging * { cursor: grabbing !important; }
 /* 非标签行内控件（滚动钮/所有标签/新建连接/退出分屏）保持垂直居中；
    仍不折行：窄视口+分屏时「退出分屏」曾 4 字竖排把行撑到 95px（视觉核验员实测） */
 .tabbar-row .ghost, .tabbar-row .tab-scroll { align-self: center; white-space: nowrap; flex: none; }
+/* 标签并入原生标题栏后超出监控覆盖层；保留滚动位置和尺寸，露出窗口拖动区。 */
+.tabbar-row[inert] { visibility: hidden; }
 .tabbar {
   display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0;
   align-self: stretch;
@@ -552,23 +575,17 @@ body.tile-dragging, body.tile-dragging * { cursor: grabbing !important; }
 button.tab-scroll:not(:disabled):hover { background: var(--panel2); color: var(--text); }
 .tab {
   display: flex; align-items: center; gap: 7px; flex: none; min-width: 120px;
-  /* #38 大圆角药丸；桌面舒适档 20px、紧凑档 18px，触屏仍保留 34px 大点击区。
-     行高 34 内上下各留 7px，描边/焦点环仍有完整呼吸空间。 */
-  max-width: 220px; height: 20px; padding: 0 7px 0 10px; font-size: calc(12px * var(--ui-font-scale)); font-weight: 500; color: var(--text-sub);
-  border: 1px solid transparent; border-radius: 10px;
-  background: color-mix(in srgb, var(--panel) 45%, transparent); cursor: pointer; -webkit-user-select: none; user-select: none;
+  max-width: 220px; height: 28px; padding: 0 7px 0 10px; font-size: var(--type-label); font-weight: var(--weight-label); line-height: 1.25; color: var(--text-sub);
+  border: 1px solid transparent; border-radius: 7px;
+  background: transparent; cursor: pointer; -webkit-user-select: none; user-select: none;
   position: relative;
-  transition: background 120ms, color 120ms, border-color 120ms, box-shadow 120ms;
 }
-/* 非激活悬停：药丸浮起成实色；激活态不因悬停褪回 */
-.tab:not(.tab-active):hover { background: var(--panel2); color: var(--text); }
-/* 激活药丸：accent 软底 + 半透 accent 描边 + 微浮阴影 + 顶缘高光一线；
-   底色用 panel2 混 accent——深浅主题下都与井色条带拉开一档 */
+.tab:not(.tab-active):hover { background: var(--quiet-hover); color: var(--text); }
 .tab-active {
-  background: color-mix(in srgb, var(--accent) 13%, var(--panel2));
-  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  background: var(--surface-raised);
+  border-color: var(--border);
   color: var(--text);
-  box-shadow: 0 1px 6px var(--shadow-soft), inset 0 1px 0 color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: var(--shadow-raised);
 }
 /* 分屏成员标记：文字提亮 + 药丸底缘内侧 2px accent 短线（::after 定位，不动
    box-shadow——激活态阴影与拖拽指示都住 box-shadow，不能互抢） */
@@ -707,9 +724,34 @@ body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; }
    accent-soft，深浅色板各有取值）+ 盒体卡片化（panel 渐变底 + 描边 + 浮起阴影），
    内容有了落点。::before 绝对定位脱离 flex 流，不影响居中 */
 .welcome { position: absolute; inset: 0; z-index: 5; display: flex; align-items: flex-start; justify-content: center; color: var(--dim); overflow: auto; padding: 24px 0; }
-.welcome::before {
-  content: ""; position: absolute; inset: 0; pointer-events: none;
-  background: radial-gradient(640px 440px at 50% 34%, var(--accent-soft), transparent 72%);
+.welcome-brand { display: flex; gap: 12px; align-items: center; margin-bottom: 20px; }
+.welcome-open { display: flex; gap: 6px; margin-top: 7px; }
+.welcome-open button.ghost { display: flex; flex: 1; min-width: 0; gap: 8px; padding: 6px 9px; color: var(--text); }
+.welcome-open button > .mono { flex: 1; min-width: 0; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.welcome-open button > svg { color: var(--dim); flex: none; }
+.welcome-open button.ghost:hover { background: var(--accent-soft); border-color: var(--accent-line); }
+.welcome-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
+.welcome-actions button { min-height: 34px; white-space: nowrap; border-radius: 7px; }
+.welcome-actions button.ghost { flex: 1; padding-inline: 6px; border-color: transparent; box-shadow: none; background: transparent; }
+.welcome-actions button.ghost:not(:disabled):hover { background: var(--quiet-hover); color: var(--text); }
+.welcome-target {
+  display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 14px; flex: 0 0 100%; min-width: 0;
+  background: var(--panel2); border: 1px solid var(--border-hover); border-radius: 8px;
+  box-shadow: 0 2px 8px var(--shadow-soft);
+}
+.welcome-target:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.welcome-target input.mono, .welcome-target input.mono:focus {
+  flex: 1; min-width: 0; padding: 0; border: none; outline: none; background: transparent;
+  font-size: calc(14px * var(--ui-font-scale)); box-shadow: none;
+}
+.welcome-target button { flex: none; }
+.welcome .welcome-note { font-weight: 550; color: var(--text-sub); }
+@media (max-height: 640px) {
+  .welcome-brand, .welcome .welcome-actions { margin-bottom: 10px; }
+}
+@media (max-width: 540px) {
+  .welcome .welcome-actions > button { flex-basis: 100%; justify-content: flex-start; }
+  .welcome .welcome-box { padding: 16px; margin-inline: 8px; width: calc(100% - 16px); }
 }
 .welcome-box {
   /* 宽度随界面字号缩放：125% 字号下 470px 卡里每行少放约一两成的字，步骤与快捷
@@ -718,20 +760,15 @@ body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; }
      KI-138：宽度显式钉满（容器宽减两侧 24px 外边距，仍受 max-width 约束）——此前
      是五行教程的长句把卡片撑到 470，教程删掉后中文内容只撑到 408px，卡片会随
      语言、会话数忽宽忽窄 */
-  position: relative; width: calc(100% - 48px); max-width: calc(470px * var(--ui-font-scale)); padding: 30px 34px; margin: auto 24px;
-  background: linear-gradient(180deg, var(--panel2), var(--panel));
-  border: 1px solid var(--border); border-radius: 16px;
-  box-shadow: 0 4px 12px var(--shadow-soft), 0 24px 64px var(--shadow-dialog);
+  position: relative; width: calc(100% - 48px); max-width: calc(470px * var(--ui-font-scale)); padding: 16px 0; margin: auto 24px;
+  background: transparent;
 }
 .welcome-mark {
-  width: 56px; height: 56px; border-radius: 16px; margin-bottom: 16px;
-  background: var(--mark-grad);
-  border: 1px solid var(--accent-line); color: var(--accent);
+  width: 42px; height: 42px; border-radius: 8px;
+  background: var(--text); color: var(--panel);
   display: flex; align-items: center; justify-content: center;
-  box-shadow: 0 8px 32px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
-.welcome-title { color: var(--text); font-weight: 700; font-size: calc(22px * var(--ui-font-scale)); letter-spacing: 0.01em; margin-bottom: 16px; }
-.welcome-sub { font-weight: 500; font-size: calc(12px * var(--ui-font-scale)); color: var(--dim); margin-left: 10px; }
+.welcome-title { color: var(--text); font-weight: 650; font-size: calc(24px * var(--ui-font-scale)); }
 /* 启动提示（KI-138，用户反馈「太占空间，没必要整得这么复杂」）：原为五行教程，每行
    「accent 标签芯片 + 长句」，470px 卡里句句折两行，整块 228px（手机竖屏 246px），
    比四个主行动钮（68px）高三倍。压成一行键帽提示退到卡片底部，与上方内容用一道
@@ -756,12 +793,6 @@ body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; }
 }
 :root[data-platform="android"] .welcome-hints,
 :root[data-platform="ios"] .welcome-hints { display: none; }
-/* 首页四动作 2×2 网格（字体档轮）：单行 flex 时每钮仅 ~94px，中文标签被硬折成
-   「添加主/机」「快速连/接」；双列后每钮 ~197px 全部单行。奇数尾钮（无本机主机时
-   只剩 3 个）通栏兜底，避免右下留空格 */
-.welcome-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
-.welcome-actions button { white-space: nowrap; }
-.welcome-actions button:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .welcome-note { font-size: calc(11px * var(--ui-font-scale)); }
 /* 欢迎页入场编排（视觉品质轮）：mark/标题/行动钮/提示行依次上升入场，总时长 ≤390ms；
    backwards 保证延迟中的子元素入场前隐藏。只动直系子元素的 transform/opacity，

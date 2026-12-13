@@ -1,13 +1,13 @@
 // 应用壳层组件（从 App.tsx 拆出，零语义变更）：Titlebar / ActivityRail / StatusBar
 
+import { useLayoutEffect, useRef } from "react";
 import { inTauri } from "../adapter/bridge";
 import type { Host, SessionInfo, UpdateCheck } from "../adapter/wire";
 import { isMacPlatform, isWindowsPlatform } from "../actions";
 import { APP_VERSION, type SettingsCat } from "../app-data";
 import { formatBinding, type Binding, type KeyActionId } from "../keymap";
-import { IconGauge, IconServer, IconSliders } from "../icons";
+import { IconGauge, IconServer, IconSliders, IconTerminal } from "../icons";
 import { MetricsBar } from "../metrics";
-import { SelfMeterTitlebar } from "../self-meter";
 import { WinControls } from "./window-controls";
 import { t } from "../i18n";
 
@@ -22,17 +22,47 @@ export function Titlebar({
   openExternal: (url: string) => void;
   onOpenAbout: () => void;
 }) {
+  const gapRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const gap = gapRef.current!;
+    const shell = gap.closest<HTMLElement>(".app-shell")!;
+    // 标签和标题栏分属两棵布局树。按中间可拖动区测量，兼容长版本号、更新提示和系统按钮。
+    const measure = () => {
+      const rect = gap.getBoundingClientRect();
+      if (!rect.width) return;
+      shell.style.setProperty("--title-start", Math.ceil(rect.left) + "px");
+      shell.style.setProperty("--title-end", Math.ceil(shell.clientWidth - rect.right) + "px");
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(gap);
+    observer.observe(shell);
+    measure();
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    if (!inTauri || (!isMacPlatform() && !isWindowsPlatform())) return;
+    const root = document.documentElement;
+    const update = () => root.toggleAttribute("data-window-inactive", !document.hasFocus());
+    update();
+    window.addEventListener("blur", update);
+    window.addEventListener("focus", update);
+    return () => {
+      window.removeEventListener("blur", update);
+      window.removeEventListener("focus", update);
+      root.removeAttribute("data-window-inactive");
+    };
+  }, []);
   return (
     <header className="titlebar" data-tauri-drag-region>
-      <div className="tb-left">
+      <div className="tb-left" data-tauri-drag-region>
+        <span className="app-symbol" aria-hidden="true"><IconTerminal size={16} /></span>
         <span className="app-title" data-tauri-drag-region>TinySSH</span>
         <span className="ver-tag" data-tauri-drag-region
           title={t("TinySSH v{0}——编译时间见 设置 → 关于", appVersion ?? APP_VERSION)}>
           v{appVersion ?? APP_VERSION}
         </span>
-        <SelfMeterTitlebar />
       </div>
-      <span style={{ flex: 1 }} data-tauri-drag-region />
+      <span ref={gapRef} className="tb-drag" data-tauri-drag-region />
       <div className="tb-right">
         {updateInfo?.hasUpdate && updateInfo.latest && (
           <button className="update-badge" data-testid="update-badge"

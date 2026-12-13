@@ -13,7 +13,7 @@ import { clampIntoView } from "./ctx-menus";
 import { useLongPress } from "../touch";
 import { joinPath, parentPath, pathBreadcrumbs, pathIsRoot, pathSeparator } from "../path-utils";
 import {
-  IconChevronLeft, IconChevronRight, IconFolderUp, IconCopy, IconDownload, IconFile,
+  IconChevronLeft, IconChevronRight, IconFolderUp, IconCopy, IconDownload, IconFile, IconSearch, IconX,
   IconFolder, IconFolderPlus, IconSave, IconPencil, IconRefresh, IconLocateFixed, IconTrash, IconUpload,
 } from "../icons";
 
@@ -104,12 +104,13 @@ export function FilesPanel({
 }: FilesPanelProps) {
   // 触屏长按文件行 → 文件动作菜单（桌面右键的移动端等价物；下载钮等子控件除外）
   const rowLongPress = useLongPress();
+  const filterRef = useRef<HTMLInputElement>(null);
   // #29 新建文件夹输入行的开合态（面板卸载即复位）；换会话就收起——这一行始终作用
   // 于「当前会话的当前目录」，不跨会话保留半截输入
   const [mkdirOpen, setMkdirOpen] = useState(false);
   useEffect(() => { setMkdirOpen(false); }, [sid]);
   return (
-          <div className="section" ref={sftpWrapRef}>
+          <div className="section sftp-browser" ref={sftpWrapRef}>
             <h4>{t("远程文件")}</h4>
             {sid && !connected && (
               <div className="notice-bar err" role="status" data-testid="sftp-disconnected">
@@ -139,6 +140,7 @@ export function FilesPanel({
                     disabled={!cwd || sftpPath === cwd}
                     onClick={() => cwd && void navigateTo(cwd)}
                   ><IconLocateFixed size={13} /></button>
+                  <span className="sftp-divider" aria-hidden="true" />
                   <button className={"ghost" + (mkdirOpen ? " ts-open" : "")} title={t("新建文件夹（在当前目录；同名条目已存在会被拒绝，不覆盖）")} aria-label={t("新建文件夹")}
                     data-testid="sftp-mkdir-btn" aria-pressed={mkdirOpen}
                     disabled={!sftpPath || sftpLoading}
@@ -192,14 +194,21 @@ export function FilesPanel({
                   </div>
                 )}
                 <div className="row sftp-tools">
-                  <input className="sftp-filter" placeholder={t("筛选名称")} aria-label={t("按名称筛选")}
-                    spellCheck={false} value={sftpFilter} onChange={(e) => setSftpFilter(e.target.value)} />
+                  <div className="sftp-search">
+                    <IconSearch size={13} />
+                    <input ref={filterRef} className="sftp-filter" placeholder={t("筛选名称")} aria-label={t("按名称筛选")}
+                      spellCheck={false} value={sftpFilter} onChange={(e) => setSftpFilter(e.target.value)} />
+                    {sftpFilter && <button className="ghost icon-btn" title={t("清空搜索")} aria-label={t("清空搜索")}
+                      onClick={() => { setSftpFilter(""); filterRef.current?.focus(); }}><IconX size={13} /></button>}
+                  </div>
                   <button className={"ghost" + (sftpShowHidden ? " ts-open" : "")} aria-pressed={sftpShowHidden}
                     title={t("显示隐藏项（Windows 隐藏属性或 . 开头）")} onClick={() => setShowHidden((v) => !v)}>{t("隐藏项")}</button>
                   <button className={"ghost" + (sftpSaveAs ? " ts-open" : "")} aria-pressed={sftpSaveAs}
                     data-testid="sftp-saveas-toggle"
                     title={t("另存为模式：下载时弹出对话框选位置（行内下载、路径下载、菜单「下载」逐文件弹；下载所选多选只弹一次目录选择器，全部落同一目录；右键「另存为…」不受影响）")}
                     onClick={() => setSftpSaveAs((v) => !v)}>{t("另存为")}</button>
+                </div>
+                <div className="sftp-tools sftp-columns" role="group" aria-label={t("排序")}>
                   {([["name", "名称"], ["size", "大小"], ["mtime", "时间"]] as const).map(([k, label]) => (
                     <button key={k} className={"ghost" + (sftpSort.key === k ? " ts-open" : "")} aria-pressed={sftpSort.key === k}
                       title={sftpSort.key === k
@@ -284,9 +293,10 @@ export function FilesPanel({
                         {!e.is_dir && (
                           <button
                             className="ghost sftp-dl"
+                            aria-label={t("下载") + " " + e.name}
                             title={t("下载（存上次下载目录，首次为「下载」文件夹；开「另存为」或菜单「另存为…」可选位置）")}
                             onClick={(ev) => { ev.stopPropagation(); void downloadRemote(joinPath(sftpPath, e.name)); }}
-                          ><IconDownload size={12} />{t("下载")}</button>
+                          ><IconDownload size={14} /></button>
                         )}
                       </div>
                     ))}
@@ -303,7 +313,9 @@ export function FilesPanel({
                       onClick={() => { setSftpSel(new Set()); sftpAnchorRef.current = null; }}>✕</button>
                   </div>
                 )}
-                <div className="side-quiet sftp-help">{t("单击选中（⌘ 多选 / Shift 范围），双击进入目录或查看文件动作；下载存上次下载目录（首次为「下载」文件夹），开「另存为」可在下载时选位置（多选下载只选一次目录）；传输进度见底部队列（状态条「传输 N」展开）。")}</div>
+                {!sftpLoading && !sftpErr && sftpEntries && (
+                  <div className="side-quiet sftp-help">{t("显示 {0} 项", sftpShown.length)}</div>
+                )}
               </>
             )}
           </div>

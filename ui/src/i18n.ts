@@ -476,6 +476,8 @@ const EN: Record<string, string> = {
   "窗口高度不足——分屏临时退化为单窗格，另一个会话仍在当前分屏组中；拉高窗口自动恢复。":
     "Window too short — split temporarily degrades to one pane; the other session stays in this split group. Taller window restores automatically.",
   "收起主机栏恢复分屏": "Collapse host bar to restore split",
+  "窗口过矮，暂时只显示当前窗格": "Window too short. Only the active pane is visible.",
+  "窗口过窄，暂时只显示当前窗格": "Window too narrow. Only the active pane is visible.",
   "窗口宽度不足——分屏临时退化为单窗格，另一个会话仍在标签中；加宽窗口自动恢复。":
     "Window too narrow — split temporarily degrades to one pane; the other session stays in its tab. Wider window restores automatically.",
   "窗口宽度不足——分屏临时退化为单窗格，另一个会话仍在当前分屏组中；加宽窗口自动恢复。":
@@ -506,6 +508,18 @@ const EN: Record<string, string> = {
 
   // —— 欢迎页 ——
   "原生持久 SSH 工作台": "Next-gen native SSH workbench",
+  "最近的持久会话": "Recent persistent sessions",
+  "已打开的会话（{0}）": "Open sessions ({0})",
+  "终端视图": "Terminal view",
+  "输入命令": "Enter a command",
+  "持久会话连接已中断": "Persistent session disconnected",
+  "远端任务状态尚未确认": "Remote task status unknown",
+  "原生持久会话 · 已接入": "Persistent session · Attached",
+  "交互输入已隐藏": "Interactive input hidden",
+  "多行内容将发送到运行中的程序。": "Multiple lines will be sent to the running process.",
+  "粘贴检查失败，未发送": "Paste check failed. Nothing sent.",
+  "交互已切换，未发送": "The active command changed. Nothing sent.",
+  "输入发送失败": "Could not send input",
   "人机协同 SSH 工作台": "Next-gen native SSH workbench",
   "流式视图": "Stream",
   "经典终端": "Classic",
@@ -531,7 +545,8 @@ const EN: Record<string, string> = {
   "会话未连接，输入已暂停": "Session disconnected; input paused",
   "Shift+Enter 换行 · ↵ 执行": "Shift+Enter newline · ↵ Run",
   "执行": "Run",
-  "当前会话尚未检测到 OSC 133 提示符标记；您仍可在下方发送命令，或随时切回经典终端视图。": "OSC 133 shell integration not detected yet; you can still run commands below or switch back to Classic view anytime.",
+  "未检测到命令标记，已保留经典终端": "No shell command markers detected. Staying in Classic.",
+  "读取命令回合失败，已切回经典终端": "Could not read command history. Returned to Classic.",
   "切经典终端": "Classic terminal",
   "显示更早的 {0} 条命令回合": "Show {0} earlier command turns",
   "已就绪 · {0}": "Ready · {0}",
@@ -712,7 +727,7 @@ const EN: Record<string, string> = {
 
   // —— ⌘K 命令面板 / 状态栏 ——
   "命令面板搜索": "Command palette search",
-  "搜索会话、主机与命令…（↑↓ 选择，Enter 执行，Esc 关闭）": "Search sessions, hosts and commands… (↑↓ select, Enter run, Esc close)",
+  "搜索会话、主机与命令…": "Search sessions, hosts and commands…",
   "无匹配——试试会话名、主机地址或「设置」「快速连接」。": "No matches — try a session name, host address, or \"Settings\" / \"Quick connect\".",
   "当前": "current",
   "会话": "Sessions",
@@ -914,7 +929,11 @@ const EN: Record<string, string> = {
   "请先「导入并确认指纹」「生成新密钥」或选择已有密钥": "Import & confirm a fingerprint, generate a new key, or pick an existing one first",
   "例：我的服务器": "e.g. my-server",
   "地址（IP 或域名）": "Address (IP or hostname)",
-  "例：192.168.1.10 或 server.example.com": "e.g. 192.168.1.10 or server.example.com",
+  "跳板机（可选）": "Jump host (optional)",
+  "远端编码": "Remote encoding",
+  "连接后执行的命令（可选）": "Startup command (optional)",
+  "标签（逗号分隔）": "Tags (comma separated)",
+  "临时连接，退出应用后清除连接信息。": "Temporary connection. Connection details are cleared on exit.",
   "端口": "Port",
   "用户名": "Username",
   "例：ops 或 root": "e.g. ops or root",
@@ -1040,6 +1059,8 @@ const EN: Record<string, string> = {
   "修改时间未知": "mtime unknown",
   "下载（存上次下载目录，首次为「下载」文件夹；开「另存为」或菜单「另存为…」可选位置）": "Download (to the last download directory, initially \"Downloads\"; enable Save-as or the menu's \"Save as…\" to pick)",
   "已选 {0} 项": "{0} selected",
+  "显示 {0} 项": "Showing {0}",
+  "排序": "Sort by",
   "下载所选": "Download selected",
   "清除选择": "Clear selection",
   "单击选中（⌘ 多选 / Shift 范围），双击进入目录或查看文件动作；下载存上次下载目录（首次为「下载」文件夹），开「另存为」可在下载时选位置（多选下载只选一次目录）；传输进度见底部队列（状态条「传输 N」展开）。": "Click to select (⌘ multi / Shift range), double-click to open or see actions; downloads go to the last download directory (initially \"Downloads\"), enable Save-as to pick a location (multi-select asks once); transfer progress lives in the bottom queue (status bar \"Transfers N\").",

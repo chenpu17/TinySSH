@@ -96,8 +96,7 @@
   /* 欢迎页：单列铺满，按钮不再两列（手机上两列会把中文标签折行） */
   .welcome { padding: 12px; }
   .welcome-box { max-width: none; width: 100%; margin: 0; padding: 22px 20px; }
-  .welcome-actions { grid-template-columns: 1fr; }
-  .welcome-actions button:last-child:nth-child(odd) { grid-column: auto; }
+  .welcome-actions > button { flex-basis: 100%; }
 
   /* 弹层：全宽贴边，高度让出顶栏与安全区 */
   .add-host-dlg { width: calc(100vw - 20px); max-height: calc(100dvh - 96px); }
@@ -569,8 +568,8 @@
   padding-top: max(env(safe-area-inset-top, 0px), 26px);
   padding-bottom: 0;
 }
-:root[data-platform="android"] .titlebar .app-title,
-:root[data-platform="ios"] .titlebar .app-title {
+:root[data-platform="android"] .titlebar :is(.app-title, .app-symbol),
+:root[data-platform="ios"] .titlebar :is(.app-title, .app-symbol) {
   display: none;
 }
 

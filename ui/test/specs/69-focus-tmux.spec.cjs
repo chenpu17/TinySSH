@@ -23,13 +23,11 @@ module.exports = {
       tab?.click();
     });
     await page.waitForTimeout(700);
-    // #38 大圆角药丸；之后按用户反馈再压 2px：舒适档 20px / 10px 圆角（紧凑档 18px / 9px
-    // 见 100），保完整描边/文字与内部按钮空间
-    ck.check("标签药丸 20px 高 / 10px 圆角（#38 续调）", await page.evaluate(() => {
+    ck.check("2.0 舒适档标签高 28px、圆角 7px", await page.evaluate(() => {
       const t = document.querySelector(".tab");
       if (!t) return false;
       const cs = getComputedStyle(t);
-      return Math.round(t.getBoundingClientRect().height) === 20 && cs.borderRadius === "10px";
+      return Math.round(t.getBoundingClientRect().height) === 28 && cs.borderRadius === "7px";
     }), "");
     const pillBounds = await page.evaluate(() => {
       const t = document.querySelector(".tab");

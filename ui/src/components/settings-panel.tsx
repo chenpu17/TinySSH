@@ -24,7 +24,7 @@ import { isMacPlatform } from "../actions";
 import type { AssistBallSize } from "./assist-ball";
 import { inTauri } from "../adapter/bridge";
 import type { Host, IdentityMeta, IdentityReq, LocalShell, TriggerRule, UpdateCheck, UpdaterInfo } from "../adapter/wire";
-import { IconMinus, IconPlus, IconTrash, IconX } from "../icons";
+import { IconMinus, IconPlus, IconTerminal, IconTrash, IconX } from "../icons";
 import { SelfMeterDetail } from "../self-meter";
 import { t, LOCALE_OPTIONS, type Locale } from "../i18n";
 import { isMobilePlatform } from "../platform";
@@ -354,14 +354,12 @@ export function SettingsPanel({
             <>
               <div className="pop-mask" onClick={closeSettings} />
               <div className="term-settings settings-wide" ref={settingsPanelRef} role="dialog" aria-modal="true" aria-label={t("设置")}>
-                {/* 二十一轮：大气化——标题行带副题，导航带图标与一句话定位，内容卡片分区 */}
                 <div className="settings-head">
                   <div className="settings-head-txt">
                     <b className="settings-title">{t("设置")}</b>
-                    <span className="settings-sub">{t("外观、终端与凭据——预览即时生效，凭据显式提交")}</span>
                   </div>
                   <span style={{ flex: 1 }} />
-                  <button className="ghost" title={t("关闭")} aria-label={t("关闭设置")} data-testid="settings-close" onClick={closeSettings}><IconX size={13} /></button>
+                  <button className="ghost icon-btn" title={t("关闭")} aria-label={t("关闭设置")} data-testid="settings-close" onClick={closeSettings}><IconX size={16} /></button>
                 </div>
                 {/* §231：单个对话框，左分类 + 右内容；外观/终端偏好即时预览，凭据显式提交 */}
                 <div className="settings-body">
@@ -382,13 +380,13 @@ export function SettingsPanel({
                       );
                     })}
                   </nav>
-                  <div className="settings-pane" role="tabpanel" data-testid={`settings-pane-${settingsCat}`}>
+                  <div className="settings-pane" key={settingsCat} role="tabpanel" data-testid={`settings-pane-${settingsCat}`}>
                 {settingsCat === "appearance" && (<>
                 {/* 二十二轮：卡片收紧 + 主题统一——外观两卡（应用外观/字号与缩放）；
                     终端配色不再单独成卡，由色板×深浅派生（ui.theme 双轨退役） */}
                 <div className="set-card">
+                  <div className="appearance-mode">
                   <h4>{t("应用外观")}</h4>
-                  <div className="set-desc">{t("主题同时决定应用外壳与终端配色（底色/前景/光标/ANSI 16 色全部随当前色板与深浅派生，终端八色按族调相）；主按钮与指示件走鲜艳填充档（浅色下不再为可读性压暗）；「跟随系统」随系统深浅实时切换。")}</div>
                   <div className="row ts-appearance" role="group" aria-label={t("应用外观")}>
                     {APPEARANCES.map((a) => (
                       <button key={a.id} className={"ghost" + (appearance === a.id ? " ts-active" : "")}
@@ -396,7 +394,8 @@ export function SettingsPanel({
                         onClick={() => changeAppearance(a.id)}>{t(a.label)}</button>
                     ))}
                   </div>
-                  <div className="ts-label" style={{ marginTop: 14 }}>{t("主题")}</div>
+                  </div>
+                  <h4>{t("主题")}</h4>
                   <div className="ts-themes cols3" role="group" aria-label={t("主题")}>
                     {PALETTES.map((p) => (
                       <button
@@ -407,10 +406,11 @@ export function SettingsPanel({
                         onClick={() => changePalette(p.id)}
                       >
                         <span className="ts-swatch" aria-hidden="true">
-                          <i style={{ background: `linear-gradient(135deg, ${p.dot[1]}, ${p.dot[0]})` }} />
-                          <i style={{ background: `linear-gradient(135deg, ${p.lite[1]}, ${p.lite[0]})` }} />
+                          <i style={{ background: p.dot[0], color: p.dot[1] }}><IconTerminal size={14} /></i>
+                          <i style={{ background: p.lite[0], color: p.lite[1] }}><IconTerminal size={14} /></i>
                         </span>
-                        {t(p.label)}
+                        <span className="palette-name">{t(p.label)}</span>
+                        <span className="palette-check" aria-hidden="true" />
                       </button>
                     ))}
                   </div>
@@ -419,7 +419,6 @@ export function SettingsPanel({
                   <div className="set-item" style={{ marginTop: 14 }}>
                     <span className="set-item-txt">
                       <b>{t("界面语言")}</b>
-                      <span className="set-item-desc">{t("默认跟随系统语言，切换立即生效；未覆盖文案保持中文。")}</span>
                     </span>
                     <select className="set-item-ctl" data-testid="locale-select" aria-label={t("界面语言")}
                       value={locale} onChange={(e) => onChangeLocale(e.target.value as Locale)}>
@@ -429,7 +428,6 @@ export function SettingsPanel({
                 </div>
                 <div className="set-card">
                   <h4>{t("字号与缩放")}</h4>
-                  <div className="set-desc">{t("终端字号只作用于终端；界面字号作用于连接管理、菜单等应用界面；界面缩放缩放整个窗口（含终端）。")}</div>
                   <div className="ts-label" style={{ marginTop: 8 }}>{t("终端字号")}</div>
                   <div className="row" style={{ marginTop: 4 }}>
                     <button className="ghost" title={t("减小字号")} aria-label={t("减小字号")} disabled={fontSize <= FONT_MIN} onClick={() => changeFontSize(fontSize - 1)}><IconMinus size={13} /></button>

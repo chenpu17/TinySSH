@@ -245,6 +245,7 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
 
   return (
     <div className="card add-host">
+      <div className="connection-fields">
       {prefill && !editing && (
         <div className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))", marginBottom: 6 }}>
           {t("预填自 ~/.ssh/config:")}{prefill.source_line}
@@ -252,7 +253,7 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
           {!prefill.user_specified && t("（config 未指定用户，请补全）")}
         </div>
       )}
-      <div className="row" style={{ alignItems: "flex-end" }}>
+      <div className="row connection-target" style={{ alignItems: "flex-end" }}>
         <div className="ah-field" style={{ flex: 1 }}>
           <label htmlFor="ah-name">{t("名称")}</label>
           <input id="ah-name" ref={nameRef} value={name} onChange={(e) => { setName(e.target.value); clearErrFor("name"); }} autoFocus
@@ -265,7 +266,7 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
             onChange={(e) => { setAddress(e.target.value); clearErrFor("address"); }}
             onBlur={() => { if (!name.trim() && address.trim()) { setName(address.trim()); clearErrFor("name"); } }}
             onKeyDown={enterKey(() => submit(true, address))} {...errA11y("address")}
-            placeholder={t("例：192.168.1.10 或 server.example.com")} style={{ minWidth: 0 }} />
+            placeholder="server.example.com" style={{ minWidth: 0 }} />
         </div>
         <div className="ah-field" style={{ width: 76 }}>
           <label htmlFor="ah-port">{t("端口")}</label>
@@ -380,10 +381,9 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
           ))}
         </>
       )}
-      {/* T38-PV：220px 侧栏里三个字段挤一行会把下拉压到 55px（选中值只剩「密」「UT」），
-          编码独占一行让选项说明全文可读 */}
+      <div className="connection-options">
       <div className="ah-field" style={{ marginTop: 6 }}>
-        <label htmlFor="ah-charset">{t("远端编码（老设备中文乱码时选 GBK）")}</label>
+        <label htmlFor="ah-charset" title={t("远端编码（老设备中文乱码时选 GBK）")}>{t("远端编码")}</label>
         <select id="ah-charset" value={charset} onChange={(e) => setCharset(e.target.value as "utf-8" | "gbk")}>
           <option value="utf-8">{t("UTF-8（默认）")}</option>
           <option value="gbk">{t("GBK（中文 Windows / 老旧设备）")}</option>
@@ -392,7 +392,7 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
       {/* ProxyJump：跳板机（可选）——经跳板转发连接目标；跳板自身的凭据/指纹
           确认沿用其主机条目（连接时会先出示跳板的指纹卡，再出示目标的） */}
       <div className="ah-field" style={{ marginTop: 6 }}>
-        <label htmlFor="ah-jump">{t("跳板机（可选，经其转发连接）")}</label>
+        <label htmlFor="ah-jump">{t("跳板机（可选）")}</label>
         <select id="ah-jump" value={jumpId} data-testid="jump-select"
           onChange={(e) => { setFormErr(null); setJumpId(e.target.value); }}>
           <option value="">{t("直连（不经跳板）")}</option>
@@ -405,7 +405,7 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
           覆盖「有就 attach、没有就新建」）；不做 tmux 专属开关，不替用户做决定 */}
       {editHost?.id !== "local" && (
         <div className="ah-field" style={{ marginTop: 6 }}>
-          <label htmlFor="ah-startup">{t("连接后执行的命令（可选，如 tmux new -A -s work）")}</label>
+          <label htmlFor="ah-startup">{t("连接后执行的命令（可选）")}</label>
           <input id="ah-startup" value={startupCmd} data-testid="startup-cmd-input" spellCheck={false}
             onChange={(e) => setStartupCmd(e.target.value)}
             placeholder="tmux new -A -s work"
@@ -414,9 +414,11 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
       )}
       {/* R20：标签（逗号分隔）——主机卡徽章显示，搜索与标签 chip 筛选可命中 */}
       <div className="ah-field" style={{ marginTop: 6 }}>
-        <label htmlFor="ah-tags">{t("标签（可选，逗号分隔，如：生产, 成都）")}</label>
+        <label htmlFor="ah-tags">{t("标签（逗号分隔）")}</label>
         <input id="ah-tags" value={tagsInput} onChange={(e) => setTagsInput(e.target.value)}
           placeholder={t("例：生产, 数据库")} onKeyDown={enterKey(() => submit())} />
+      </div>
+      </div>
       </div>
       {err && <div className="err" id="ah-error" role="alert" style={{ marginTop: 6 }}>✕ {err}</div>}
       <div className="form-actions" data-testid="add-host-actions">

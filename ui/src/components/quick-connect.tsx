@@ -22,7 +22,20 @@ const enterKey = (fn: () => void | Promise<void>) => (e: ReactKeyboardEvent<HTML
   }
 };
 
-export function QuickConnectForm({ onConnect, onCancel, onBusyChange, remoteError }: {
+// 只预填字段。带端口的 IPv6 必须有方括号，无法识别的串交给原表单校验。
+function splitDestination(raw: string) {
+  const target = raw.trim();
+  const match = /^(?:([^@:/\s]+)@)?(\[[^\]]+\]|[^@:\s]+)(?::(\d+))?$/.exec(target);
+  if (match) return { username: match[1] ?? "", address: match[2], port: match[3] ?? "22" };
+  const ipv6 = /^([^@:/\s]+)@([^@]+)$/.exec(target);
+  if (ipv6 && ipv6[2].split(":").length > 2 && hostAddressOk(ipv6[2])) {
+    return { username: ipv6[1], address: ipv6[2], port: "22" };
+  }
+  return { username: "", address: target, port: "22" };
+}
+
+export function QuickConnectForm({ onConnect, onCancel, onBusyChange, remoteError, destination = "" }: {
+  destination?: string;
   onConnect: (host: Host, draft: HostDraft) => boolean | void | Promise<boolean | void>;
   onCancel: () => void;
   /** 在途状态上报：宿主据此让 ✕/Esc/取消真正中止 attempt（而非只关弹窗） */
@@ -30,9 +43,10 @@ export function QuickConnectForm({ onConnect, onCancel, onBusyChange, remoteErro
   /** 宿主连接失败横幅的明细：模态遮罩会压住横幅，表单内原样复述一次 */
   remoteError?: string | null;
 }) {
-  const [address, setAddress] = useState("");
-  const [port, setPort] = useState("22");
-  const [username, setUsername] = useState("");
+  const [initial] = useState(() => splitDestination(destination));
+  const [address, setAddress] = useState(initial.address);
+  const [port, setPort] = useState(initial.port);
+  const [username, setUsername] = useState(initial.username);
   const [authMode, setAuthMode] = useState<"password" | "key" | "agent">("password");
   const [password, setPassword] = useState("");
   const [pickedIdentity, setPickedIdentity] = useState("");
@@ -132,8 +146,9 @@ export function QuickConnectForm({ onConnect, onCancel, onBusyChange, remoteErro
 
   return (
     <div className="card add-host" data-testid="quick-connect-form">
+      <div className="connection-fields">
       <div className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))", marginBottom: 6 }}>
-        {t("快速连接：临时打开，不保存到主机列表；应用退出后连接信息即丢弃。")}
+        {t("临时连接，退出应用后清除连接信息。")}
       </div>
       <div className="row" style={{ alignItems: "flex-end" }}>
         <div className="ah-field" style={{ flex: 2 }}>
@@ -193,6 +208,7 @@ export function QuickConnectForm({ onConnect, onCancel, onBusyChange, remoteErro
           <option value="utf-8">{t("UTF-8（默认）")}</option>
           <option value="gbk">{t("GBK（中文 Windows / 老旧设备）")}</option>
         </select>
+      </div>
       </div>
       {(() => {
         const shown = err ?? (failed ? (remoteError || t("连接失败——请检查地址、凭据与网络后重试（已填内容保留）")) : null);

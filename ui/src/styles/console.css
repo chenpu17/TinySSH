@@ -13,6 +13,7 @@
   background: var(--bg);
   color: var(--text);
   overflow: hidden;
+  container-type: inline-size;
   transition: filter var(--motion-in) var(--ease-out);
 }
 
@@ -85,7 +86,7 @@
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 0;
 }
 
 .sc-banner-info {
@@ -101,13 +102,7 @@
   color: var(--text-sub);
 }
 
-.sc-load-older {
-  align-self: center;
-  font-size: calc(12px * var(--ui-font-scale));
-  color: var(--text-sub);
-  padding: 4px 12px;
-  border-radius: 999px;
-}
+.sc-slot:empty { height: var(--turn-height, 116px); }
 
 .sc-empty {
   margin: 48px auto 24px;
@@ -134,48 +129,44 @@
 /* ---- Command Turn Card ---- */
 
 .sc-turn {
-  border-radius: 11px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  box-shadow: 0 1px 2px var(--shadow-soft);
-  overflow: hidden;
-  transition: border-color var(--motion-in) var(--ease-out);
-}
-
-.sc-turn:hover {
-  border-color: var(--border-hover);
-}
-
-.sc-turn-err {
-  border-color: var(--danger-line);
-}
-
-.sc-turn-running {
-  border-color: var(--accent-line);
-}
-
-.sc-turn-head {
   position: relative;
+  padding: 12px 0 14px 30px;
+  min-width: 0;
+  --turn-color: var(--accent-text);
+}
+.sc-turn-err { --turn-color: var(--danger); }
+.sc-turn-running { --turn-color: var(--accent); }
+.sc-slot:not(:last-child) .sc-turn::before {
+  content: "";
+  position: absolute;
+  left: 10px;
+  top: 40px;
+  bottom: -13px;
+  width: 1px;
+  background: var(--border-hover);
+}
+.sc-turn-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 9px 14px;
-  background: var(--panel2);
-  border-bottom: 1px solid var(--border);
-  min-height: 38px;
+  gap: 10px;
+  min-height: 30px;
 }
-
 .sc-turn-prompt {
-  color: var(--accent-text);
-  font-weight: 700;
-  font-size: calc(13px * var(--ui-font-scale));
-  flex: none;
+  position: absolute;
+  left: 0;
+  width: 21px;
+  height: 21px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--turn-color);
+  background: color-mix(in srgb, var(--turn-color) 10%, transparent);
 }
-
 .sc-turn-cmd {
   flex: 1;
   min-width: 0;
-  font-size: calc(12.5px * var(--ui-font-scale));
+  font-size: calc(13.5px * var(--ui-font-scale));
+  font-weight: 600;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -207,8 +198,6 @@
 
 .sc-st-ok {
   color: var(--ok);
-  background: var(--ok-soft);
-  border: 1px solid var(--ok-line);
 }
 
 .sc-st-err {
@@ -230,38 +219,37 @@
 }
 
 .sc-turn-actions {
-  position: absolute;
-  right: 10px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 3px;
-  padding: 2px 4px;
-  border-radius: 7px;
-  background: var(--panel2);
-  border: 1px solid var(--border);
-  box-shadow: 0 2px 8px var(--shadow-soft);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--motion-in) var(--ease-out);
+  gap: 1px;
+  border-left: 1px solid var(--border);
+  padding-left: 7px;
 }
-
-.sc-turn:hover .sc-turn-actions,
-.sc-turn:focus-within .sc-turn-actions {
-  opacity: 1;
-  pointer-events: auto;
+.sc-turn-actions button.ghost, .sc-composer:not(.sc-composer-running) :is(.sc-act-btn,.sc-mode-chip).ghost {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  width: 28px;
+  height: 28px;
+  color: var(--dim);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 6px;
 }
-
-.sc-turn:hover .sc-turn-meta,
-.sc-turn:focus-within .sc-turn-meta {
-  opacity: 0;
+.sc-turn-actions button.ghost:is(:hover,:focus-visible,[aria-pressed="true"]),
+.sc-composer button.ghost:hover {
+  color: var(--accent-text);
+  background: var(--accent-soft);
 }
-
-.sc-turn-meta {
-  transition: opacity var(--motion-in) var(--ease-out);
+@container (max-width: 600px) {
+  .sc-turn-head { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; }
+  .sc-turn-cmd { grid-column: 1 / -1; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .sc-turn-prompt { top: 12px; }
+  .sc-turn-actions { justify-self: end; }
+  .sc-feed { padding-inline: 12px; }
+  .sc-turn-meta .sc-turn-cwd { display: none; }
 }
-
 .sc-act-btn {
   padding: 3px 8px;
   border: none !important;
@@ -303,9 +291,25 @@
 }
 
 .sc-turn-body {
-  padding: 10px 14px;
+  margin-top: 6px;
+  padding: 11px 14px;
+  border-radius: 7px;
   background: var(--panel);
+  border: 1px solid transparent;
 }
+.sc-turn-err .sc-turn-body {
+  border-color: var(--danger-line);
+  background: color-mix(in srgb, var(--danger) 4%, var(--panel));
+}
+.sc-turn-running .sc-turn-body { border-color: var(--accent-line); }
+.sc-turn-err .sc-turn-cmd { color: var(--danger); }
+.sc-turn .sc-turn-status { white-space: nowrap; }
+.sc-turn-head .sc-turn-meta { min-width: 0; }
+.sc-turn-meta .sc-turn-cwd { min-width: 0; }
+.sc-turn-actions { flex: none; }
+.sc-turn-head .sc-turn-cmd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.sc-turn .sc-turn-empty { padding: 3px 0 0; }
+.sc-turn-body .sc-trunc-note { background: none; border: none; padding: 0; }
 
 .sc-trunc-note {
   font-size: calc(11px * var(--ui-font-scale));
@@ -365,8 +369,7 @@
 .sc-composer {
   flex: none;
   padding: 10px 20px 14px;
-  border-top: 1px solid var(--border);
-  background: var(--panel);
+  background: var(--bg);
 }
 
 .sc-composer-ctx {
@@ -410,26 +413,43 @@
 .sc-composer-box {
   max-width: 960px;
   margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 11px 13px 9px;
-  border-radius: 12px;
-  background: var(--bg);
-  border: 1px solid var(--control-border);
-  box-shadow: 0 1px 3px var(--shadow-soft);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 9px 8px 12px;
+  border-radius: 8px;
+  background: var(--panel2);
+  border: 1px solid var(--border-hover);
+  box-shadow: 0 2px 8px var(--shadow-soft);
   transition: border-color var(--motion-in) var(--ease-out), box-shadow var(--motion-in) var(--ease-out);
 }
-
 .sc-composer-box:focus-within {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-ring);
 }
-
-.sc-composer-chevron {
-  display: none;
+.sc-composer-chevron { display: flex; color: var(--accent-text); }
+.sc-composer-box .sc-composer-input:focus {
+  background: transparent;
+  outline: none;
+  border: none;
+  box-shadow: none;
 }
-
+.sc-composer .sc-composer-foot .sc-send-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+.sc-composer-ctx .sc-ctx-host {
+  max-width: 50%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sc-composer-ctx > svg { flex: none; color: var(--dim); }
+.sc-composer-ctx .sc-mode-chip { flex: none; }
 .sc-composer-input {
   width: 100%;
   resize: none;
@@ -667,19 +687,37 @@
   justify-content: flex-end;
 }
 
-/* Toolbar Stream/Classic pill toggle */
-.st-mode-toggle {
-  font-size: calc(11px * var(--ui-font-scale));
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  color: var(--text-sub);
+.st-modes {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 7px;
+  background: var(--quiet-hover);
+  margin-inline: 5px;
 }
-
-.st-mode-toggle.ts-open {
+.st-modes button.ghost {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  font-size: calc(11px * var(--ui-font-scale));
+  color: var(--dim);
+  box-shadow: none;
+}
+.st-modes button.ghost[aria-pressed="true"] {
+  background: var(--panel2);
   color: var(--accent-text);
-  background: var(--accent-soft);
-  border-color: var(--accent-line);
+  box-shadow: 0 1px 3px var(--shadow-soft);
+}
+@media (max-width: 1100px) {
+  .st-modes button > span { display: none; }
+  .st-modes button.ghost { width: 30px; padding: 0; }
+}
+@media (max-width: 760px) {
+  .st-mode-toggle span { display: none; }
+  .st-modes button.ghost { height: 30px; }
 }
 
 /* ---- Welcome 2.0 Remote Persistent Sessions & Consent Card ---- */

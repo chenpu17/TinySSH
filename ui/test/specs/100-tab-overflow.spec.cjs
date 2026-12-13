@@ -58,14 +58,14 @@ module.exports = {
       tab: document.querySelector(".tabbar .tab")?.getBoundingClientRect().height ?? 0,
       radius: getComputedStyle(document.querySelector(".tabbar .tab")).borderRadius,
     }));
-    ck.check("舒适密度桌面标签胶囊降为 20px",
-      (await pillHeight()).tab === 20, JSON.stringify(await pillHeight()));
+    ck.check("舒适密度桌面标签为 28px",
+      (await pillHeight()).tab === 28, JSON.stringify(await pillHeight()));
     await page.click(".hb-settings");
     await page.selectOption('[data-testid="ui-density-select"]', "compact");
     await page.click('[data-testid="settings-close"]');
     await page.waitForTimeout(150);
-    ck.check("紧凑密度桌面标签胶囊降为 18px",
-      (await pillHeight()).tab === 18, JSON.stringify(await pillHeight()));
+    ck.check("紧凑密度桌面标签为 22px",
+      (await pillHeight()).tab === 22, JSON.stringify(await pillHeight()));
 
     const touch = await browser.newPage({
       viewport: { width: 1440, height: 900 }, hasTouch: true,

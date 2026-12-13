@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import type { BlockInfo } from "../adapter/wire";
+import { IconCopy, IconClipboard, IconRotateCcw, IconSearch, IconChevronRight } from "../icons";
 import { t } from "../i18n";
 import { renderAnsiOutput } from "./ansiRender";
 import { foldOutputLines, formatTurnDuration, isTurnRunning } from "./types";
@@ -73,7 +74,7 @@ export function TurnCard({
       data-turn-index={index}
     >
       <header className="sc-turn-head">
-        <span className="sc-turn-prompt" aria-hidden="true">❯</span>
+        <span className="sc-turn-prompt" aria-hidden="true"><IconChevronRight size={17} /></span>
         <code className="sc-turn-cmd mono" title={block.command}>
           {block.command || t("（交互命令）")}
         </code>
@@ -87,15 +88,16 @@ export function TurnCard({
               <button
                 type="button"
                 className="ghost sc-act-btn"
-                title={t("复制命令")}
+                title={t("复制命令")} aria-label={t("复制命令")}
                 onClick={() => onCopyCommand(block.command)}
-              >{t("复制")}</button>
+              ><IconCopy size={14} /></button>
               <button
                 type="button"
                 className="ghost sc-act-btn"
-                title={t("重新执行该命令")}
+                title={t("重新执行该命令")} aria-label={t("重新执行该命令")}
+                disabled={running}
                 onClick={() => onRerun(block.command)}
-              >{t("重跑")}</button>
+              ><IconRotateCcw size={14} /></button>
             </>
           )}
           {hasOutput && (
@@ -103,18 +105,18 @@ export function TurnCard({
               <button
                 type="button"
                 className="ghost sc-act-btn"
-                title={t("复制输出")}
+                title={t("复制输出")} aria-label={t("复制输出")}
                 onClick={() => onCopyOutput(block.output)}
-              >{t("输出")}</button>
+              ><IconClipboard size={14} /></button>
               <button
                 type="button"
                 className={"ghost sc-act-btn" + (filterOpen ? " on" : "")}
-                title={t("在块内搜索")}
+                aria-pressed={filterOpen} title={t("在块内搜索")} aria-label={t("在块内搜索")}
                 onClick={() => {
                   setFilterOpen((v) => !v);
                   if (!expanded) setExpanded(true);
                 }}
-              >{t("搜索")}</button>
+              ><IconSearch size={14} /></button>
             </>
           )}
         </div>
@@ -164,6 +166,7 @@ export function TurnCard({
                 type="button"
                 className="ghost sc-fold-bar"
                 data-testid="stream-turn-expand"
+                aria-expanded="false"
                 onClick={() => setExpanded(true)}
               >
                 {t("… 省略中间 {0} 行 · 展开全部 {1} 行", folded.omitted, folded.totalLines)}
@@ -177,6 +180,7 @@ export function TurnCard({
                 <button
                   type="button"
                   className="ghost sc-fold-bar"
+                  aria-expanded="true"
                   onClick={() => setExpanded(false)}
                 >
                   {t("收起中间 {0} 行", folded.omitted)}

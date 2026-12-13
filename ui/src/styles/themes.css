@@ -479,7 +479,7 @@
 :root[data-theme="tokyo"][data-chrome="dark"] {
   --bg: #14151f; --panel: #1a1b26; --panel2: #1f2232; --panel3: #292e42;
   --border: rgba(140, 165, 230, 0.10); --border-hover: rgba(140, 165, 230, 0.20);
-  --text: #c0caf5; --text-sub: #9aa5ce; --dim: #8f95b1;
+  --text: #e1e5f3; --text-sub: #b1b7ca; --dim: #969db3;
   --accent: #7aa2f7; --accent-hover: #97b8ff; --accent-text: #97b8ff;
   --danger: #f7768e; --danger-hover: #fb92a5;
   --ok: #9ece6a; --warn: #e0af68; --warn-text: #e0af68; --warn-hover: #eabf7f;
@@ -493,12 +493,11 @@
   --ansi-4: #428cdd; --ansi-5: #ba6dbe; --ansi-6: #0e9993; --ansi-7: #8c8d93;
   --ansi-8: #484a52; --ansi-9: #ed797c; --ansi-10: #57ae5d; --ansi-11: #b89a00;
   --ansi-12: #469fff; --ansi-13: #d57ada; --ansi-14: #04aea8; --ansi-15: #f3f3f6;}
-/* 东京夜 · 亮：Tokyo Night Light 蓝墨水面孔——正文走 #3358ac 蓝墨（原 #3760bf
-   在浅底不过 4.5，加深一档保住「蓝墨水」身份），accent 走晴空蓝加深档 */
+/* 东京夜 · 亮：蓝灰正文，晴空蓝用于交互和选中态。 */
 :root[data-theme="tokyo"][data-chrome="light"] {
-  --bg: #dfe2e9; --panel: #e6e9f0; --panel2: #f2f4fa; --panel3: #d2d7e3;
-  --border: rgba(40, 60, 110, 0.12); --border-hover: rgba(40, 60, 110, 0.22);
-  --text: #3358ac; --text-sub: #4e5b89; --dim: #515c80;
+  --bg: #ffffff; --panel: #f5f6f8; --panel2: #ffffff; --panel3: #e8ebef;
+  --border: rgba(23, 31, 49, 0.10); --border-hover: rgba(23, 31, 49, 0.20);
+  --text: #20242c; --text-sub: #464e5c; --dim: #5b6474;
   --accent: #1a5ab7; --accent-hover: #14509f; --accent-text: #1654a6;
   /* 主题④轮填充档：晴空蓝填充钮（白字 ≥4.5） */
   --accent-fill: #2470e0; --accent-fill-hover: #1c60c8;
@@ -734,15 +733,14 @@
 :root[data-theme="eink"] .rail-btn.ts-open {
   border-color: var(--accent);
 }
-/* 主题切换脉冲：仅切换瞬间（.theme-switching 挂 320ms，App.tsx）开全量色彩过渡，
-   平时零开销；@keyframes 动画期间优先级本就高于 transition，互不干扰 */
-.theme-switching, .theme-switching *, .theme-switching *::before, .theme-switching *::after {
-  transition: background-color 0.22s ease, color 0.22s ease, border-color 0.22s ease,
-    fill 0.22s ease, stroke 0.22s ease, box-shadow 0.22s ease !important;
-}
-@media (prefers-reduced-motion: reduce) {
-  .theme-switching, .theme-switching *, .theme-switching *::before, .theme-switching *::after {
-    transition: none !important;
+/* 仅过渡界面外壳。终端网格、长输出和取色节点直接使用目标色。 */
+@media (prefers-reduced-motion: no-preference) {
+  :root.theme-switching:not([data-theme="eink"]) :is(
+    body, .titlebar, .actrail, .hostbar, .host-card, .host-symbol, .tabbar-row, .tab,
+    .session-toolbar, .rb-rail, .task-panel, .statusbar, .term-settings, .settings-nav, .set-card
+  ) {
+    transition: background-color var(--motion-in) var(--ease-out), color var(--motion-in) ease,
+      border-color var(--motion-in) ease, box-shadow var(--motion-in) ease;
   }
 }
 

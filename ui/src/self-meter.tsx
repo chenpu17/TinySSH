@@ -64,14 +64,12 @@ export function SelfMeterDetail() {
   );
 }
 
-/** 标题栏缩略版：本机进程 CPU% + 工作集（3s 周期）。挂在标题栏左区 app-title
- *  之后——常显、位置恒定（不随主机栏/协作徽章出现而移动）；纯读数，挂
- *  data-tauri-drag-region 保持整行可拖拽。核心不可达整块自隐藏。 */
-export function SelfMeterTitlebar() {
+/** 侧栏本机进程读数，避免与底栏的远端指标混淆。 */
+export function SelfMeterSummary() {
   const v = useSelfMetrics(3000);
   if (!v || (v.cpuPct == null && v.wsMb === 0)) return null;
   return (
-    <span className="tb-self" data-testid="self-chip" data-tauri-drag-region
+    <span className="tb-self" data-testid="self-chip"
       title={t("本程序（tinyssh-app）进程自身开销：CPU 占全部逻辑核百分比 · 工作集内存")}>
       <span>{t("本机")}</span>
       <span className="tb-self-val">CPU {fmtCpuPct(v.cpuPct)}</span>

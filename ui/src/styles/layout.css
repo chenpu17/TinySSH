@@ -3,21 +3,25 @@
 .app-shell { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
 .titlebar {
   height: var(--chrome-title-h); flex: none; display: flex; align-items: center; gap: 8px;
-  padding: 0 10px; background: var(--panel); border-bottom: 1px solid var(--border);
+  padding: 0 10px; background: var(--surface-title); border-bottom: 1px solid var(--border);
 }
-.titlebar .app-title { font-weight: 700; font-size: calc(13px * var(--ui-font-scale)); letter-spacing: 0.3px; color: var(--text); }
-.tb-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
-/* 标题栏自身开销读数（自监控轮迁移）：紧贴 app-title，分隔线起头；纯读数留在拖拽链上，
-   核心不可达组件自隐藏（无「不可用」占位） */
+.titlebar .app-title { font-weight: var(--weight-heading); font-size: var(--type-heading); letter-spacing: 0; color: var(--text); }
+.app-symbol {
+  display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px;
+  background: var(--text); color: var(--panel); pointer-events: none;
+}
+.tb-left { display: flex; align-items: center; gap: 7px; white-space: nowrap; line-height: 1.25; }
 .tb-self {
-  display: inline-flex; align-items: baseline; gap: 7px;
-  margin-left: 6px; padding-left: 11px;
-  border-left: 1px solid var(--border);
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 7px;
+  padding: 6px 8px;
   font-size: calc(11px * var(--ui-font-scale)); font-variant-numeric: tabular-nums; color: var(--dim);
   white-space: nowrap; -webkit-user-select: none; user-select: none;
 }
 .tb-self .tb-self-val { color: var(--text); opacity: 0.85; }
-.tb-right { display: flex; align-items: center; gap: 6px; }
+.tb-drag { flex: 1; align-self: stretch; }
+.tb-right { display: flex; align-items: center; gap: 6px; flex: none; }
+.tb-right:empty { display: none; }
+.update-badge span { max-width: 10em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* #27 升级提醒：标题栏常驻小徽标——有新版本才出现，accent 系与协作徽标区分，
    悬停箭头轻抬一下（reduced-motion 关掉）；点击直接打开发布页 */
 .update-badge {
@@ -36,13 +40,13 @@ button.update-badge:not(:disabled):hover svg { transform: translateY(-1px); }
 /* 版本号轮：常驻版本标签——11px 次要色随主题，不与控制权徽标抢眼；
    0.10.0 起挪到标题栏应用名右边（tb-left 内），紧贴名称比贴右侧窗口钮更直观 */
 .ver-tag {
-  font-size: calc(11px * var(--ui-font-scale)); color: var(--text-sub); font-variant-numeric: tabular-nums;
-  letter-spacing: 0.02em;
+  font-size: var(--type-caption); color: var(--dim); font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
 }
 .workspace { flex: 1; display: flex; min-height: 0; position: relative; }
 .hostbar {
   flex: none; display: flex; flex-direction: column; min-height: 0;
-  background: var(--panel); border-right: 1px solid var(--border);
+  background: var(--surface-sidebar); border-right: 1px solid var(--border);
 }
 .hb-top { flex: none; display: flex; gap: 5px; padding: 8px; align-items: center; }
 .hb-search {
@@ -77,6 +81,19 @@ button.hb-settings:not(:disabled):hover { background: var(--panel2); color: var(
 .hb-grip:hover, .hb-grip:active { background: var(--accent-fill); opacity: 0.45; }
 /* 主机栏收展钮只住左活动栏顶部（rail-hosts）；折叠态不再有浮动展开钮/标题栏收起钮 */
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+/* 共用标题行，保留原标签 DOM 和滚动容器。顶栏两端给品牌、原生按钮和更新提示留位。
+   窄窗、触屏、专注模式继续使用独立标签行。 */
+@media (min-width: 960px) and (pointer: fine) {
+  :root:not([data-platform="android"], [data-platform="ios"]) .app-shell:not(.focus-mode) .tabbar-row {
+    position: absolute;
+    top: calc((var(--chrome-title-h) + var(--chrome-tabs-h)) / -2);
+    /* main 右缘与窗口对齐。主机栏收起时仍从品牌右侧开始，展开时对齐工作区。 */
+    left: max(0px, 100% - 100vw + var(--title-start, 178px));
+    right: var(--title-end, 0px);
+    background: transparent;
+  }
+  .app-shell:not(.focus-mode) .tabbar-row .tabbar { margin-right: 32px; }
+}
 /* 会话工具栏 32（用户反馈再压一档）：与 26px 钮上下各留 3px；仍保留 wrap
    （审查二轮 UX2-9）：Agent 面板开着时终端区可被压到 ~480px，按钮组装不下时
    折第二行而不是裁切。 */
@@ -86,15 +103,18 @@ button.hb-settings:not(:disabled):hover { background: var(--panel2); color: var(
   white-space: nowrap;
 }
 .st-ident { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
-.st-title { font-size: calc(12px * var(--ui-font-scale)); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.st-state { font-size: calc(11px * var(--ui-font-scale)); flex: none; }
-/* UX 三轮：工具栏连接状态胶囊化（scoped 于 .session-toolbar，别处 .ok/.err/.dim 通用
-   色类不受影响）——软底+描边按状态色分档；inset 描边不挤 34px 行高 */
-.session-toolbar .st-state {
-  padding: 1px 8px; border-radius: 999px; line-height: 16px;
-  background: var(--panel2); box-shadow: inset 0 0 0 1px var(--border);
+.st-path { flex: 1 1 0; min-width: 0; overflow: hidden; container-type: inline-size; }
+.st-path-label {
+  display: flex; align-items: center; gap: 6px; padding-left: 10px;
+  color: var(--dim); font-size: calc(11.5px * var(--ui-font-scale));
 }
-.session-toolbar .st-state.ok { background: var(--ok-soft); color: var(--ok); box-shadow: inset 0 0 0 1px var(--ok-line); }
+.st-path-label svg { flex: none; }
+.st-path-label bdi { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 110px) { .st-path-label { display: none; } }
+.st-title { font-size: var(--type-control); font-weight: var(--weight-heading); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.st-state { font-size: var(--type-caption); flex: none; }
+.session-toolbar .st-state { padding: 1px 6px; border-radius: 4px; line-height: 16px; }
+.session-toolbar .st-state.ok { color: var(--ok); padding: 0; }
 .session-toolbar .st-state.warn { background: var(--warn-soft); color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn-line); }
 .session-toolbar .st-state.err { background: var(--danger-soft); color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger-ring); }
 .content { flex: 1; display: flex; min-height: 0; position: relative; }
@@ -126,7 +146,8 @@ button.hb-settings:not(:disabled):hover { background: var(--panel2); color: var(
 .statusbar {
   height: var(--chrome-status-h); flex: none; display: flex; align-items: center; gap: 10px;
   padding: 0 10px; border-top: 1px solid var(--border); background: var(--bg);
-  font-size: calc(11px * var(--ui-font-scale)); color: var(--dim); overflow: hidden;
+  font-size: var(--type-caption); color: var(--dim); overflow: hidden;
+  font-variant-numeric: tabular-nums; line-height: 1.25;
 }
 .sb-left { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
 /* 左端协议标与资源采样之间的细分隔线 */
@@ -203,8 +224,45 @@ button.ghost.attn:not(:disabled):hover { color: var(--warn); background: var(--p
 /* 新建/编辑主机 & 快速连接对话框（用户反馈二轮）：主机栏 220px 塞不下表单——
    居中大对话框（hk-mask 复用，Esc/✕/取消 关，浮层链既有）。表单组件零改动，
    仅拨壳：内部 .card 去盒化避免双框。 */
-.add-host-dlg { width: min(560px, 92vw); max-height: 86vh; overflow-y: auto; line-height: 1.7; }
-.add-host-dlg .card.add-host { background: transparent; border: none; padding: 0; margin: 0; }
+.hk-dialog.add-host-dlg {
+  display: flex; flex-direction: column; width: min(580px, 92vw);
+  max-height: calc(100dvh - 48px); overflow-y: auto; line-height: 1.5;
+  padding: 18px 22px 16px; border-radius: 10px;
+}
+.add-host-dlg .dlg-head { flex: none; margin-bottom: 10px; }
+.add-host-dlg .dlg-head .icon-btn:not(:hover) { border-color: transparent; background: none; box-shadow: none; }
+.add-host-dlg .card.add-host {
+  display: flex; flex-direction: column; min-height: 0;
+  background: transparent; border: none; padding: 0; margin: 0;
+}
+.connection-fields {
+  overflow-y: auto; overscroll-behavior: contain; min-height: 94px;
+  margin: 0 -6px; padding: 5px 6px; scroll-padding-block: 18px;
+}
+.connection-fields > .row { gap: 12px; }
+.connection-fields .ah-field { gap: 5px; }
+.connection-fields .ah-field label { font-size: calc(12px * var(--ui-font-scale)); letter-spacing: 0; }
+.connection-fields .ah-field :is(input, select, textarea) {
+  min-height: 34px; border-radius: 6px; padding-block: 6px;
+}
+.connection-fields .ah-field :is(input, select, textarea):not(:focus, [aria-invalid="true"], :hover) {
+  background: var(--panel);
+}
+.connection-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
+.connection-options .ah-field { justify-content: flex-end; }
+.add-host > .err { flex: none; max-height: 16vh; overflow: auto; overflow-wrap: anywhere; }
+.add-host .form-actions { flex: none; }
+.add-host .form-actions button { min-height: 32px; }
+@media (max-width: 540px) {
+  .hk-dialog.add-host-dlg { width: calc(100vw - 20px); padding: 14px; }
+  .connection-options { grid-template-columns: minmax(0, 1fr); }
+  .connection-fields .connection-target { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; }
+  .connection-target > :first-child { grid-column: 1 / -1; }
+  .connection-fields > .row:has(#ah-auth-mode, #qc-auth-mode) { flex-direction: column; gap: 6px; }
+  .connection-fields > .row:has(#ah-auth-mode, #qc-auth-mode) .ah-field { width: 100%; }
+  .add-host .form-note { flex-basis: 100%; }
+  .add-host .form-actions button { padding-inline: 8px; }
+}
 /* 表单底部与确认框共用「说明在左、操作在右」的层级；窄窗/大字号时说明先
    独占一行，按钮组自然换到下一行，不压缩主按钮，也不让安全说明挤在按钮尾端。 */
 .form-actions {
@@ -326,7 +384,16 @@ button.warn { background: var(--warn); color: var(--on-warn); box-shadow: inset 
    :where() 归零前缀特异性——必须仍是 0,2,1，否则会压过 .ghost/.rail-btn 等族规则
    （64 号「悬停陷阱」spec 会拦）。 */
 :where(:root:not([data-platform="android"]):not([data-platform="ios"])) button:not(:disabled):hover { background-color: var(--accent-fill-hover); background-image: none; }
-button:not(:disabled):active { transform: translateY(0.5px); }
+/* 保持命中区域与文字基线稳定，只给可按压的工具图标回弹。 */
+@media (prefers-reduced-motion: no-preference) and (pointer: fine) {
+  :root:not([data-theme="eink"]) :is(.rail-btn, .icon-btn, .tab-x, .sb-btn, .ts-appearance button) > svg {
+    transition: transform var(--motion-in) var(--ease-out);
+  }
+  :root:not([data-theme="eink"]) :is(.rail-btn, .icon-btn, .tab-x, .sb-btn, .ts-appearance button):enabled:active > svg {
+    transform: scale(0.9); transition-duration: var(--motion-press);
+  }
+  :root:not([data-theme="eink"]) .settings-pane { animation: surface-enter var(--motion-in) var(--ease-out); }
+}
 button.ghost:not(:disabled):hover { background-color: var(--panel3); color: var(--text); border-color: var(--border-hover); }
 button.danger:not(:disabled):hover { background-color: var(--danger-hover); }
 button.warn:not(:disabled):hover { background-color: var(--warn-hover); }
@@ -366,7 +433,6 @@ button:disabled { opacity: 0.4; cursor: default; }
    打 data-kbd：键盘打开菜单，或菜单里按过键）才显示焦点高亮，否则首项常亮 + 悬停项 = 双亮 */
 :is(.ctx-menu, .split-menu) button.sm-item:focus-visible { outline: none; }
 :is(.ctx-menu, .split-menu)[data-kbd] button.sm-item:focus { background: var(--quiet-focus); }
-:is(.ctx-menu, .split-menu, .tools-menu, .sftp-menu) button:not(:disabled):active { transform: none; }
 :is(.ctx-menu, .split-menu, .tools-menu, .sftp-menu) button.tm-danger { color: var(--danger); }
 :is(.ctx-menu, .split-menu, .tools-menu, .sftp-menu) button.tm-danger:not(:disabled):hover,
 :is(.ctx-menu, .split-menu)[data-kbd] button.tm-danger:focus,

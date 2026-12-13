@@ -38,6 +38,31 @@ module.exports = {
       return { overlap, dialogOverflow: el.closest(".add-host-dlg").scrollWidth - el.closest(".add-host-dlg").clientWidth };
     });
     ck.check("安全说明与按钮不重叠，对话框无横向溢出", !addLayout.overlap && addLayout.dialogOverflow <= 1, JSON.stringify(addLayout));
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 960, height: 600 });
+    await page.evaluate(() => document.documentElement.style.setProperty("--ui-font-scale", "1.25"));
+    const inView = () => addFooter.evaluate((el) => {
+      const dialog = el.closest(".add-host-dlg").getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      return r.top >= dialog.top && r.bottom <= Math.min(innerHeight, dialog.bottom) &&
+        [...el.querySelectorAll("button")].every((b) => {
+          const box = b.getBoundingClientRect();
+          return b.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+        });
+    });
+    ck.check("960×600 放大后保存和取消首屏可点击", await inView());
+    await page.locator("#ah-tags").focus();
+    ck.check("移到末字段后操作区仍在窗口内", await inView());
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const tagsVisible = await page.locator("#ah-tags").evaluate((input) => {
+      const r = input.getBoundingClientRect();
+      const scroll = input.closest(".connection-fields").getBoundingClientRect();
+      return document.activeElement === input && r.bottom <= scroll.bottom && r.top >= scroll.top;
+    });
+    ck.check("从桌面缩到窄窗，当前字段和底部操作仍可见", tagsVisible && await inView());
+    await page.evaluate(() => document.documentElement.style.removeProperty("--ui-font-scale"));
+    await page.setViewportSize(viewport);
     await page.keyboard.press("Escape");
 
     await page.locator(".welcome-actions button", { hasText: "快速连接" }).click();

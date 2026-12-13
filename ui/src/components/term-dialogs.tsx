@@ -18,6 +18,7 @@ export type PasteConfirmState = {
   risk: PasteHit[];
   multi: boolean;
   kind: "paste" | "rerun" | "wall";
+  liveStart?: string;
   paneKey?: string;
 };
 
@@ -171,20 +172,20 @@ export function PasteConfirmDialog({
             ? t("重跑命令命中内置危险命令形态——确认后重新执行，取消则不发送任何字节。")
             : t("粘贴内容命中内置危险命令形态——确认后才会发送，取消则不发送任何字节。")}</div>
         ) : (
-          <div>{pasteConfirm.kind === "wall"
+          <div>{pasteConfirm.liveStart ? t("多行内容将发送到运行中的程序。") : pasteConfirm.kind === "wall"
             ? t("tmux 墙按字面逐字送达（无 bracketed paste）——换行会被远端立即执行。请确认内容；取消则不发送任何字节。")
             : pasteConfirm.kind === "rerun"
               ? t("命令含多行——重跑会按行依次执行。请确认；取消则不发送任何字节。")
               : t("目标终端未开启 bracketed paste——换行会被远端立即执行。请确认内容；取消则不发送任何字节。")}</div>
         )}
-        {pasteConfirm.risk.length > 0 && (
+        {!pasteConfirm.liveStart && pasteConfirm.risk.length > 0 && (
           <ul className="paste-risk" data-testid="paste-risk-list">
             {pasteConfirm.risk.map((h, i) => (
               <li key={i}><b>{h.reason}</b><span className="mono dim">{h.segment}</span></li>
             ))}
           </ul>
         )}
-        <pre className="paste-preview mono">{pasteConfirm.text.length > 2000
+        <pre className="paste-preview mono">{pasteConfirm.liveStart ? t("交互输入已隐藏") : pasteConfirm.text.length > 2000
           ? pasteConfirm.text.slice(0, 2000) + t("\n……（预览截断，共 {0} 字符）", pasteConfirm.text.length)
           : pasteConfirm.text}</pre>
         <div className="hk-actions">

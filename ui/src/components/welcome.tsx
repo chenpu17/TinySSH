@@ -2,13 +2,14 @@
 // 底部一行启动提示。从 App.tsx 原样出仓，本文件只收 props 呈现，零语义变更。
 import { useRef, useState } from "react";
 import type { Host, RecentHost, RemoteSessionRef, RestoreEntry, SessionInfo } from "../adapter/wire";
-import { IconPlus, IconTerminal, IconImport, IconLink } from "../icons";
+import { IconPlus, IconTerminal, IconImport, IconLink, IconChevronRight } from "../icons";
 import { t } from "../i18n";
 import { COPY_KEY_LABEL, FOCUS_KEY_LABEL, PASTE_KEY_LABEL, isMacPlatform } from "../actions";
-import { dateLocale } from "../app-data";
+import { dateLocale, isImeComposing } from "../app-data";
 import { useLongPress } from "../touch";
 
 interface WelcomeProps {
+  onSelectSession: (id: string) => void;
   sid: string | null;
   sessions: SessionInfo[];
   hosts: Host[];
@@ -31,7 +32,7 @@ interface WelcomeProps {
   toggleHostbar: (open: boolean) => void;
   setShowAddHost: (v: boolean) => void;
   setShowImport: (v: boolean) => void;
-  setShowQuickConnect: (v: boolean) => void;
+  openQuickConnect: (target: string) => void;
   setEditingHost: (v: null) => void;
   setPrefillEntry: (v: null) => void;
   setRecentMenu: (m: { x: number; y: number; hostId: string }) => void;
@@ -42,10 +43,11 @@ interface WelcomeProps {
 }
 
 export function Welcome({
+  onSelectSession,
   sid, sessions, hosts, lastSessionHosts, recents, recentsHidden,
   restoreEntries, onRestoreScene, onReconnectLast, hasWorkspacePanes,
   focusMode, hostbarOpen, createSession, applyFocus, toggleHostbar,
-  setShowAddHost, setShowImport, setShowQuickConnect, setEditingHost,
+  setShowAddHost, setShowImport, openQuickConnect, setEditingHost,
   setPrefillEntry, setRecentMenu,
   persistentRefs = [], onReattachPersistent, onDismissPersistent,
 }: WelcomeProps) {
@@ -55,6 +57,12 @@ export function Welcome({
   const busyRef = useRef(false);
   // 触屏长按最近连接 → 更多操作菜单（桌面右键的移动端等价物）
   const recentLongPress = useLongPress();
+  const destination = useRef<HTMLInputElement>(null);
+  const quickConnect = () => {
+    openQuickConnect(destination.current?.value ?? "");
+    setShowAddHost(false);
+    setShowImport(false);
+  };
   const run = (key: "local" | "last" | "scene" | "recent", fn: () => unknown) => {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -69,11 +77,24 @@ export function Welcome({
   return (
     <div className="welcome">
       <div className="welcome-box">
-        <div className="welcome-mark"><IconTerminal size={26} /></div>
-        <div className="welcome-title">TinySSH<span className="welcome-sub">{t("原生持久 SSH 工作台")}</span></div>
+        <div className="welcome-brand">
+          <div className="welcome-mark"><IconTerminal size={26} /></div>
+          <div className="welcome-title">TinySSH</div>
+        </div>
         <div className="welcome-actions">
-          <button onClick={() => { setShowAddHost(true); setShowImport(false); setShowQuickConnect(false); setEditingHost(null); setPrefillEntry(null); }}><IconPlus size={13} /> {t("添加主机")}</button>
-          <button className="ghost" onClick={() => { setShowQuickConnect(true); setShowAddHost(false); setShowImport(false); }}><IconLink size={13} /> {t("快速连接")}</button>
+          <div className="welcome-target">
+            <IconLink size={16} />
+            <input ref={destination} data-testid="welcome-target" className="mono" aria-label={t("快速连接")}
+              placeholder="user@host:port" spellCheck={false} autoComplete="off" autoCapitalize="none"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !isImeComposing(e)) {
+                  e.preventDefault();
+                  quickConnect();
+                }
+              }} />
+            <button onClick={quickConnect}>{t("快速连接")}</button>
+          </div>
+          <button className="ghost" onClick={() => { setShowAddHost(true); setShowImport(false); setEditingHost(null); setPrefillEntry(null); }}><IconPlus size={15} /> {t("添加主机")}</button>
           <button className="ghost" data-testid="welcome-import-btn" onClick={() => {
             // 复用取舍：导入 UI 本就完整住在主机栏（hostbar.tsx 挂 SshConfigImportPanel，
             // 预览→分级勾选→导入→行内结果一条龙），欢迎页不重刻极简确认对话框——
@@ -98,8 +119,8 @@ export function Welcome({
             .filter((x) => x.h);
           if (rows.length === 0) return null;
           return (
-            <div className="welcome-recents" data-testid="welcome-persistent-list" aria-label={t("远端存活持久会话")}>
-              <div className="wr-title">{t("远端存活持久会话")}</div>
+            <div className="welcome-recents" data-testid="welcome-persistent-list" aria-label={t("最近的持久会话")}>
+              <div className="wr-title">{t("最近的持久会话")}</div>
               {rows.map(({ ref, h }) => (
                 <div key={`${ref.host_id}:${ref.session_id}`} className="wr-row wr-persistent-row" data-testid="welcome-persistent-row">
                   <button
@@ -207,11 +228,17 @@ export function Welcome({
             </div>
           );
         })()}
-        <div className="dim welcome-note">
-          {sessions.length > 0
-            ? t("已有 {0} 个会话未接入终端——点击上方标签或「标签列表」继续。", sessions.length)
-            : t("暂无会话——从主机栏连接主机开始，或导入 ~/.ssh/config。")}
-        </div>
+        <div className="dim welcome-note">{sessions.length ? t("已打开的会话（{0}）", sessions.length) : t("暂无会话")}</div>
+        {sessions.length > 0 && (
+          <div className="welcome-open">
+            {sessions.slice(0, 3).map((s) => (
+              <button className="ghost" key={s.id} title={s.host_name} onClick={() => onSelectSession(s.id)}>
+                <span className={"tab-dot " + (s.state === "Connected" ? "ok" : "warn")} />
+                <span className="mono">{s.host_name}</span><IconChevronRight size={13} />
+              </button>
+            ))}
+          </div>
+        )}
         {/* 启动提示（KI-138）：原为五行教程（标签芯片 + 长句），用户反馈「太占空间，
             没必要整得这么复杂」。压成一行键帽提示，只留三件界面上看不出来的事——
             专注模式键、复制粘贴键、拖文件上传；怎么连主机由上方按钮自己说明，

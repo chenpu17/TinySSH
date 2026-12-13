@@ -7,15 +7,25 @@
 module.exports = {
   title: "TinySSH 2.0：双态流式命令终端（回合卡片 / Composer / 安全护栏 / 模式切换）",
   async run({ page, ck }) {
-    // 1. 欢迎页 2.0 定位文案
-    const welcomeSub = await page.evaluate(
-      () => document.querySelector(".welcome-sub")?.textContent?.trim() ?? "",
-    );
-    ck.check(
-      "欢迎页显示 2.0 定位（原生持久 SSH 工作台）",
-      welcomeSub.includes("原生持久 SSH 工作台"),
-      welcomeSub,
-    );
+    // 1. 首页只预填，不能绕过现有认证和确认窗口。
+    const target = page.getByTestId("welcome-target");
+    const fields = async () => Promise.all(["username", "address", "port"].map((key) =>
+      page.locator("#qc-" + key).inputValue()));
+    for (const [raw, expected] of [
+      ["ops@prod.demo:2201", ["ops", "prod.demo", "2201"]],
+      ["ops@[2001:db8::1]:2222", ["ops", "[2001:db8::1]", "2222"]],
+      ["2001:db8::1", ["", "2001:db8::1", "22"]],
+    ]) {
+      await target.fill(raw);
+      await target.press("Enter");
+      const values = await fields();
+      ck.check("快速连接预填 " + raw, JSON.stringify(values) === JSON.stringify(expected), JSON.stringify(values));
+      await page.getByTestId("quick-connect-cancel").click();
+    }
+    await page.getByTestId("quick-connect-open").click();
+    const blank = await fields();
+    ck.check("顶栏重新打开时不残留目标", blank.join("|") === "||22", JSON.stringify(blank));
+    await page.getByTestId("quick-connect-cancel").click();
 
     // 2. 激活预置会话 prod-1（demo 预置 5 条 OSC 133 块）
     const tabOk = await page.evaluate(() => {
@@ -247,6 +257,11 @@ module.exports = {
     await page.click('[data-testid="persistent-install-card"] .pi-actions button.ghost');
     await page.waitForTimeout(250);
 
+    // demo 没有远端 shell，模拟助手接入后收到首个 OSC 133 标记。
+    await page.evaluate(() => new Promise(resolve => {
+      const id = document.querySelector(".term-session.active").dataset.sid;
+      window.__t_terms.get(id).write("\x1b]133;A\x07", resolve);
+    }));
     await page.click('[data-testid="console-mode-toggle"]');
     await page.waitForTimeout(500);
     const resumeBanner = await page.evaluate(

@@ -18,8 +18,8 @@ module.exports = {
     });
 
     const before = await readScale();
-    ck.check("默认 100%：根变量为 1、主机名 14px",
-      before.root === "1" && before.hostName === "14px", JSON.stringify(before));
+    ck.check("默认 100%：根变量为 1、主机名 13px、正文 14px",
+      before.root === "1" && before.hostName === "13px" && before.body === "14px", JSON.stringify(before));
 
     // 先建一台终端：否则「终端字号不受影响」会是 null === null 的空断言
     const card = await page.$('.host-card:has(.host-name:text-is("本机"))');
@@ -52,8 +52,8 @@ module.exports = {
     await page.selectOption('[data-testid="ui-font-scale-select"]', "1.25");
     await page.waitForTimeout(400);
     const after = await readScale();
-    ck.check("切 125%：根变量与界面字号即时放大（主机名 17.5px）",
-      after.root === "1.25" && after.hostName === "17.5px"
+    ck.check("切 125%：根变量与界面字号即时放大（主机名 16.25px）",
+      after.root === "1.25" && after.hostName === "16.25px" && after.body === "17.5px"
         && parseFloat(after.body) > parseFloat(before.body),
       JSON.stringify(after));
     ck.eq("档位落盘（localStorage ui.ui_font_scale）", after.stored, "1.25");
@@ -64,7 +64,7 @@ module.exports = {
       const navBtn = document.querySelector(".settings-nav button");
       const host = document.querySelector(".host-card .host-name");
       return !!navBtn && parseFloat(getComputedStyle(navBtn).fontSize) === 16.25
-        && parseFloat(getComputedStyle(host).fontSize) === 17.5;
+        && parseFloat(getComputedStyle(host).fontSize) === 16.25;
     });
     ck.check("设置导航等应用界面文字同步放大", setGrows, "");
 
@@ -75,7 +75,7 @@ module.exports = {
     await page.waitForTimeout(1500);
     const reloaded = await readScale();
     ck.check("reload 后 125% 档位与放大效果保持（首帧前恢复）",
-      reloaded.root === "1.25" && reloaded.hostName === "17.5px" && reloaded.stored === "1.25",
+      reloaded.root === "1.25" && reloaded.hostName === "16.25px" && reloaded.body === "17.5px" && reloaded.stored === "1.25",
       JSON.stringify(reloaded));
     await page.click(".hb-settings");
     await page.waitForTimeout(700);
@@ -86,8 +86,8 @@ module.exports = {
     await page.selectOption('[data-testid="ui-font-scale-select"]', "0.8");
     await page.waitForTimeout(400);
     const tiny = await readScale();
-    ck.check("切 80%：根变量 0.8、主机名 11.2px、档位落盘",
-      tiny.root === "0.8" && tiny.hostName === "11.2px" && tiny.stored === "0.8",
+    ck.check("切 80%：根变量 0.8、主机名 10.4px、档位落盘",
+      tiny.root === "0.8" && tiny.hostName === "10.4px" && tiny.body === "11.2px" && tiny.stored === "0.8",
       JSON.stringify(tiny));
 
     // 还原 100%，避免留档影响后续手动运行

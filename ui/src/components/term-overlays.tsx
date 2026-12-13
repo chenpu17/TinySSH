@@ -51,12 +51,12 @@ export function DisconnectedOverlay({
     <div className="dead-overlay">
       <div className="dead-banner">
         <div>
-          <b>{isPersistent ? `● ${t("连接暂时中断 · 远端任务仍在运行")}` : `⛔ ${t("会话已断开")}`}</b>
+          <b>{isPersistent ? t("持久会话连接已中断") : `⛔ ${t("会话已断开")}`}</b>
         </div>
         {isPersistent ? (
           <>
             <div className="dim" style={{ fontSize: "calc(12px * var(--ui-font-scale))", marginTop: 4 }}>
-              {t("由 tinyssh-sessiond 托管的远端 PTY 仍在后台持续运行，随时可无损接回。")}
+              {t("远端任务状态尚未确认")}
             </div>
             <div className="row" style={{ marginTop: 10 }}>
               <button disabled={reconnecting !== null} onClick={() => void reconnectSession(current)}>

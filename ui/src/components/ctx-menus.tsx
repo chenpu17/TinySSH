@@ -14,7 +14,7 @@ import { resetMouseReporting } from "../terminal/mouse-mode-guard";
 import { repaintAll } from "../terminal/repaint";
 import { COPY_KEY_LABEL, PASTE_KEY_LABEL, isMacPlatform } from "../actions";
 import { isMobilePlatform } from "../platform";
-import { IconX } from "../icons";
+import { IconSplit, IconTerminal, IconServer, IconX } from "../icons";
 
 // 按钮美化轮：右键菜单宽度随内容（200–340px，styles.css .ctx-menu），挂载即测量——越出视口
 // 就回夹到边内 6px。旧版按固定 236 宽估算夹取，宽度一随内容估算就失准；各菜单原有的
@@ -23,17 +23,15 @@ export function clampIntoView(el: HTMLElement | null) {
   if (!el) return;
   const r = el.getBoundingClientRect();
   const pad = 6;
-  if (r.right > window.innerWidth - pad) {
-    // 右锚菜单（.tools-menu 的 right:0）回夹时必须清掉 right：left/right 同时给出
-    // 会按两端拉伸宽度，菜单被压窄到文字换行
+  // 右键菜单相对视口，工具菜单相对按钮。只用视口坐标计算偏差，再在各自坐标系内平移。
+  const dx = Math.max(pad - r.left, Math.min(0, window.innerWidth - pad - r.right));
+  const dy = Math.max(pad - r.top, Math.min(0, window.innerHeight - pad - r.bottom));
+  if (dx) {
+    const x = el.offsetLeft + dx;
     el.style.right = "auto";
-    el.style.left = `${Math.max(pad, window.innerWidth - pad - r.width)}px`;
-  } else if (r.left < pad) {
-    // 左侧越界（手机窄屏：工具钮在左边、菜单却右锚 → 整块伸出屏幕左侧，首字被切）
-    el.style.right = "auto";
-    el.style.left = `${pad}px`;
+    el.style.left = `${x}px`;
   }
-  if (r.bottom > window.innerHeight - pad) el.style.top = `${Math.max(pad, window.innerHeight - pad - r.height)}px`;
+  if (dy) el.style.top = `${el.offsetTop + dy}px`;
 }
 
 export interface CtxMenusProps {
@@ -114,7 +112,7 @@ export interface CtxMenusProps {
   splitHintDismissedRef: { current: boolean };
   setSplitHintOpen: (v: boolean) => void;
   /** 退化提示的动作：收起主机栏腾出宽度，分屏自动恢复 */
-  onCollapseHostbar: () => void;
+  onCollapseHostbar?: () => void;
 }
 
 export function CtxMenus({
@@ -205,14 +203,14 @@ export function CtxMenus({
                   aria-checked={splitDir === "lr"} data-testid="split-dir-lr"
                   title={t("左右分屏：当前会话在左，副格在右")}
                   onClick={() => setSplitDir("lr")}
-                >{t("左右分屏")}</button>
+                ><IconSplit size={15} />{t("左右分屏")}</button>
                 <button type="button" className={"sm-dir" + (splitDir === "tb" ? " on" : "")} role="radio"
                   aria-checked={splitDir === "tb"} data-testid="split-dir-tb"
                   title={t("上下分屏：当前会话在上，副格在下")}
                   onClick={() => setSplitDir("tb")}
-                >{t("上下分屏")}</button>
+                ><span className="split-icon-tb"><IconSplit size={15} /></span>{t("上下分屏")}</button>
               </div>
-              <div className="ts-label">{t("在{0}显示已有会话", side)}<span className="dim">{t("（复用现有连接，不新建）")}</span></div>
+              <div className="ts-label">{t("在{0}显示已有会话", side)}</div>
               {[...sessions].filter((s) => s.id !== sid).length === 0 && (
                 <div className="dim" style={{ fontSize: "calc(12px * var(--ui-font-scale))", padding: "2px 0 4px" }}>{t("暂无其他会话")}</div>
               )}
@@ -233,6 +231,7 @@ export function CtxMenus({
                       ? t("该会话已在{0}窗格——换方向用上方的左右/上下按钮", side)
                       : dead ? t("该会话已断开——放入分屏后点一下这个格子即可重连（可先回看断开前的画面）") : undefined}
                     onClick={() => { setSplitMenu(false); if (!inSecond) void enterSplitWith(s.id, splitDir); }}>
+                    <span aria-hidden="true" className={"tab-dot " + st.cls} />
                     <span className="sm-name">{tabNames[s.id] ?? s.host_name}</span>
                     {inSecond
                       ? <span className="mono ok" style={{ fontSize: "calc(10px * var(--ui-font-scale))", marginLeft: "auto" }}>{t("已在窗格")}</span>
@@ -240,9 +239,6 @@ export function CtxMenus({
                   </button>
                 );
               })}
-              <div className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))", lineHeight: 1.6, padding: "6px 2px 0" }}>
-                {t("新建的会话先落在标签栏——右键标签选「与当前会话分屏」即可。")}
-              </div>
             </div>
           </>
         );
@@ -271,6 +267,7 @@ export function CtxMenus({
             <div className="pop-mask" onClick={close} onContextMenu={(e) => { e.preventDefault(); close(); }} />
             {s && (
               <div className="ctx-menu" ref={clampIntoView} role="menu" aria-label={t("会话操作：{0}", s.host_name)} style={{ left: mx, top: my }}>
+                <div className="menu-target" aria-hidden="true"><IconTerminal size={14} /><span>{inSplit ? splitGroupLabelOf(g!) : tabNames[s.id] ?? s.host_name}</span></div>
                 {inSplit ? (
                   <>
                     <button className="sm-item" role="menuitem"
@@ -390,6 +387,7 @@ export function CtxMenus({
             <div className="pop-mask" onClick={close} onContextMenu={(e) => { e.preventDefault(); close(); }} />
             {h && (
               <div className="ctx-menu" ref={clampIntoView} role="menu" aria-label={t("主机操作：{0}", h.name)} style={{ left: mx, top: my }}>
+                <div className="menu-target" aria-hidden="true"><IconServer size={14} /><span>{h.name}</span></div>
                 {!connectingIds.has(h.id) && (
                   <button className="sm-item" role="menuitem"
                     onClick={() => { close(); createSession(h); }}
@@ -490,6 +488,9 @@ export function CtxMenus({
             <div className="pop-mask" onClick={close} onContextMenu={(e) => { e.preventDefault(); close(); }} />
             {en && (
               <div className="ctx-menu" ref={clampIntoView} role="menu" aria-label={t("终端操作")} style={{ left: mx, top: my }}>
+                <div className="menu-target" data-testid="terminal-menu-target">
+                  <IconTerminal size={14} /><span>{sessions.find(s => s.id === termMenu.sid)?.host_name ?? t("终端")}</span>
+                </div>
                 {termMenu.hasSel && (
                   <button className="sm-item" role="menuitem" aria-keyshortcuts={copyAria}
                     onClick={() => {
@@ -574,26 +575,25 @@ export function CtxMenus({
           </>
         );
       })()}
-      {splitDegraded && splitHintOpen && (
-        <div className="split-hint" role="status" style={{ flexWrap: "wrap" }}>
-          <span>{splitPanes?.dir === "tb"
-            ? t("窗口高度不足——分屏临时退化为单窗格，另一个会话仍在当前分屏组中；拉高窗口自动恢复。")
-            : t("窗口宽度不足——分屏临时退化为单窗格，另一个会话仍在当前分屏组中；加宽窗口自动恢复。")}</span>
-          {/* 窄窗下这是常见路径：把「怎么恢复」做成两个可点的动作，
-              而不是让用户自己猜该拉窗还是关主机栏 */}
-          <div style={{ display: "flex", gap: 6, marginLeft: "auto", flexShrink: 0 }}>
-            <button className="ghost" style={{ whiteSpace: "nowrap", fontSize: "calc(11px * var(--ui-font-scale))", padding: "2px 6px" }}
-              onClick={onCollapseHostbar}
-            >{t("收起主机栏恢复分屏")}</button>
-            <button className="ghost" style={{ whiteSpace: "nowrap", fontSize: "calc(11px * var(--ui-font-scale))", padding: "2px 6px" }}
+      {splitPanes && splitDegraded && splitHintOpen && (
+        <div className="split-hint" role="status">
+          <span>{splitPanes.dir === "tb" ? t("窗口过矮，暂时只显示当前窗格") : t("窗口过窄，暂时只显示当前窗格")}</span>
+          <div className="split-hint-actions">
+            <button className="ghost" data-testid="split-hint-rotate"
+              onClick={() => rotateSplitGroup(splitPanes.id, splitPanes.dir === "tb" ? "lr" : "tb")}
+            >{t("改为{0}分屏", splitPanes.dir === "tb" ? t("左右") : t("上下"))}</button>
+            {splitPanes.dir === "lr" && onCollapseHostbar && (
+              <button className="ghost" onClick={onCollapseHostbar}>{t("收起主机栏")}</button>
+            )}
+            <button className="ghost"
               onClick={() => {
                 splitHintDismissedRef.current = true;
                 setSplitHintOpen(false);
                 if (splitPanes) exitSplit(splitPanes.id);
               }}
-            >{t("退出分屏（拆成两个标签）")}</button>
+            >{t("退出分屏")}</button>
           </div>
-          <button className="ghost" aria-label={t("关闭提示")} onClick={() => { splitHintDismissedRef.current = true; setSplitHintOpen(false); }}><IconX size={12} /></button>
+          <button className="ghost icon-btn" aria-label={t("关闭提示")} onClick={() => { splitHintDismissedRef.current = true; setSplitHintOpen(false); }}><IconX size={14} /></button>
         </div>
       )}
     </>

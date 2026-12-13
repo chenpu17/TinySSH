@@ -9,17 +9,27 @@
   box-shadow: var(--shadow-modal);
   overflow: hidden;
 }
-.palette-input {
+.palette-search {
+  display: flex; align-items: center; gap: 10px; flex: none; padding: 0 14px;
+  background: var(--surface-sidebar); border-bottom: 1px solid var(--border); color: var(--dim);
+}
+.palette-search:focus-within { color: var(--accent); border-color: var(--accent-line); }
+.palette-search .icon-btn { width: 26px; height: 26px; padding: 0; border: none; }
+.palette-search .palette-input, .palette-search .palette-input:focus-visible {
   border: none; outline: none; background: transparent; color: var(--text);
-  padding: 13px 16px; font-size: calc(14px * var(--ui-font-scale)); border-bottom: 1px solid var(--border);
+  padding: 14px 0; min-width: 0; flex: 1; font-size: var(--type-heading); box-shadow: none;
 }
 .palette-input::placeholder { color: var(--dim); }
 .palette-list { overflow: auto; padding: 6px 6px 10px; }
-.palette-group { font-size: calc(10px * var(--ui-font-scale)); color: var(--text-sub); letter-spacing: 0.5px; padding: 8px 10px 3px; }
+.palette-group {
+  display: flex; gap: 7px; align-items: center; padding: 7px 10px;
+  font-size: var(--type-caption); color: var(--text-sub); font-weight: var(--weight-heading);
+}
+.palette-list > div + div { margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--border); }
 .palette-item {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   width: 100%; text-align: left; border: none; border-radius: 8px;
-  background: transparent; color: var(--text); padding: 8px 10px; font-size: calc(13px * var(--ui-font-scale));
+  background: transparent; color: var(--text); padding: 8px 12px; font-size: var(--type-label);
   cursor: pointer; box-shadow: none; font-weight: 430;
 }
 /* 按钮美化轮：高亮只跟选中项走（鼠标移入即 setSel，键盘 ↑↓ 同源）——此前通用
@@ -27,10 +37,14 @@
    实底配正文色（键盘选中却是软底，两套高亮），且键盘移走选中后悬停项仍亮成第二个高亮 */
 button.palette-item:not(:disabled):hover { background: transparent; }
 .palette-item.palette-sel,
-button.palette-item.palette-sel:not(:disabled):hover { background: var(--accent-soft); }
+button.palette-item.palette-sel:not(:disabled):hover { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); }
 .palette-item.palette-danger { color: var(--danger, #e5534b); }
 .palette-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.palette-hint { flex: none; font-size: calc(11px * var(--ui-font-scale)); color: var(--dim); }
+.palette-hint {
+  max-width: 48%; flex: none; font-size: var(--type-caption); color: var(--text-sub);
+  font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.palette-item mark { color: inherit; background: var(--accent-ring); border-radius: 3px; }
 
 /* ---- P1-b（FR-10 V2）：命令块面板 ---- */
 .block-row { display: flex; flex-direction: column; gap: 3px; }
@@ -123,6 +137,17 @@ button.rail-btn.ts-open:not(:disabled):hover {
    左右栏镜像，既保留图标钮的紧凑轮廓，也能在余光里辨认当前所在面板。 */
 .actrail .rail-btn.ts-open { box-shadow: inset 2px 0 0 var(--accent); }
 .rb-rail .rail-btn.ts-open { box-shadow: inset -2px 0 0 var(--accent); }
+@media (min-width: 761px) and (pointer: fine) {
+  .actrail { border-right: none; gap: 6px; padding-block: 10px; background: var(--surface-sidebar); }
+  .actrail .rail-btn { width: 34px; height: 34px; }
+  .hb-top { padding-block: 12px; }
+  .hb-search { min-height: 30px; border-color: transparent; background: var(--quiet-hover); }
+  .hb-search:focus-within { background: var(--bg); border-color: var(--accent); }
+  .hb-top button.ghost:not(:hover) { border-color: transparent; box-shadow: none; background: transparent; }
+  .session-toolbar, .rb-rail, .term-wrap { background: var(--bg); }
+  .term-wrap:not(:has(#term.has-tmux-panes, #term.has-split-panes)) { padding: 6px; }
+  .rb-rail { border-left-color: transparent; }
+}
 /* 设置常驻图标钉栏底（VSCode 惯例：视图入口在上、应用级动作在下），与视图
    互斥位隔开——margin-auto 吸收剩余高度，天然形成分组间距 */
 .rail-btn.rail-tail { margin-top: auto; }

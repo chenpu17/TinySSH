@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { IconArrowUp, IconClock, IconFolder, IconTerminal, IconChevronRight } from "../icons";
 import { t } from "../i18n";
 
 export interface CommandComposerProps {
+  sessionId: string;
+  drafts: Map<string, string>;
+  onPasteLive: (text: string, start: string) => void;
   hostName: string;
   cwd: string | null;
   connected: boolean;
@@ -91,6 +95,9 @@ function scoreHistoryItem(cmd: string, query: string): number | null {
 }
 
 export function CommandComposer({
+  sessionId,
+  drafts,
+  onPasteLive,
   hostName,
   cwd,
   connected,
@@ -102,7 +109,12 @@ export function CommandComposer({
   onInterrupt,
   onSwitchClassic,
 }: CommandComposerProps) {
-  const [draft, setDraft] = useState("");
+  const [draft, updateDraft] = useState(() => drafts.get(sessionId) ?? "");
+  const setDraft = (value: string) => {
+    if (value) drafts.set(sessionId, value);
+    else drafts.delete(sessionId);
+    updateDraft(value);
+  };
   const [histIdx, setHistIdx] = useState<number>(-1);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -141,21 +153,22 @@ export function CommandComposer({
     return list.slice(0, 8);
   }, [uniqueRecentHistory, searchQuery]);
 
-  // Focus live PTY passthrough target automatically when entering running state.
+  // 仅在终端内部交接焦点，保留用户在文件、搜索框和其他弹窗中的输入位置。
+  useEffect(() => {
+    if (!connected) return;
+    const active = document.activeElement;
+    if (active !== document.body &&
+        !active?.matches(".term-session.active .xterm-helper-textarea, .st-modes button")) return;
+    const target = running ? liveCaptureRef.current : textareaRef.current;
+    target?.focus({ preventScroll: true });
+  }, [running, connected, sessionId]);
+
   useEffect(() => {
     if (!running) {
       setElapsedLabel("");
       return;
     }
     setSearchOpen(false);
-    queueMicrotask(() => {
-      const active = document.activeElement;
-      const isUserInput =
-        active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
-      if (!isUserInput) {
-        liveCaptureRef.current?.focus();
-      }
-    });
     const baseMs = runningStartedAt ? new Date(runningStartedAt).getTime() : Date.now();
     const tick = () => {
       const secs = Math.max(0, Math.floor((Date.now() - baseMs) / 1000));
@@ -224,7 +237,7 @@ export function CommandComposer({
           if (text) {
             e.preventDefault();
             e.stopPropagation();
-            onSendRawKeys(text);
+            if (runningStartedAt) onPasteLive(text, runningStartedAt);
           }
         }}
         onKeyDown={(e) => {
@@ -257,6 +270,7 @@ export function CommandComposer({
           type="button"
           className="danger sc-pill-btn"
           data-testid="stream-ctrl-c"
+          disabled={!connected}
           onClick={onInterrupt}
         >{t("Ctrl+C 中断")}</button>
       </div>
@@ -347,7 +361,7 @@ export function CommandComposer({
       <div className="sc-composer-ctx">
         <span className={"sc-ctx-dot " + (connected ? "ok" : "err")} aria-hidden="true" />
         <span className="sc-ctx-host mono">{hostName}</span>
-        {cwd && <span className="sc-ctx-cwd mono" title={cwd}>{cwd}</span>}
+        {cwd && <><IconFolder size={13} /><span className="sc-ctx-cwd mono" title={cwd}>{cwd}</span></>}
         <span style={{ flex: 1 }} />
         <button
           type="button"
@@ -355,10 +369,10 @@ export function CommandComposer({
           data-testid="stream-to-classic-btn"
           title={t("切换回经典终端视图")}
           onClick={onSwitchClassic}
-        >{t("流式 ⇄ 经典")}</button>
+         aria-label={t("切换回经典终端视图")}><IconTerminal size={15} /></button>
       </div>
       <div className="sc-composer-box">
-        <span className="sc-composer-chevron" aria-hidden="true">❯</span>
+        <span className="sc-composer-chevron" aria-hidden="true"><IconChevronRight size={18} /></span>
         <textarea
           ref={textareaRef}
           className="sc-composer-input mono"
@@ -368,7 +382,7 @@ export function CommandComposer({
           disabled={!connected}
           placeholder={
             connected
-              ? t("输入命令并按 Enter 执行（Shift+Enter 换行，Ctrl+R 搜历史）…")
+              ? t("输入命令")
               : t("会话未连接，输入已暂停")
           }
           value={draft}
@@ -427,9 +441,7 @@ export function CommandComposer({
           }}
         />
         <div className="sc-composer-foot">
-          <span className="dim sc-composer-hint">
-            {t("Shift+Enter 换行 · Ctrl+R 搜历史 · ↵ 执行")}
-          </span>
+
           <div className="sc-composer-foot-actions">
             {uniqueRecentHistory.length > 0 && (
               <button
@@ -441,7 +453,7 @@ export function CommandComposer({
                   setSearchQuery(draft.trim());
                   setSearchOpen((v) => !v);
                 }}
-              >{t("历史")}</button>
+               aria-label={t("历史")}><IconClock size={15} /></button>
             )}
             <button
               type="button"
@@ -449,7 +461,7 @@ export function CommandComposer({
               data-testid="stream-composer-submit"
               disabled={!connected || draft.trim().length === 0}
               onClick={submit}
-            >{t("执行")}</button>
+             title={t("执行")} aria-label={t("执行")}><IconArrowUp size={18} /></button>
           </div>
         </div>
       </div>

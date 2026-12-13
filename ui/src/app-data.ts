@@ -693,7 +693,7 @@ export const PALETTES: ChromePalette[] = [
   // 开发者工具圈辨识度最高的四套配色，按「族×深浅」双面体系各出两副面孔
   { id: "nord", label: "诺德", dot: ["#2e3440", "#88c0d0"], lite: ["#e8ecf1", "#3f6288"] },
   { id: "gruvbox", label: "复古", dot: ["#282828", "#fabd2f"], lite: ["#ede4c4", "#7d570b"] },
-  { id: "tokyo", label: "东京夜", dot: ["#1a1b26", "#7aa2f7"], lite: ["#dfe2e9", "#1b5fc0"] },
+  { id: "tokyo", label: "东京夜", dot: ["#1a1b26", "#7aa2f7"], lite: ["#ffffff", "#1a5ab7"] },
   { id: "mocha", label: "摩卡", dot: ["#1e1e2e", "#cba6f7"], lite: ["#e4e8ef", "#7c30d8"] },
   // 主题⑥轮（墨水屏）：纸墨族——以「纸面墨字」为身份（亮态即本体：纸白×近黑墨字，
   // 语义色深墨低饱和、边框加浓——e-ink 面板灰阶慢刷残影敏感，专项 CSS 铲阴影/动画，

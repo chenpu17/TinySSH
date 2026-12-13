@@ -18,6 +18,7 @@ module.exports = {
       });
       return {
         title: h(".titlebar"),
+        sharedRow: document.querySelector(".tabbar-row").getBoundingClientRect().bottom <= document.querySelector(".titlebar").getBoundingClientRect().bottom,
         tabs: h(".tabbar-row"),
         toolbar: h(".session-toolbar"),
         status: h(".statusbar"),
@@ -41,7 +42,7 @@ module.exports = {
     const before = await read();
     ck.check("默认舒适档：标题 38 / 标签 34 / 工具栏 32 / 状态条 26，四条都在",
       before.title === 38 && before.tabs === 34 && before.toolbar === 32 && before.status === 26
-        && before.visible && before.density === null,
+        && before.sharedRow && before.visible && before.density === null,
       JSON.stringify(before));
 
     // 矮窗实景基线：1280×560 下舒适档的终端可视高度
@@ -77,8 +78,8 @@ module.exports = {
         && compact.density === "compact" && compact.stored === "compact",
       JSON.stringify(compact));
     ck.check("紧凑档不隐藏任何一条 chrome", compact.visible, JSON.stringify(compact));
-    ck.check("标签药丸随密度压到 18px，关闭钮不溢出",
-      compact.pill === 18 && compact.pillRadius === "9px" && compact.close === 16,
+    ck.check("紧凑标签与标题同排，关闭钮不溢出",
+      compact.sharedRow && compact.pill === 22 && compact.pillRadius === "6px" && compact.close === 16,
       JSON.stringify(compact));
     await page.evaluate(() => document.querySelector('[data-testid="settings-close"]')?.click());
     await page.waitForTimeout(300);
@@ -96,16 +97,15 @@ module.exports = {
       const r = t.getBoundingClientRect();
       const ir = input.getBoundingClientRect();
       return { pillHeight: r.height, inputHeight: ir.height,
-        contained: r.height === 18 && ir.height === 16 && ir.top >= r.top && ir.bottom <= r.bottom };
+        contained: r.height === 22 && ir.height === 16 && ir.top >= r.top && ir.bottom <= r.bottom };
     });
     ck.check("紧凑档行内重命名框完整收在药丸内", renameBounds?.contained === true, JSON.stringify(renameBounds));
     await page.keyboard.press("Escape");
-    // 矮窗实景：1280×560 下终端可视高度应比舒适档多出约 20px（四条合计压缩量：
-    // #30 标题栏 44→38 后为 6+6+4+4，原 12+6+4+4=26）
+    // 标题与标签共用一行，紧凑档额外节省 6 + 4 + 4px。
     await page.setViewportSize({ width: 1280, height: 560 });
     const compactTerm = await termHeight();
-    ck.check("紧凑档把省下的 20px 全部让给终端（1280×560 实测）",
-      comfortTerm !== null && compactTerm !== null && compactTerm - comfortTerm >= 18,
+    ck.check("紧凑档再节省 14px，舒适档也比原紧凑档留给终端更多高度（1280×560）",
+      comfortTerm >= 450 && compactTerm !== null && compactTerm - comfortTerm >= 14,
       JSON.stringify({ comfortTerm, compactTerm }));
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.waitForTimeout(400);

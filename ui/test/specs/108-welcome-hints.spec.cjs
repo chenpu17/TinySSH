@@ -16,7 +16,7 @@
 //   首帧与稳定态一致（无闪色）；设置页回显「跟随系统」+「东京夜」；
 //   用户存过的色板与外观不被出厂默认覆盖。
 
-const TOKYO_BG = { dark: "#14151f", light: "#dfe2e9" };
+const TOKYO_BG = { dark: "#14151f", light: "#ffffff" };
 const GRAPHITE_BG = "#0a0e14";
 // 键帽的平台口径：与 17 号 spec 右键菜单的断言同一张表
 const KEYCAPS = (mac) => (mac ? ["Fn+F11", "⌘C", "⌘V"] : ["F11", "Ctrl+Shift+C", "Ctrl+V"]);

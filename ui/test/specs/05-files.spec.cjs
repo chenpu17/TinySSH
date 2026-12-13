@@ -31,6 +31,10 @@ module.exports = {
     ck.check("列出目录内容（≥4 项）", n0.length >= 4, `实得 ${n0.length}：${n0.join(" / ")}`);
     ck.check("含目录项 archive", n0.includes("archive"));
     ck.check("含文件项 access.log", n0.includes("access.log"));
+    const columns = await page.evaluate(() => [".sftp-size", ".sftp-time"].map((key) =>
+      [...document.querySelectorAll(".sftp-row " + key)].map((e) => Math.round(e.getBoundingClientRect().right))));
+    ck.check("文件夹、文件与链接的大小和时间列右对齐",
+      columns.every((values) => values.length >= 4 && values[0] > 0 && new Set(values).size === 1), JSON.stringify(columns));
 
     const fileVisual = await page.evaluate(() => {
       const inactive = document.querySelector('.sftp-tools button[aria-pressed="false"]');

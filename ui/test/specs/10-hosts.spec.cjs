@@ -115,24 +115,20 @@ module.exports = {
     const geom = await longCard.evaluate((el) => {
       const side = el.querySelector(".host-card-side");
       const sr = side.getBoundingClientRect();
-      // 可见文字边界 = 元素内容盒右缘（padding-right 是为操作组让出的空白；
-      // 文字被 overflow:hidden 收在内容盒内，Range 量到的是未裁剪的布局宽度）
-      const contentRight = (sel) => {
-        const n = el.querySelector(sel);
-        const r = n.getBoundingClientRect();
-        const pad = parseFloat(getComputedStyle(n).paddingRight) || 0;
-        return r.right - pad;
-      };
+      const name = el.querySelector(".host-name").getBoundingClientRect();
+      const address = el.querySelector(".host-addr");
+      const addr = address.getBoundingClientRect();
       return {
         opacity: getComputedStyle(side).opacity,
-        pad: getComputedStyle(el.querySelector(".host-line")).paddingRight,
-        nameRight: contentRight(".host-name"), addrRight: contentRight(".host-addr"),
-        sideLeft: sr.left,
+        nameRight: name.right, nameWidth: name.width, sideLeft: sr.left, sideBottom: sr.bottom,
+        addrTop: addr.top, addrWidth: address.clientWidth, addrScroll: address.scrollWidth,
       };
     });
     ck.check("hover 操作组显形", geom.opacity === "1", JSON.stringify(geom));
     ck.check("hover 时主机名/地址文字让位操作组（不再被盖住）",
-      geom.nameRight <= geom.sideLeft && geom.addrRight <= geom.sideLeft, JSON.stringify(geom));
+      geom.nameWidth > 0 && geom.nameRight <= geom.sideLeft && geom.addrTop >= geom.sideBottom,
+      JSON.stringify(geom));
+    ck.check("操作组显示时地址完整可见", geom.addrWidth > 0 && geom.addrWidth >= geom.addrScroll, JSON.stringify(geom));
     // 键盘：离开悬停后聚焦主机卡，Tab 进入操作组且操作组随之显形
     await page.mouse.move(700, 760);
     await page.waitForTimeout(250);

@@ -10,14 +10,16 @@ import type {
 import { byName, hostMatches, phaseText } from "../app-data";
 import { t } from "../i18n";
 import { SshConfigImportPanel } from "./ssh-import";
+import { SelfMeterSummary } from "../self-meter";
 import {
-  IconChevronUp, IconLoader, IconMore, IconPlus, IconRotateCcw, IconSearch, IconSliders, IconImport, IconX,
+  IconChevronUp, IconLoader, IconMore, IconPlus, IconRotateCcw, IconSearch, IconSliders, IconImport, IconX, IconServer, IconTerminal,
 } from "../icons";
 
 export interface HostbarProps {
   hostbarWidth: number;
   hosts: Host[];
   sessions: SessionInfo[];
+  activeHostId?: string;
   hostsLoaded: boolean;
   /** list_hosts 本次失败（列表可能是空/旧数据）：显式错误态 + 重试，不伪装成空主机栏 */
   hostsError: boolean;
@@ -60,7 +62,7 @@ export interface HostbarProps {
 }
 
 export function Hostbar({
-  hostbarWidth, hosts, sessions, hostsLoaded, hostsError,
+  hostbarWidth, hosts, sessions, activeHostId, hostsLoaded, hostsError,
   filteredHosts, favHosts, otherHosts, allTags, activeTag,
   localHost, localShells, onLocalShell,
   connectingIds, lastFailed, showImport, showAddHost, attempts,
@@ -208,6 +210,7 @@ export function Hostbar({
               };
               return (
                 <div className="host-card" key={h.id}
+                  aria-current={activeHostId === h.id || undefined}
                   tabIndex={0}
                   onContextMenu={(e) => {
                     // 十一轮续：主机卡右键——连接/收藏/编辑/删除，与 hover 操作组同源同义
@@ -240,11 +243,14 @@ export function Hostbar({
                         徽章下移到地址行——hover 操作组只在右侧，名称据此始终可辨
                         （用户走查 P1：224px 侧栏 hover 时名称曾被徽章+按钮挤成 0px） */}
                     <div className="host-line">
+                      <span className="host-symbol" aria-hidden="true">
+                        {isLocal ? <IconTerminal size={15} /> : <IconServer size={15} />}
+                      </span>
+                      <span className="host-name">{h.name}</span>
                       {mine.length > 0 && (
                         <span className={"auth-tag live-tag" + (anyOnline ? " on" : "")}
                           title={t("已有 {0} 个会话（存活 {1}）——点击主行切换到最近会话", mine.length, live.length)}>● {mine.length}</span>
                       )}
-                      <span className="host-name">{h.name}</span>
                     </div>
                     <div className="host-sub">
                       <span className="host-addr mono">{isLocal ? `${t("本地 shell ·")} ${h.username}` : `${h.username}@${h.address}:${h.port}`}</span>
@@ -386,6 +392,7 @@ export function Hostbar({
           })()}
         </div>
         <div className="hb-bottom">
+          <SelfMeterSummary />
           <button className="hb-settings" title={t("设置（外观 / 终端 / 凭据）")} aria-label={t("设置")}
             onClick={() => dispatchRef.current({ id: "settings" })}>
             <IconSliders size={14} />{t("设置")}

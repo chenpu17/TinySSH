@@ -222,9 +222,10 @@ export function MetricsBar({ sid, kind, user, hostName, focusMode }: {
     });
   };
   const v = view;
+  const identity = [user, hostName].filter(Boolean).join("@");
   return (
     <div className="metrics-bar" data-testid="metrics-bar" aria-label={t("主机资源监控")}>
-      <span className="mhost" title={t("活动会话")}>{[user, hostName].filter(Boolean).join("@")}</span>
+      <span className="mhost" title={identity}>{identity}</span>
       <span className="mseg" title={v?.cpuPct != null ? t("CPU 使用率（负载 {0}）", v.load1.toFixed(2)) : t("CPU 使用率")}>
         <span className="mlabel">CPU</span>
         <PctBar pct={v?.cpuPct ?? null} />
@@ -249,7 +250,6 @@ export function MetricsBar({ sid, kind, user, hostName, focusMode }: {
         <PctBar pct={v?.diskPct ?? null} />
         <span className="mval mnum">{v?.diskPct != null ? `${v.diskPct}%` : "—"}</span>
       </span>
-      <span className="mspacer" />
       {focusMode && <ClockPill />}
       <button className="mpause" data-testid="metrics-pause" onClick={togglePause}
         aria-pressed={paused}

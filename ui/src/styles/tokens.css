@@ -111,6 +111,13 @@
   /* 界面字号倍率（KI-024）：设置 → 外观 → 界面字号写根内联变量；此处只是
      scale=1 的兜底值，让所有 calc(Npx * var(--ui-font-scale)) 在未设置时成立 */
   --ui-font-scale: 1;
+  /* 只用于界面。xterm 的字号和字格由终端设置控制。 */
+  --type-caption: calc(11px * var(--ui-font-scale));
+  --type-control: calc(12px * var(--ui-font-scale));
+  --type-label: calc(13px * var(--ui-font-scale));
+  --type-heading: calc(14px * var(--ui-font-scale));
+  --weight-label: 520;
+  --weight-heading: 620;
   /* 界面密度（#24）：四条 chrome 的固定高度；紧凑档由 :root[data-density] 覆盖。
      只压条带高度，不改字号/图标/终端字号，也不隐藏入口。 */
   /* #30：标题区 44→38，把 6px 还给终端（只压条带高度，字号/图标/命中域不变；
@@ -224,6 +231,12 @@
   --radius-menu: 10px;
   --radius-dialog: 12px;
   --motion-fast: 0.12s;
+  --motion-press: 80ms;
+  --surface-sidebar: color-mix(in srgb, var(--panel) 78%, var(--panel2));
+  --surface-title: color-mix(in srgb, var(--panel) 82%, var(--bg));
+  --surface-selected: color-mix(in srgb, var(--accent) 10%, var(--surface-sidebar));
+  --surface-raised: var(--panel3);
+  --shadow-raised: inset 0 1px 0 var(--border), 0 1px 2px var(--shadow-soft);
   /* 完整阴影令牌：--shadow-soft/pop/dialog 仍只负责颜色，eink 全局门可一并铲平。 */
   --shadow-control: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 1px 2px var(--shadow-soft);
   --shadow-menu: 0 2px 6px var(--shadow-soft), 0 12px 32px var(--shadow-pop);
@@ -247,6 +260,8 @@
    遮罩/玻璃/阴影换浅色系；hover 一律**加深**（浅色白字按钮 hover 提亮会跌破 4.5:1）；
    深色现值不在此处出现，未列出的变量继承 ：root。 */
 :root[data-chrome="light"] {
+  --surface-raised: var(--panel2);
+  --shadow-raised: 0 1px 2px var(--shadow-soft), 0 2px 5px var(--shadow-soft);
   --bg: #eef1f5;
   --panel: #f7f9fb;
   --panel2: #ffffff;
@@ -358,6 +373,6 @@ body {
 :root[data-density="compact"] .statusbar { padding-left: 8px; padding-right: 8px; }
 :root[data-density="compact"] .tabbar-row { padding: 0 8px; }
 :root[data-density="compact"] .tabbar { padding: 0 2px; }
-:root[data-density="compact"] .tab { height: 18px; border-radius: 9px; }
+:root[data-density="compact"] .tab { height: 22px; border-radius: 6px; }
 :root[data-density="compact"] .tab-x { width: 16px; height: 16px; }
 :root[data-density="compact"] .tab-rename { height: 16px; }

@@ -353,7 +353,9 @@ module.exports = {
     ck.check("探针：这一帧在回车后 500ms 内送达（落在回显窗口里）", typeof swAge === "number" && swAge < 500, String(swAge));
     const sw1 = await pollTab(page, keyP, (t) => t.live === "1", 1500);
     ck.check("回车后立刻切走：窗口内到达的帧已在后台，照常记账、出圈", sw1.live === "1" && !sw1.active, JSON.stringify(sw1));
-    const c2 = await pollTab(page, keyP, (t) => t.live === null, 4000);
+    // 活跃标记持续 1300ms，光环从下一拍开始播放 1500ms。回拨活动时间不会推进浏览器动画。
+    const c2 = await pollTab(page, keyP, (t) => t.live === null && t.anims === 0, 4000);
+    ck.check("后台帧的光环在模拟闲置前已自然结束", c2.live === null && c2.anims === 0, JSON.stringify(c2));
 
     // ── D. 久未输出 ──
     const dim = await cssVarIn(page, keyP, "--dim");

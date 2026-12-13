@@ -78,7 +78,8 @@ import { MonitorView, type MonitorCardHost } from "./components/monitor-view";
 import { StreamConsole } from "./console/StreamConsole";
 import { ConnectionTimeline } from "./console/ConnectionTimeline";
 import { PersistentInstallCard } from "./console/PersistentInstallCard";
-import type { ConsoleViewMode } from "./console/types";
+import { isTurnRunning } from "./console/types";
+import { useSessionConsole } from "./console/useSessionConsole";
 import { isMonitorPaused, setMonitorPaused as setStoreMonitorPaused, setMonEnabled, syncMonitorTargets } from "./monitor-store";
 import {
   IconSliders, IconPlus, IconX, IconChevronUp, IconChevronDown,
@@ -167,7 +168,6 @@ import { TmuxQuick } from "./components/tmux-quick";
 import { normalizeTmuxSessionName } from "./tmux-session-name";
 import { TmuxWall } from "./components/tmux-wall";
 import { FilesPanel, SftpFileMenu, TransferQueueDrawer } from "./components/sftp-panel";
-import { SelfMeterTitlebar } from "./self-meter";
 
 export default function App() {
 
@@ -852,7 +852,7 @@ export default function App() {
   // DECSET 2004 自适配（不补换行不代执行）；远端未开启时多行内容 = 换行立即执行——预览确认后才发。
   // P0 轮：命中内置危险形态（Rust 判定）同样先确认再发——即便远端开着 bracketed paste，
   // 贴进来的 `sudo rm -rf /` 也值得多看一眼（信任模型：人类自己也不盲贴）。
-  const pasteTextInto = (term: Terminal, sessionSid: string, text: string, paneKey?: string) => {
+  const pasteTextInto = (term: Terminal, sessionSid: string, text: string, paneKey?: string, liveStart?: string) => {
     if (!text) return;
     // rev-r26 低-5：断线/重连期粘贴与键入同口径拦截（确认框照弹会误导——
     // 确认后字节仍被 onData 拦下）；⚠ 与 onData 告示同文。tmux 面板格子另看
@@ -864,8 +864,9 @@ export default function App() {
       term.write(`\r\n\x1b[33m⚠ ${t("{0}——粘贴未发送。", why)}\x1b[0m\r\n`);
       return;
     }
-    const multi = pasteGuardRef.current && /[\n\r]/.test(text) && !term.modes.bracketedPasteMode;
+    const multi = pasteGuardRef.current && /[\n\r]/.test(text) && (!!liveStart || !term.modes.bracketedPasteMode);
     const deliver = (risk: PasteHit[]) => {
+      if (liveStart && sidRef.current !== sessionSid) return;
       if (multi || risk.length) {
         const h = sessionsRef.current.find((x) => x.id === sessionSid);
         const paneName = paneKey ? paneTermsRef.current.get(paneKey)?.name : undefined;
@@ -877,6 +878,7 @@ export default function App() {
           multi,
           kind: "paste",
           paneKey,
+          liveStart,
         });
       } else {
         bcastSuppressRef.current = true;
@@ -886,7 +888,7 @@ export default function App() {
     if (pasteGuardRef.current && PASTE_DANGER_PREFILTER.test(text)) {
       invoke("scan_paste_danger", { text })
         .then((hits) => deliver(hits ?? []))
-        .catch(() => deliver([])); // 扫描失败不阻断人类操作：退回多行确认口径
+        .catch(() => liveStart ? pushToast("err", t("粘贴检查失败，未发送")) : deliver([]));
     } else {
       deliver([]);
     }
@@ -1285,6 +1287,8 @@ export default function App() {
   const [showAddHost, setShowAddHost] = useState(false);
   // 十七轮「快速连接」：不存主机一次性建连（内存态，重启即失）
   const [showQuickConnect, setShowQuickConnect] = useState(false);
+  const quickDestination = useRef("");
+  useEffect(() => { if (!showQuickConnect) quickDestination.current = ""; }, [showQuickConnect]);
   // 快速连接在途：取消/✕/Esc 必须真的中止 attempt（此前只关弹窗，慢主机数秒后
   // 仍会冒出「已连接」标签）。draft 建连的真实 host id 是 quick-demo-NNNN /
   // quick-<uuid>，不能按 hostId 在 attempts 里查——记下 attempt_id 才能取消。
@@ -1683,29 +1687,9 @@ export default function App() {
     }
   }, []);
 
-  // ---- P1-b：命令块面板（FR-10 V2）。数据=read_blocks 最近 50 条（旧→新），
-  // 打开/切会话取一次 + OSC 133 推送即时刷新（makeTerm parser handler →
-  // blocksActivityRef）+ 5s 轮询兜底（无 shell 集成时唯一来源）+ 手动刷新；
-  // 重跑走粘贴安全链（下方 rerunCommand）。 ----
-  const [blocksList, setBlocksList] = useState<BlockInfo[]>([]);
-  const [blocksBusy, setBlocksBusy] = useState(false);
-  const [blocksErr, setBlocksErr] = useState<string | null>(null);
-  const loadBlocks = useCallback(async () => {
-    const s = sidRef.current;
-    if (!s) { setBlocksList([]); setBlocksErr(null); return; }
-    setBlocksBusy(true);
-    try {
-      const rows = await invoke("read_blocks", { sid: s, limit: 50 });
-      if (sidRef.current !== s) return; // 已切会话：过期块列表不得覆盖新会话（重跑会以新 sid 发旧命令，必守）
-      setBlocksList(rows ?? []);
-      setBlocksErr(null);
-    } catch (e) {
-      if (sidRef.current !== s) return;
-      setBlocksErr(String((e as { message?: string })?.message ?? e));
-    } finally {
-      if (sidRef.current === s) setBlocksBusy(false);
-    }
-  }, []);
+  const { activeConsoleMode, streamAltScreen, streamDrafts, marked, blocksActivityRef,
+    blocksList, blocksBusy, blocksErr, loadBlocks, toggleConsoleMode, switchClassic,
+  } = useSessionConsole(sid, sessions, termsRef, rightPanel === "blocks", pushToast);
   // 2.0 远端存活持久会话稳定身份清单（仅稳定 RemoteSessionRef，绝不含 lease/token）
   const [persistentRefs, setPersistentRefs] = useState<RemoteSessionRef[]>([]);
   const [persistentModal, setPersistentModal] = useState<{
@@ -1825,49 +1809,6 @@ export default function App() {
     }
   }, [pushToast]);
 
-  // ---- 2.0 双态流式命令终端（默认 classic，零侵入旧路径；切换至 stream 时复用
-  // read_blocks + OSC 133 即时推送，检测 DEC 1049 备用屏自动直通原生 xterm 画布）----
-  const [consoleModes, setConsoleModes] = useState<Record<string, ConsoleViewMode>>({});
-  const activeConsoleMode: ConsoleViewMode = (sid && consoleModes[sid]) || "classic";
-  const [streamAltScreen, setStreamAltScreen] = useState(false);
-  const toggleConsoleMode = useCallback(() => {
-    const s = sidRef.current;
-    if (!s) return;
-    setConsoleModes((prev) => ({
-      ...prev,
-      [s]: prev[s] === "stream" ? "classic" : "stream",
-    }));
-  }, []);
-
-  useEffect(() => {
-    if (rightPanel !== "blocks" && activeConsoleMode !== "stream") return;
-    void loadBlocks();
-    const timer = setInterval(() => void loadBlocks(), activeConsoleMode === "stream" ? 1500 : 5000);
-    return () => clearInterval(timer);
-  }, [rightPanel, activeConsoleMode, sid, loadBlocks]);
-  useEffect(() => {
-    if (activeConsoleMode !== "stream" || !sid) {
-      setStreamAltScreen(false);
-      return;
-    }
-    const checkAlt = () => {
-      const en = termsRef.current.get(sid);
-      setStreamAltScreen(en?.term.buffer.active.type === "alternate");
-    };
-    checkAlt();
-    const timer = setInterval(checkAlt, 250);
-    return () => clearInterval(timer);
-  }, [activeConsoleMode, sid]);
-  // OSC 133 标记直达（makeTerm parser handler 经 ref 中转，handler 不随面板状态
-  // 重挂）：仅本会话焦点 + 面板打开或流式视图激活 + term 在场时取数——块开/合瞬间上屏。
-  const blocksActivityRef = useRef<(sid: string) => void>(() => {});
-  useEffect(() => {
-    blocksActivityRef.current = (bsid: string) => {
-      if ((rightPanel !== "blocks" && activeConsoleMode !== "stream") || sidRef.current !== bsid) return;
-      if (!termsRef.current.has(bsid)) return;
-      void loadBlocks();
-    };
-  }, [rightPanel, activeConsoleMode, loadBlocks]);
   // 最近失败块（blocks 数组内下标；exit 已知且非 0）——「跳到最近失败」的高亮与跳转目标
   const blocksFailIdx = blocksList.reduce(
     (acc, b, i) => (b.exit_code !== null && b.exit_code !== 0 ? i : acc), -1);
@@ -2906,6 +2847,7 @@ export default function App() {
       const parts = data.split(";");
       const kind = parts[0]?.trim();
       if (kind === "A" || kind === "B" || kind === "C" || kind === "D") {
+        marked.current.add(term);
         if (blocksMarkTimer === null) {
           blocksMarkTimer = window.setTimeout(() => {
             blocksMarkTimer = null;
@@ -4470,12 +4412,21 @@ export default function App() {
     try { localStorage.setItem("ui.palette", id); } catch { /* 隐私模式忽略 */ }
   }, []);
 
-  // 主题切换脉冲（tiny-worker 同工艺）：仅切换瞬间挂 .theme-switching 开全量色彩
-  // 过渡（styles.css），320ms 摘除——常驻全局 transition 会拖累一切交互
+  // 连点色板时只保留最后一次收尾，避免前一次的计时器截断当前过渡。
+  const chromeTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    window.clearTimeout(chromeTimer.current);
+    document.documentElement.classList.remove("theme-switching");
+  }, []);
   const pulseChrome = useCallback(() => {
     const el = document.documentElement;
+    window.clearTimeout(chromeTimer.current);
+    if (el.dataset.theme === "eink" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      el.classList.remove("theme-switching");
+      return;
+    }
     el.classList.add("theme-switching");
-    window.setTimeout(() => el.classList.remove("theme-switching"), 320);
+    chromeTimer.current = window.setTimeout(() => el.classList.remove("theme-switching"), 320);
   }, []);
 
   // 移动端：导航栏下方那条窗口底色跟页面底色走（来龙去脉见 edge-bg.ts）。原生在
@@ -4768,15 +4719,15 @@ export default function App() {
 
   // 外观落库（blob chrome 域，走串行化链防与 hostbar 写交错丢更新）
   const changeAppearance = useCallback((a: Appearance) => {
-    applyAppearance(a);
     pulseChrome();
+    applyAppearance(a);
     wsWriteChain.current = wsWriteChain.current
       .then(() => invoke("get_workspace"))
       .then((ws) => invoke("set_workspace", { ws: { ...ws, chrome: a } }))
       .catch((e) => noteSettingWriteErr(errMsg(e)));
   }, [applyAppearance, pulseChrome, noteSettingWriteErr]);
 
-  // 主题色板切换：即时预览 + KV 落库（demo=localStorage）；只改应用 chrome，不触碰终端
+  // 主题色板切换：即时预览 + KV 落库（demo=localStorage）。
   const changePalette = useCallback((id: string) => {
     if (!PALETTES.some((p) => p.id === id) || id === paletteRef.current) return;
     paletteRef.current = id;
@@ -6960,6 +6911,20 @@ export default function App() {
   useDialogFocus(authPromptQueue.length > 0, authDlgRef);
   useDialogFocus(showAddHost, addHostDlgRef);
   useDialogFocus(showQuickConnect, quickDlgRef);
+  // 窗口收窄或软键盘抬起会使字段重新排版，已聚焦的输入框不会再次触发 focus。
+  useEffect(() => {
+    const dialog = showAddHost ? addHostDlgRef.current : showQuickConnect ? quickDlgRef.current : null;
+    const fields = dialog?.querySelector(".connection-fields");
+    if (!fields) return;
+    const observer = new ResizeObserver(() => {
+      const active = document.activeElement;
+      if (active && fields.contains(active)) {
+        (active.closest(".ah-field") ?? active).scrollIntoView({ block: "nearest" });
+      }
+    });
+    observer.observe(fields);
+    return () => observer.disconnect();
+  }, [showAddHost, showQuickConnect]);
   useEffect(() => {
     if (!inTauri) return;
     let alive = true;
@@ -9345,7 +9310,7 @@ export default function App() {
       items.push({
         id: "conn-" + h.id, group: t("连接"),
         title: t("连接 {0}", h.name),
-        hint: `${h.username}@${h.address}:${h.port}`, keywords: h.address + " " + h.username + " 连接",
+        hint: `${h.username}@${h.address}:${h.port}`, keywords: [h.address, h.username, ...(h.tags ?? []), "连接"].join(" "),
         run: () => { void createSession(h).catch((e) => pushToast("err", errMsg(e))); },
       });
     }
@@ -9660,7 +9625,7 @@ export default function App() {
           /* 主机栏（拆分⑤出仓 components/hostbar.tsx，零语义变更）：搜索防抖、
              标签筛选、收藏分组卡片、导入面板挂载点、设置钮与宽度抓手 */
           <Hostbar
-            hostbarWidth={hostbarWidth} hosts={hosts}
+            hostbarWidth={hostbarWidth} hosts={hosts} activeHostId={current?.host_id}
             sessions={sessions} hostsLoaded={hostsLoaded} hostsError={hostsError}
             filteredHosts={filteredHosts} favHosts={favHosts} otherHosts={otherHosts}
             localHost={localHost} localShells={localShells}
@@ -9773,7 +9738,8 @@ export default function App() {
             {sessions.length > 1 ? ` · ${sessions.length}` : ""}
           </div>
         )}
-        <div className={"tabbar-row" + (focusMode && zenStripAuto && zenPin ? " zen-pin" : "")}>
+        <div className={"tabbar-row" + (focusMode && zenStripAuto && zenPin ? " zen-pin" : "")}
+          inert={monitorOpen} data-tauri-drag-region>
           {/* 移动端紧凑标签切换（GitHub #45）：桌面式标签按钮行在手机上白占一整行，
               收成一颗「当前会话 + 数量」下拉；长按/右键出会话菜单（重命名/分屏/关闭），
               重命名输入框就地渲染在这颗钮的位置（原行内输入框随标签条一起隐藏）。 */}
@@ -9839,7 +9805,7 @@ export default function App() {
                 : t("已到标签栏最左端")}
               onClick={() => scrollTabs(-1)}>‹</button>
           )}
-          <div className="tabbar" ref={tabbarRef} onScroll={measureTabbar}
+          <div className="tabbar" ref={tabbarRef} onScroll={measureTabbar} data-tauri-drag-region
             data-overflow={tabScroll.overflow} data-can-left={tabScroll.left} data-can-right={tabScroll.right}
             role="tablist" aria-label={t("会话标签")}>
             {barEntries.map((e, i) => {
@@ -10281,13 +10247,16 @@ export default function App() {
         {/* 会话工具栏 40（拆分⑤出仓 components/session-toolbar.tsx，零语义变更） */}
         {current && (
           <SessionToolbar
-            current={current} sid={sid} oscTitles={oscTitles}
+            current={current} cwd={currentCwd} sid={sid} oscTitles={oscTitles}
             searchOpen={searchOpen} splitMenu={splitMenu} splitPanes={splitPanes}
             keyHint={(id) => formatBinding(keymap[id], isMacPlatform())}
             toolsOpen={toolsOpen} toolsRef={toolsRef}
             dispatchRef={dispatchRef} setSplitMenu={setSplitMenu}
             setToolsOpen={setToolsOpen} setRightPanel={setRightPanel}
             exitSplit={exitSplit}
+            rotateSplit={() => {
+              if (splitPanes) rotateSplitGroup(splitPanes.id, splitPanes.dir === "lr" ? "tb" : "lr");
+            }}
             openSessionDetail={openSessionDetail} toggleSessionLog={toggleSessionLog}
             requestCloseSession={requestCloseSession}
             broadcastArmed={broadcastTargets.length} openBroadcast={() => setBroadcastOpen(true)}
@@ -10362,6 +10331,7 @@ export default function App() {
                 <button className="ghost icon-btn" aria-label={t("关闭")} onClick={closeQuickConnect}><IconX size={14} /></button>
               </div>
               <QuickConnectForm
+                destination={quickDestination.current}
                 remoteError={connError ? `${connError.title}——${connError.detail}` : null}
                 onBusyChange={noteQuickConnecting}
                 onConnect={async (display, draft) => {
@@ -10380,6 +10350,7 @@ export default function App() {
           {!sid && (
             /* 欢迎页（拆分⑤出仓 components/welcome.tsx，零语义变更） */
             <Welcome
+              onSelectSession={(id) => void attachSession(id)}
               sid={sid} sessions={sessions} hosts={hosts}
               lastSessionHosts={lastSessionHosts} recents={recents} recentsHidden={recentsHidden}
               restoreEntries={restoreEntries} onRestoreScene={(e) => void restoreScenes(e)}
@@ -10388,7 +10359,8 @@ export default function App() {
               focusMode={focusMode} hostbarOpen={hostbarOpen}
               createSession={createSession} applyFocus={applyFocus} toggleHostbar={toggleHostbar}
               setShowAddHost={setShowAddHost} setShowImport={setShowImport}
-              setShowQuickConnect={setShowQuickConnect} setEditingHost={setEditingHost}
+              openQuickConnect={(target) => { quickDestination.current = target; setShowQuickConnect(true); }}
+              setEditingHost={setEditingHost}
               setPrefillEntry={setPrefillEntry} setRecentMenu={setRecentMenu}
               persistentRefs={persistentRefs}
               onReattachPersistent={(ref) => void reattachPersistentRef(ref)}
@@ -10574,16 +10546,21 @@ export default function App() {
           })()}
           {current && !splitPanes && activeConsoleMode === "stream" && (
             <StreamConsole
+              key={current.id}
+              drafts={streamDrafts.current}
               session={current}
               blocks={blocksList}
               cwd={currentCwd}
-              osc133Ready={blocksList.length > 0 || !!currentCwd}
               isAltScreen={streamAltScreen}
               resumeReport={persistentResumeBySid[current.id] ?? null}
               onSubmitCommand={(cmd) => rerunCommand(current.id, cmd)}
               onRerunCommand={(cmd) => rerunCommand(current.id, cmd)}
               onSendRawKeys={(keys) => {
-                void invoke("send_keys", { sid: current.id, keys }).catch(() => {});
+                void invoke("send_keys", { sid: current.id, keys }).catch(() => pushToast("err", t("输入发送失败")));
+              }}
+              onPasteLive={(text, start) => {
+                const term = termsRef.current.get(current.id)?.term;
+                if (term && start) pasteTextIntoRef.current(term, current.id, text, undefined, start);
               }}
               onCopyText={(text, label) => {
                 void copyBlock(text, label);
@@ -10613,10 +10590,7 @@ export default function App() {
               onInterrupt={() => {
                 void invoke("send_keys", { sid: current.id, keys: "\x03" }).catch(() => {});
               }}
-              onSwitchClassic={() => {
-                setConsoleModes((prev) => ({ ...prev, [current.id]: "classic" }));
-                termsRef.current.get(current.id)?.term.focus();
-              }}
+              onSwitchClassic={switchClassic}
             />
           )}
           {persistentModal && (
@@ -10718,7 +10692,7 @@ export default function App() {
             attachSession={attachSession}
             splitDegraded={splitDegraded} splitHintOpen={splitHintOpen}
             splitHintDismissedRef={splitHintDismissedRef} setSplitHintOpen={setSplitHintOpen}
-            onCollapseHostbar={() => toggleHostbar(false)}
+            onCollapseHostbar={hostbarOpen && !focusMode ? () => toggleHostbar(false) : undefined}
           />
           <PasteConfirmDialog
             pasteConfirm={pasteConfirm}
@@ -10731,6 +10705,21 @@ export default function App() {
                 wallPasteAcceptRef.current = null;
                 accept?.(pasteConfirm.text);
                 setPasteConfirm(null);
+                return;
+              }
+              if (pasteConfirm.liveStart) {
+                const { sid: targetSid, text, liveStart } = pasteConfirm;
+                setPasteConfirm(null);
+                void invoke("read_blocks", { sid: targetSid, limit: 1 }).then((rows) => {
+                  const last = rows.at(-1);
+                  const target = termsRef.current.get(targetSid)?.term;
+                  if (!target || sidRef.current !== targetSid || !last || last.start !== liveStart || !isTurnRunning(last)) {
+                    pushToast("err", t("交互已切换，未发送"));
+                    return;
+                  }
+                  bcastSuppressRef.current = true;
+                  try { target.paste(text); } finally { queueMicrotask(() => { bcastSuppressRef.current = false; }); }
+                }).catch(() => pushToast("err", t("粘贴检查失败，未发送")));
                 return;
               }
               if (pasteConfirm.kind === "rerun") {

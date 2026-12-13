@@ -3,6 +3,14 @@
 // 导航与分组渲染；执行 = onClose 后再 run（避免面板 DOM 残留时切焦点）。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "./i18n";
+import { IconCommand, IconSearch, IconServer, IconSliders, IconTerminal, IconX } from "./icons";
+
+function highlight(text: string, query: string) {
+  const start = query ? text.toLowerCase().indexOf(query) : -1;
+  if (start < 0) return text;
+  const end = start + query.length;
+  return <>{text.slice(0, start)}<mark>{text.slice(start, end)}</mark>{text.slice(end)}</>;
+}
 
 export interface PaletteItem {
   id: string;
@@ -31,21 +39,26 @@ export function CommandPalette({ open, items, onClose }: {
     if (open) {
       setQ("");
       setSel(0);
-      setTimeout(() => inputRef.current?.focus(), 0);
+      const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
+      return () => window.clearTimeout(timer);
     }
   }, [open]);
 
+  const query = q.trim().toLowerCase();
   const filtered = useMemo(() => {
-    const s = q.trim().toLowerCase();
-    if (!s) return items;
-    return items.filter((it) =>
-      (it.title + " " + (it.keywords ?? "") + " " + it.group).toLowerCase().includes(s));
-  }, [items, q]);
+    if (!open) return [];
+    if (!query) return items;
+    const words = query.split(/\s+/);
+    return items.filter(it => {
+      const text = [it.title, it.hint, it.keywords, it.group].join(" ").toLowerCase();
+      return words.every(word => text.includes(word));
+    });
+  }, [items, query, open]);
 
-  useEffect(() => { setSel(0); }, [q]);
+  const selected = Math.min(sel, Math.max(filtered.length - 1, 0));
   useEffect(() => {
     listRef.current?.querySelector('[data-sel="1"]')?.scrollIntoView({ block: "nearest" });
-  }, [sel, filtered]);
+  }, [selected, query, open]);
 
   if (!open) return null;
 
@@ -58,11 +71,15 @@ export function CommandPalette({ open, items, onClose }: {
     // IME 双查（§7.3 全仓口径，六轮 BF-4）：组合期方向键是候选词导航不能劫持、
     // Enter 是确认候选词不能直跑选中项（macOS WebKit 系组合期仍上抛真实 key 名）
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-    if (e.key === "ArrowDown") { e.preventDefault(); setSel((v) => Math.min(v + 1, filtered.length - 1)); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); setSel((v) => Math.max(v - 1, 0)); }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!filtered.length) return;
+      inputRef.current?.focus({ preventScroll: true });
+      setSel(Math.max(0, Math.min(selected + (e.key === "ArrowDown" ? 1 : -1), filtered.length - 1)));
+    }
     else if (e.key === "Enter") {
       e.preventDefault();
-      const it = filtered[sel];
+      const it = filtered[selected];
       if (it) run(it);
     } else if (e.key === "Escape") {
       e.preventDefault();
@@ -73,7 +90,7 @@ export function CommandPalette({ open, items, onClose }: {
   // ↑↓/Enter/Esc——Tab 一次就把焦点送给背后的主机栏/标签，方向键与 Esc 全部失效。
   // 在面板根接住 Tab 循环；Esc 兜底（输入框未持焦时也能关）。
   const trapKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.defaultPrevented) return;
+    if (e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     if (e.key === "Escape") { e.preventDefault(); onClose(); return; }
     if (e.key !== "Tab") return;
     const root = e.currentTarget;
@@ -101,35 +118,47 @@ export function CommandPalette({ open, items, onClose }: {
     <div className="palette-overlay" data-testid="palette-overlay"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="palette" role="dialog" aria-modal="true" aria-label={t("命令面板")} onKeyDown={trapKey}>
-        <input
+        <div className="palette-search">
+          <IconSearch size={17} />
+          <input
           ref={inputRef}
           className="palette-input"
           data-testid="palette-input"
           aria-label={t("命令面板搜索")}
           spellCheck={false}
           value={q}
-          placeholder={t("搜索会话、主机与命令…（↑↓ 选择，Enter 执行，Esc 关闭）")}
-          onChange={(e) => setQ(e.target.value)}
+          placeholder={t("搜索会话、主机与命令…")}
+          onChange={(e) => { setQ(e.target.value); setSel(0); }}
           onKeyDown={onKeyDown}
-        />
+          />
+          {q && <button className="ghost icon-btn" title={t("清空搜索")} aria-label={t("清空搜索")}
+            onClick={() => { setQ(""); setSel(0); inputRef.current?.focus(); }}><IconX size={14} /></button>}
+        </div>
         <div className="palette-list" ref={listRef}>
           {filtered.length === 0 && (
             <div className="dim" style={{ padding: "10px 12px" }}>{t("无匹配——试试会话名、主机地址或「设置」「快速连接」。")}</div>
           )}
           {groups.map((g) => (
             <div key={g.name}>
-              <div className="palette-group">{g.name}</div>
+              <div className="palette-group">
+                {g.name === t("会话") ? <IconTerminal size={14} /> : g.name === t("连接") ? <IconServer size={14} />
+                  : g.name === t("应用") ? <IconSliders size={14} /> : <IconCommand size={14} />}
+                {g.name}
+              </div>
               {g.rows.map(({ it, i }) => (
                 <button
                   key={it.id}
-                  className={"palette-item" + (i === sel ? " palette-sel" : "") + (it.danger ? " palette-danger" : "")}
-                  data-sel={i === sel ? "1" : "0"}
+                  className={"palette-item" + (i === selected ? " palette-sel" : "") + (it.danger ? " palette-danger" : "")}
+                  data-sel={i === selected ? "1" : "0"}
                   data-testid={"palette-item-" + it.id}
-                  onMouseEnter={() => setSel(i)}
+                  title={[it.title, it.hint].filter(Boolean).join(" · ")}
+                  onMouseMove={() => { if (i !== selected && !listRef.current?.contains(document.activeElement)) setSel(i); }}
+                  onFocus={() => setSel(i)}
+                  onKeyDown={e => { if (e.key === "ArrowDown" || e.key === "ArrowUp") onKeyDown(e); }}
                   onClick={() => run(it)}
                 >
-                  <span className="palette-title">{it.title}</span>
-                  {it.hint && <span className="palette-hint">{it.hint}</span>}
+                  <span className="palette-title">{highlight(it.title, query)}</span>
+                  {it.hint && <span className="palette-hint">{highlight(it.hint, query)}</span>}
                 </button>
               ))}
             </div>

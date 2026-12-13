@@ -8,13 +8,14 @@ import type { KeyActionId } from "../keymap";
 import type { SessionInfo } from "../adapter/wire";
 import { stateLabel, reconfirmNote } from "../app-data";
 import { t } from "../i18n";
-import type { SplitPanes } from "../app-data";
-import { IconChevronDown, IconSearch, IconSplit } from "../icons";
+import type { SplitGroup } from "../app-data";
+import { IconChevronDown, IconSearch, IconSplit, IconTerminal, IconBlocks, IconLink, IconInfo, IconFolder, IconRoute, IconKeyboard, IconFile, IconX } from "../icons";
 import { TmuxQuick } from "./tmux-quick";
 import { clampIntoView } from "./ctx-menus";
 
 export interface SessionToolbarProps {
   current: SessionInfo;
+  cwd: string | null;
   sid: string | null;
   /** 可重绑动作的当前键位展示（按钮 title 跟随键位表，不写死 ⌘F/Ctrl+D） */
   keyHint: (id: KeyActionId) => string;
@@ -22,7 +23,7 @@ export interface SessionToolbarProps {
   oscTitles: Record<string, string>;
   searchOpen: boolean;
   splitMenu: boolean;
-  splitPanes: SplitPanes | null;
+  splitPanes: SplitGroup | null;
   toolsOpen: boolean;
   toolsRef: { current: HTMLDivElement | null };
   dispatchRef: { current: (a: AppAction) => boolean };
@@ -31,6 +32,7 @@ export interface SessionToolbarProps {
   /** 工具菜单内部切面板视图（端口转发/命令块/远程文件） */
   setRightPanel: (v: null | "files" | "forwards" | "blocks") => void;
   exitSplit: () => void;
+  rotateSplit: () => void;
   openSessionDetail: (s: SessionInfo | null | undefined) => Promise<void>;
   toggleSessionLog: (s: SessionInfo) => Promise<void>;
   requestCloseSession: (s: SessionInfo) => void;
@@ -85,10 +87,10 @@ export interface SessionToolbarProps {
 }
 
 export function SessionToolbar({
-  current, sid, keyHint, oscTitles,
+  current, cwd, sid, keyHint, oscTitles,
   searchOpen, splitMenu, splitPanes, toolsOpen, toolsRef,
   dispatchRef, setSplitMenu, setToolsOpen, setRightPanel,
-  exitSplit,
+  exitSplit, rotateSplit,
   openSessionDetail, toggleSessionLog, requestCloseSession,
   broadcastArmed, openBroadcast, canForward,
   tmuxMenu, setTmuxMenu, tmuxMenuRef, onPickTmux, onRefreshTmux,
@@ -116,7 +118,11 @@ export function SessionToolbar({
         <span className={"mono st-state " + stateLabel(current.state).cls}
           title={current.state === "Reconfirming" ? reconfirmNote() : undefined}>{stateLabel(current.state).text}</span>
       </div>
-      <span style={{ flex: 1 }} />
+      <div className="st-path">
+        {cwd && !splitPanes && consoleMode === "classic" && current.state === "Connected" && (
+          <span className="st-path-label" title={cwd}><IconFolder size={13} /><bdi className="mono">{cwd}</bdi></span>
+        )}
+      </div>
       {sid && current.kind === "ssh" && onOpenPersistent && !splitPanes && (
         <button
           type="button"
@@ -124,21 +130,24 @@ export function SessionToolbar({
           data-testid="persistent-enable-btn"
           title={t("启用远端原生持久会话（断网/合盖任务不断，需显式授权部署 tinyssh-sessiond）")}
           onClick={onOpenPersistent}
-        >{t("持久会话")}</button>
+        ><IconLink size={14} /><span>{t("持久会话")}</span></button>
       )}
       {sid && onToggleConsoleMode && !splitPanes && (
-        <button
-          type="button"
-          className={"ghost st-mode-toggle" + (consoleMode === "stream" ? " ts-open" : "")}
-          data-testid="console-mode-toggle"
-          aria-pressed={consoleMode === "stream"}
-          title={
-            consoleMode === "stream"
-              ? t("切换回经典终端视图")
-              : t("切换至流式命令回合视图（类对话卡片 + 现代输入栏；全屏 TUI 自动直通原生终端）")
-          }
-          onClick={onToggleConsoleMode}
-        >{consoleMode === "stream" ? t("流式视图") : t("经典终端")}</button>
+        <div className="st-modes" role="group" aria-label={t("终端视图")}>
+          {(["classic", "stream"] as const).map((mode) => {
+            const active = mode === consoleMode;
+            const label = mode === "stream" ? t("流式视图") : t("经典终端");
+            return (
+              <button key={mode} type="button" className="ghost"
+                data-testid={active ? "console-mode-active" : "console-mode-toggle"}
+                aria-pressed={active} aria-label={label} title={label}
+                onClick={active ? undefined : onToggleConsoleMode}>
+                {mode === "stream" ? <IconBlocks size={14} /> : <IconTerminal size={14} />}
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
       )}
       {sid && (
         <button
@@ -159,6 +168,14 @@ export function SessionToolbar({
           setSplitMenu((v) => !v);
         }}
       ><IconSplit size={15} /></button>
+      {splitPanes && !splitPanes.maximized && (
+        <button type="button" className="ghost icon-btn" data-testid="split-rotate"
+          title={t("改为{0}分屏", splitPanes.dir === "lr" ? t("上下") : t("左右"))}
+          aria-label={t("改为{0}分屏", splitPanes.dir === "lr" ? t("上下") : t("左右"))}
+          onClick={rotateSplit}>
+          <span className={splitPanes.dir === "lr" ? "split-icon-tb" : "split-icon-lr"}><IconSplit size={15} /></span>
+        </button>
+      )}
       {/* tmux 快接钮（恢复现场轮加映）：主动接入的唯一常驻入口——断线横幅只在
           最疼时刻出现，⌘K 要会背；这里给鼠标流一枚看得见的钮。仅 SSH 且探测到
           tmux 才渲染（无 tmux 的主机一个像素都不多）；点开重探清单防陈旧。
@@ -186,24 +203,24 @@ export function SessionToolbar({
         <button className="ghost" aria-haspopup="menu" aria-expanded={toolsOpen}
           onClick={() => setToolsOpen(!toolsOpen)}>{t("工具")}<IconChevronDown size={12} /></button>
         {toolsOpen && (
-          <div className="tools-menu" role="menu" ref={clampIntoView}>
+          <div className="tools-menu session-tools-menu" role="menu" ref={clampIntoView}>
             {/* 「连接工具」菜单只放连接详情、远程文件、端口转发、广播、日志开关、
                 命令块、活动记录、关闭会话；协作走右缘 rb-rail（桌面）——文件只在
                 窄屏出现（<760px 右缘竖栏整条隐藏，否则手机上没有入口；宽屏桌面
                 rb-files 常驻，再放一项就是用户反馈过的重复入口） */}
-            <button role="menuitem" data-testid="tools-conn-detail" onClick={() => { closeTools(); void openSessionDetail(current); }}>{t("连接详情…")}</button>
+            <button role="menuitem" data-testid="tools-conn-detail" onClick={() => { closeTools(); void openSessionDetail(current); }}><IconInfo size={15} />{t("连接详情…")}</button>
             {showFilesEntry && (
-              <button role="menuitem" data-testid="tools-files" onClick={() => { setRightPanel("files"); closeTools(); }}>{t("远程文件")}</button>
+              <button role="menuitem" data-testid="tools-files" onClick={() => { setRightPanel("files"); closeTools(); }}><IconFolder size={15} />{t("远程文件")}</button>
             )}
-            {canForward && <button role="menuitem" onClick={() => { setRightPanel("forwards"); closeTools(); }}>{t("端口转发")}</button>}
+            {canForward && <button role="menuitem" onClick={() => { setRightPanel("forwards"); closeTools(); }}><IconRoute size={15} />{t("端口转发")}</button>}
             {/* P2-a 广播输入：浮层锚在状态栏右下（勾选目标、显示各会话状态） */}
-            <button role="menuitem" data-testid="tools-broadcast" onClick={() => { closeTools(); openBroadcast(); }}>{t("广播输入…")}{broadcastArmed > 0 ? `（${broadcastArmed}）` : ""}</button>
+            <button role="menuitem" data-testid="tools-broadcast" onClick={() => { closeTools(); openBroadcast(); }}><IconKeyboard size={15} />{t("广播输入…")}{broadcastArmed > 0 ? `（${broadcastArmed}）` : ""}</button>
             {/* 十八轮：会话日志开关（工具菜单与标签右键同源同义） */}
-            <button role="menuitem" data-testid="tools-session-log" onClick={() => { closeTools(); void toggleSessionLog(current); }}>{current.logging ? t("停止记录会话日志") : t("记录会话日志")}</button>
-            <button role="menuitem" data-testid="tools-blocks" onClick={() => { setRightPanel("blocks"); closeTools(); }}>{t("命令块")}</button>
+            <button role="menuitem" data-testid="tools-session-log" onClick={() => { closeTools(); void toggleSessionLog(current); }}><IconFile size={15} />{current.logging ? t("停止记录会话日志") : t("记录会话日志")}</button>
+            <button role="menuitem" data-testid="tools-blocks" onClick={() => { setRightPanel("blocks"); closeTools(); }}><IconBlocks size={15} />{t("命令块")}</button>
             {/* 按钮美化轮：破坏性动作与上面的查看/开关类动作隔开（右键菜单同款分隔线） */}
             <div className="ctx-menu-sep" role="separator" />
-            <button role="menuitem" className="tm-danger" onClick={() => { closeTools(); requestCloseSession(current); }}>{t("关闭会话…")}</button>
+            <button role="menuitem" className="tm-danger" onClick={() => { closeTools(); requestCloseSession(current); }}><IconX size={15} />{t("关闭会话…")}</button>
           </div>
         )}
       </div>
