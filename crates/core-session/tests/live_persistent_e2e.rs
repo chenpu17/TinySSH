@@ -656,6 +656,50 @@ async fn g2_live_maxsessions_multiplex_and_real_tui_vim_htop() {
 
     // 2. Real `vim` TUI detach + Route B/A0 reattach test on session #0
     let (vim_sid, vim_rep) = opened[0].clone();
+    let other = opened[1].0.clone();
+    let actor = human();
+    let (files, exec) = tokio::join!(
+        mgr.sftp_list(&actor, other.clone(), "."),
+        exec_fresh_str(&mgr, &vim_sid, "printf SHARED_EXEC_OK"),
+    );
+    assert!(!files.unwrap().is_empty());
+    assert!(exec.contains("SHARED_EXEC_OK"));
+    // 只绑定测试进程所在机器的回环地址，不向主机发送流量。
+    let mut changed = mgr.subscribe_forwards();
+    let mut start = Vec::new();
+    for owner in [&vim_sid, &other] {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let id = mgr
+            .start_forward(
+                &human(),
+                owner.clone(),
+                ForwardSpec::Local {
+                    listen_addr: "127.0.0.1".into(),
+                    listen_port: port,
+                    target_host: "127.0.0.1".into(),
+                    target_port: 22,
+                },
+            )
+            .await
+            .unwrap();
+        let ForwardEvent::Changed { session_id } = changed.try_recv().unwrap();
+        assert_eq!(&session_id, owner);
+        start.push((id, port));
+    }
+    assert!(mgr
+        .stop_forward(&human(), other.clone(), start[0].0.clone())
+        .await
+        .is_err());
+    for (idx, owner) in [&vim_sid, &other].into_iter().enumerate() {
+        let forwards = mgr.list_forwards(&human(), owner.clone()).await.unwrap();
+        assert_eq!(forwards.len(), 1);
+        assert_eq!(forwards[0].id, start[idx].0);
+    }
+    assert_eq!(mgr.ssh_pool.len(), 1);
     tokio::time::sleep(Duration::from_millis(500)).await;
     mgr.send_keys(&human(), vim_sid.clone(), "vim -u NONE -n\r".into())
         .await
@@ -678,6 +722,17 @@ async fn g2_live_maxsessions_multiplex_and_real_tui_vim_htop() {
 
     // Detach while vim is open, wait 1.5s, reattach and confirm vim buffer + alt-screen survived
     mgr.close_session(&human(), vim_sid.clone()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while std::net::TcpListener::bind(("127.0.0.1", start[0].1)).is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("关闭会话必须释放本会话的监听端口");
+    assert!(std::net::TcpListener::bind(("127.0.0.1", start[1].1)).is_err());
+    mgr.stop_forward(&human(), other.clone(), start[1].0.clone())
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let vim_re_t0 = Instant::now();
     let (vim_sid_re, vim_rep_re) = mgr

@@ -231,6 +231,7 @@ pub struct SshChannel {
 
 /// 转发条目：状态与取消令牌（local/dynamic 监听任务与 remote 的重注册都以 id 寻址）
 struct FwdEntry {
+    callback: Option<ForwardStateCb>,
     spec: ForwardSpec,
     /// ("Listening"|"Degraded"|"Failed", 原因)——Degraded 为数据面暂不可用（可恢复）
     state: StdMutex<(String, Option<String>)>,
@@ -917,8 +918,9 @@ impl SshChannel {
                     Ok(()) => *e.state.lock().unwrap() = ("Listening".into(), None),
                     Err(msg) => *e.state.lock().unwrap() = ("Failed".into(), Some(msg)),
                 }
+                let callback = e.callback.clone();
                 drop(m);
-                if let Some(cb) = self.forward_cb.lock().unwrap().as_ref() {
+                if let Some(cb) = callback {
                     cb(&id);
                 }
             }
@@ -2015,121 +2017,8 @@ impl ChannelHandle for SshChannel {
     // ---- 端口转发（T42 FR-8）----
 
     async fn start_forward(&self, spec: ForwardSpec) -> Result<ForwardId> {
-        let id = format!("f-{}", uuid::Uuid::new_v4());
-        match spec.clone() {
-            ForwardSpec::Local {
-                listen_addr,
-                listen_port,
-                target_host,
-                target_port,
-            } => {
-                if listen_port == 0 {
-                    return Err(Error::ForwardListenFailed {
-                        field: "listen".into(),
-                        reason: "监听端口须为 1–65535".into(),
-                    });
-                }
-                if target_host.trim().is_empty() || target_port == 0 {
-                    return Err(Error::ForwardListenFailed {
-                        field: "target".into(),
-                        reason: "目标主机与端口（1–65535）不能为空".into(),
-                    });
-                }
-                validate_local_listen_addr(&listen_addr)?;
-                let listener = TcpListener::bind((listen_addr.as_str(), listen_port))
-                    .await
-                    .map_err(|e| Error::ForwardListenFailed {
-                        field: "listen".into(),
-                        reason: format!("本地监听 {listen_addr}:{listen_port} 失败：{e}"),
-                    })?;
-                let cancel = CancellationToken::new();
-                let arc = self.self_arc()?;
-                // 目标在 spawn 时捕获（审核中-1）：条目 spec 从不变更，逐连接按端口反查
-                // HashMap 只会引入同端口多绑定（127.0.0.1 与 0.0.0.0 可并存）的串台
-                tokio::spawn(run_local_forward(
-                    arc,
-                    listener,
-                    Some((target_host, target_port)),
-                    id.clone(),
-                    cancel.clone(),
-                ));
-                insert_entry(
-                    &self.forwards,
-                    &self.forward_cb.lock().unwrap(),
-                    &id,
-                    spec,
-                    cancel,
-                );
-            }
-            ForwardSpec::Remote {
-                listen_addr,
-                listen_port,
-                target_host,
-                target_port,
-            } => {
-                if listen_port == 0 {
-                    return Err(Error::ForwardListenFailed {
-                        field: "listen".into(),
-                        reason: "监听端口须为 1–65535".into(),
-                    });
-                }
-                if target_host.trim().is_empty() || target_port == 0 {
-                    return Err(Error::ForwardListenFailed {
-                        field: "target".into(),
-                        reason: "目标主机与端口（1–65535）不能为空".into(),
-                    });
-                }
-                let cancel = CancellationToken::new();
-                insert_entry(
-                    &self.forwards,
-                    &self.forward_cb.lock().unwrap(),
-                    &id,
-                    spec,
-                    cancel,
-                );
-                if let Err(msg) = self
-                    .request_remote(&listen_addr, listen_port, &target_host, target_port)
-                    .await
-                {
-                    mark_failed(&self.forwards, &self.forward_cb.lock().unwrap(), &id, msg);
-                }
-            }
-            ForwardSpec::Dynamic {
-                listen_addr,
-                listen_port,
-            } => {
-                if listen_port == 0 {
-                    return Err(Error::ForwardListenFailed {
-                        field: "listen".into(),
-                        reason: "监听端口须为 1–65535".into(),
-                    });
-                }
-                validate_local_listen_addr(&listen_addr)?;
-                let listener = TcpListener::bind((listen_addr.as_str(), listen_port))
-                    .await
-                    .map_err(|e| Error::ForwardListenFailed {
-                        field: "listen".into(),
-                        reason: format!("本地监听 {listen_addr}:{listen_port} 失败：{e}"),
-                    })?;
-                let cancel = CancellationToken::new();
-                let arc = self.self_arc()?;
-                tokio::spawn(run_local_forward(
-                    arc,
-                    listener,
-                    None,
-                    id.clone(),
-                    cancel.clone(),
-                ));
-                insert_entry(
-                    &self.forwards,
-                    &self.forward_cb.lock().unwrap(),
-                    &id,
-                    spec,
-                    cancel,
-                );
-            }
-        }
-        Ok(id)
+        let cb = self.forward_cb.lock().unwrap().clone();
+        self.start_forward_for(spec, cb).await
     }
 
     async fn stop_forward(&self, id: &ForwardId) -> Result<()> {
@@ -2138,7 +2027,7 @@ impl ChannelHandle for SshChannel {
             return Err(Error::InvalidInput("转发不存在或已停止".into()));
         };
         e.cancel.cancel();
-        if let Some(cb) = self.forward_cb.lock().unwrap().as_ref() {
+        if let Some(cb) = e.callback.as_ref() {
             cb(id);
         }
         if let ForwardSpec::Remote {
@@ -2178,24 +2067,145 @@ impl ChannelHandle for SshChannel {
     }
 }
 
+impl SshChannel {
+    /// 同一 SSH 传输可承载多个会话，各自订阅自己的转发状态。
+    pub async fn start_forward_for(
+        &self,
+        spec: ForwardSpec,
+        cb: Option<ForwardStateCb>,
+    ) -> Result<ForwardId> {
+        let id = format!("f-{}", uuid::Uuid::new_v4());
+        match spec.clone() {
+            ForwardSpec::Local {
+                listen_addr,
+                listen_port,
+                target_host,
+                target_port,
+            } => {
+                if listen_port == 0 {
+                    return Err(Error::ForwardListenFailed {
+                        field: "listen".into(),
+                        reason: "监听端口须为 1–65535".into(),
+                    });
+                }
+                if target_host.trim().is_empty() || target_port == 0 {
+                    return Err(Error::ForwardListenFailed {
+                        field: "target".into(),
+                        reason: "目标主机与端口（1–65535）不能为空".into(),
+                    });
+                }
+                validate_local_listen_addr(&listen_addr)?;
+                let listener = TcpListener::bind((listen_addr.as_str(), listen_port))
+                    .await
+                    .map_err(|e| Error::ForwardListenFailed {
+                        field: "listen".into(),
+                        reason: format!("本地监听 {listen_addr}:{listen_port} 失败：{e}"),
+                    })?;
+                let cancel = CancellationToken::new();
+                let arc = self.self_arc()?;
+                // 目标在 spawn 时捕获（审核中-1）：条目 spec 从不变更，逐连接按端口反查
+                // HashMap 只会引入同端口多绑定（127.0.0.1 与 0.0.0.0 可并存）的串台
+                tokio::spawn(run_local_forward(
+                    arc,
+                    listener,
+                    Some((target_host, target_port)),
+                    id.clone(),
+                    cancel.clone(),
+                ));
+                insert_entry(&self.forwards, &cb, &id, spec, cancel)?;
+            }
+            ForwardSpec::Remote {
+                listen_addr,
+                listen_port,
+                target_host,
+                target_port,
+            } => {
+                if listen_port == 0 {
+                    return Err(Error::ForwardListenFailed {
+                        field: "listen".into(),
+                        reason: "监听端口须为 1–65535".into(),
+                    });
+                }
+                if target_host.trim().is_empty() || target_port == 0 {
+                    return Err(Error::ForwardListenFailed {
+                        field: "target".into(),
+                        reason: "目标主机与端口（1–65535）不能为空".into(),
+                    });
+                }
+                let cancel = CancellationToken::new();
+                insert_entry(&self.forwards, &cb, &id, spec, cancel)?;
+                if let Err(msg) = self
+                    .request_remote(&listen_addr, listen_port, &target_host, target_port)
+                    .await
+                {
+                    mark_failed(&self.forwards, &cb, &id, msg);
+                }
+            }
+            ForwardSpec::Dynamic {
+                listen_addr,
+                listen_port,
+            } => {
+                if listen_port == 0 {
+                    return Err(Error::ForwardListenFailed {
+                        field: "listen".into(),
+                        reason: "监听端口须为 1–65535".into(),
+                    });
+                }
+                validate_local_listen_addr(&listen_addr)?;
+                let listener = TcpListener::bind((listen_addr.as_str(), listen_port))
+                    .await
+                    .map_err(|e| Error::ForwardListenFailed {
+                        field: "listen".into(),
+                        reason: format!("本地监听 {listen_addr}:{listen_port} 失败：{e}"),
+                    })?;
+                let cancel = CancellationToken::new();
+                let arc = self.self_arc()?;
+                tokio::spawn(run_local_forward(
+                    arc,
+                    listener,
+                    None,
+                    id.clone(),
+                    cancel.clone(),
+                ));
+                insert_entry(&self.forwards, &cb, &id, spec, cancel)?;
+            }
+        }
+        Ok(id)
+    }
+}
+
 fn insert_entry(
     m: &StdMutex<HashMap<ForwardId, FwdEntry>>,
     cb: &Option<ForwardStateCb>,
     id: &str,
     spec: ForwardSpec,
     cancel: CancellationToken,
-) {
-    m.lock().unwrap().insert(
+) -> Result<()> {
+    let mut entries = m.lock().unwrap();
+    if let ForwardSpec::Remote { listen_port, .. } = &spec {
+        if entries.values().any(
+            |e| matches!(&e.spec, ForwardSpec::Remote { listen_port: p, .. } if p == listen_port),
+        ) {
+            return Err(Error::ForwardListenFailed {
+                field: "listen".into(),
+                reason: format!("端口 {listen_port} 已有远程转发"),
+            });
+        }
+    }
+    entries.insert(
         id.to_string(),
         FwdEntry {
+            callback: cb.clone(),
             spec,
             state: StdMutex::new(("Listening".into(), None)),
             cancel,
         },
     );
+    drop(entries);
     if let Some(cb) = cb.as_ref() {
         cb(&id.to_string());
     }
+    Ok(())
 }
 
 fn mark_failed(
@@ -2206,7 +2216,7 @@ fn mark_failed(
 ) {
     if let Some(e) = m.lock().unwrap().get_mut(id) {
         *e.state.lock().unwrap() = ("Failed".into(), Some(msg));
-        if let Some(cb) = cb.as_ref() {
+        if let Some(cb) = e.callback.as_ref().or(cb.as_ref()) {
             cb(&id.to_string());
         }
     }
@@ -2225,7 +2235,7 @@ fn mark_degraded(
         if st.0 == "Listening" {
             *st = ("Degraded".into(), Some(msg.to_string()));
             drop(st);
-            if let Some(cb) = cb.as_ref() {
+            if let Some(cb) = e.callback.as_ref().or(cb.as_ref()) {
                 cb(&id.to_string());
             }
         }
@@ -2243,7 +2253,7 @@ fn mark_recovered(
         if st.0 == "Degraded" {
             *st = ("Listening".into(), None);
             drop(st);
-            if let Some(cb) = cb.as_ref() {
+            if let Some(cb) = e.callback.as_ref().or(cb.as_ref()) {
                 cb(&id.to_string());
             }
         }
@@ -2483,6 +2493,7 @@ mod t44_tests {
         m.insert(
             "f-x".into(),
             FwdEntry {
+                callback: None,
                 spec: ForwardSpec::Dynamic {
                     listen_addr: "127.0.0.1".into(),
                     listen_port: 11080,
@@ -2547,10 +2558,11 @@ mod t44_tests {
                 listen_port: 11080,
             },
             CancellationToken::new(),
-        );
-        mark_degraded(&m, &cb, "f-x", "隧道暂不可用");
+        )
+        .unwrap();
+        mark_degraded(&m, &None, "f-x", "隧道暂不可用");
         mark_degraded(&m, &cb, "f-x", "已降级不重复通知");
-        mark_recovered(&m, &cb, "f-x");
+        mark_recovered(&m, &None, "f-x");
         mark_recovered(&m, &cb, "f-x");
         mark_failed(&m, &cb, "f-none", "条目不存在".into());
         assert_eq!(*hits.lock().unwrap(), vec!["f-x", "f-x", "f-x"]);

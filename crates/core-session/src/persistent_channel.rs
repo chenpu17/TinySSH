@@ -10,6 +10,7 @@
 //! - Explicit termination requires `terminate_persistent()` / `signal(Terminate|Kill)`.
 //! - Never auto-replays unconfirmed `INPUT` whose remote status is `Unknown`.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -69,6 +70,8 @@ impl ActiveStream {
 /// First-class `ChannelHandle` backed by a persistent `tinyssh-sessiond` session.
 pub struct PersistentChannelHandle {
     ssh: Option<Arc<SshChannel>>,
+    forward_ids: AsyncMutex<Option<HashSet<ForwardId>>>,
+    forward_cb: StdMutex<Option<ForwardStateCb>>,
     registry: Arc<PersistentBridgeRegistry>,
     reconnect_bridge: Option<BridgeReconnectFn>,
     session_id: Id128,
@@ -247,6 +250,8 @@ impl PersistentChannelHandle {
 
         Ok(Arc::new(Self {
             ssh,
+            forward_ids: AsyncMutex::new(Some(HashSet::new())),
+            forward_cb: StdMutex::new(None),
             registry,
             reconnect_bridge,
             session_id,
@@ -290,6 +295,15 @@ impl PersistentChannelHandle {
 
     pub fn applied_cursor(&self) -> Cursor {
         *self.applied_cursor.lock().unwrap()
+    }
+
+    async fn close_forwards(&self) {
+        let ids = self.forward_ids.lock().await.take();
+        if let (Some(ssh), Some(ids)) = (&self.ssh, ids) {
+            for id in ids {
+                let _ = ssh.stop_forward(&id).await;
+            }
+        }
     }
 
     fn require_ssh(&self) -> Result<&Arc<SshChannel>> {
@@ -1027,6 +1041,7 @@ impl ChannelHandle for PersistentChannelHandle {
     async fn close(&self) -> Result<()> {
         // DETACH ONLY — remote PTY keeps running!
         self.alive.store(false, Ordering::SeqCst);
+        self.close_forwards().await;
         let mut st = self.stream.lock().await;
         st.abort_tasks();
         let _ = st.client.detach(st.stream_id, st.attachment_id).await;
@@ -1070,21 +1085,41 @@ impl ChannelHandle for PersistentChannelHandle {
     }
 
     async fn start_forward(&self, spec: ForwardSpec) -> Result<ForwardId> {
-        self.require_ssh()?.start_forward(spec).await
+        let mut guard = self.forward_ids.lock().await;
+        let ids = guard.as_mut().ok_or(Error::SessionNotFound)?;
+        let cb = self.forward_cb.lock().unwrap().clone();
+        let id = self.require_ssh()?.start_forward_for(spec, cb).await?;
+        ids.insert(id.clone());
+        Ok(id)
     }
 
     async fn stop_forward(&self, id: &ForwardId) -> Result<()> {
-        self.require_ssh()?.stop_forward(id).await
+        let mut guard = self.forward_ids.lock().await;
+        let ids = guard.as_mut().ok_or(Error::SessionNotFound)?;
+        if !ids.contains(id) {
+            return Err(Error::InvalidInput("转发不存在或已停止".into()));
+        }
+        self.require_ssh()?.stop_forward(id).await?;
+        ids.remove(id);
+        Ok(())
     }
 
     async fn list_forwards(&self) -> Result<Vec<ForwardInfo>> {
-        self.require_ssh()?.list_forwards().await
+        let guard = self.forward_ids.lock().await;
+        let Some(ids) = guard.as_ref() else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .require_ssh()?
+            .list_forwards()
+            .await?
+            .into_iter()
+            .filter(|f| ids.contains(&f.id))
+            .collect())
     }
 
     fn set_forward_event_cb(&self, cb: ForwardStateCb) {
-        if let Some(ssh) = &self.ssh {
-            ssh.set_forward_event_cb(cb);
-        }
+        *self.forward_cb.lock().unwrap() = Some(cb);
     }
 
     async fn publish_hardlink(&self, existing: &str, new: &str) -> Result<PublishOutcome> {
@@ -1128,6 +1163,7 @@ impl ChannelHandle for PersistentChannelHandle {
 
     async fn terminate_persistent(&self, force: bool) -> Result<()> {
         self.alive.store(false, Ordering::SeqCst);
+        self.close_forwards().await;
         self.remote_exited.store(true, Ordering::SeqCst);
         let mut st = self.stream.lock().await;
         st.abort_tasks();

@@ -93,7 +93,7 @@ impl ManagerError {
     }
 }
 
-pub struct InputReceipt {
+pub(crate) struct InputReceipt {
     pub result: InputResult,
     pub retained_from: Cursor,
     pub current: Cursor,
@@ -353,6 +353,27 @@ impl DaemonHandle {
     }
 
     pub async fn submit_input(
+        &self,
+        session_id: Id128,
+        session_epoch: Id128,
+        attachment_id: Id128,
+        control_epoch: u64,
+        input_id: u64,
+        data: Vec<u8>,
+    ) -> Result<InputResult, ManagerError> {
+        self.submit_input_with_cursor(
+            session_id,
+            session_epoch,
+            attachment_id,
+            control_epoch,
+            input_id,
+            data,
+        )
+        .await
+        .map(|receipt| receipt.result)
+    }
+
+    pub(crate) async fn submit_input_with_cursor(
         &self,
         session_id: Id128,
         session_epoch: Id128,

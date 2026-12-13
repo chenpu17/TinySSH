@@ -32,6 +32,35 @@ struct StreamState {
     pending_event_frame: Option<(RawFrame, Cursor)>,
 }
 
+fn interrupt_needs_snapshot(
+    interrupt: bool,
+    negotiated: bool,
+    status: InputStatus,
+    backlog: u64,
+) -> bool {
+    interrupt
+        && negotiated
+        && status == InputStatus::Written
+        && backlog > remote_protocol::MAX_SINGLE_STREAM_CREDIT as u64
+}
+
+#[test]
+fn snapshot_only_after_a_confirmed_interrupt_over_the_window() {
+    let limit = remote_protocol::MAX_SINGLE_STREAM_CREDIT as u64;
+    let written = InputStatus::Written;
+    assert!(interrupt_needs_snapshot(true, true, written, limit + 1));
+    assert!(!interrupt_needs_snapshot(true, true, written, limit));
+    assert!(!interrupt_needs_snapshot(false, true, written, limit + 1));
+    assert!(!interrupt_needs_snapshot(true, false, written, limit + 1));
+    for status in [
+        InputStatus::Partial,
+        InputStatus::Unknown,
+        InputStatus::Rejected,
+    ] {
+        assert!(!interrupt_needs_snapshot(true, true, status, limit + 1));
+    }
+}
+
 enum InternalEvent {
     Subscriber {
         stream_id: u32,
@@ -745,7 +774,7 @@ async fn handle_message(
                 return;
             }
             match daemon
-                .submit_input(
+                .submit_input_with_cursor(
                     st.session_id,
                     st.session_epoch,
                     inp.attachment_id,
@@ -756,14 +785,15 @@ async fn handle_message(
                 .await
             {
                 Ok(receipt) => {
-                    if is_interrupt_ctrl
-                        && remote_screen_negotiated
-                        && !st.gapped
+                    if !st.gapped
                         && st.replay_end_sent
                         && !st.exit_sent
-                        && receipt.result.status == InputStatus::Written
-                        && receipt.current.byte().saturating_sub(st.read_cursor.byte())
-                            > remote_protocol::MAX_SINGLE_STREAM_CREDIT as u64
+                        && interrupt_needs_snapshot(
+                            is_interrupt_ctrl,
+                            remote_screen_negotiated,
+                            receipt.result.status,
+                            receipt.current.byte().saturating_sub(st.read_cursor.byte()),
+                        )
                     {
                         // 写入已经确认。明确报告本流跳过的积压，其他订阅者仍可读完整的 ring。
                         st.gapped = true;
