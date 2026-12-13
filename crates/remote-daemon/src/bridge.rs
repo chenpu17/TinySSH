@@ -263,7 +263,6 @@ where
                         continue;
                     }
 
-                    let snapshot = matches!(&msg, Message::SnapshotRequest(_));
                     handle_message(
                         &daemon,
                         &ev_tx,
@@ -278,11 +277,6 @@ where
                     )
                     .await;
 
-                    // A second overflow in pump_streams drops queued data for this stream.
-                    // Finish the snapshot reply (including SNAPSHOT_END) before pulling again.
-                    if snapshot {
-                        flush_scheduler(&mut writer, &mut scheduler).await?;
-                    }
                     if req_id != 0 {
                         inflight_reqs.remove(&req_id);
                     }
@@ -718,7 +712,7 @@ async fn handle_message(
             }
         }
         Message::Input(inp) => {
-            let Some(st) = streams.get(&stream_id) else {
+            let Some(st) = streams.get_mut(&stream_id) else {
                 let _ = push_err(
                     scheduler,
                     stream_id,
@@ -761,8 +755,32 @@ async fn handle_message(
                 )
                 .await
             {
-                Ok(res) => {
-                    let f = Message::InputResult(res)
+                Ok(receipt) => {
+                    if is_interrupt_ctrl
+                        && remote_screen_negotiated
+                        && !st.gapped
+                        && st.replay_end_sent
+                        && !st.exit_sent
+                        && receipt.result.status == InputStatus::Written
+                        && receipt.current.byte().saturating_sub(st.read_cursor.byte())
+                            > remote_protocol::MAX_SINGLE_STREAM_CREDIT as u64
+                    {
+                        // 写入已经确认。明确报告本流跳过的积压，其他订阅者仍可读完整的 ring。
+                        st.gapped = true;
+                        st.pending_event_frame = None;
+                        let gap = ReplayGap {
+                            attachment_id: st.attachment_id,
+                            requested: Some(st.read_cursor),
+                            retained_from: receipt.retained_from,
+                            current: receipt.current,
+                            reason: GapReason::SlowConsumerOverflow,
+                        };
+                        scheduler.push_stream(
+                            stream_id,
+                            Message::ReplayGap(gap).to_raw_frame(stream_id, 0).unwrap(),
+                        );
+                    }
+                    let f = Message::InputResult(receipt.result)
                         .to_raw_frame(stream_id, req_id)
                         .unwrap();
                     let _ = scheduler.push_control(f);
@@ -1080,7 +1098,6 @@ async fn pump_streams(
                     reason,
                 } => {
                     st.gapped = true;
-                    scheduler.drop_stream(sid);
                     let gap = ReplayGap {
                         attachment_id: st.attachment_id,
                         requested: Some(st.read_cursor),
@@ -1089,7 +1106,8 @@ async fn pump_streams(
                         reason,
                     };
                     let f = Message::ReplayGap(gap).to_raw_frame(sid, 0).unwrap();
-                    let _ = scheduler.push_control(f);
+                    // 已扣额度的 DATA 和快照结尾必须先交付，否则客户端无法归还额度。
+                    scheduler.push_stream(sid, f);
                     break;
                 }
                 PullEventResult::SessionGone => {

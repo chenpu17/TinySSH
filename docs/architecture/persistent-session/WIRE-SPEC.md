@@ -131,6 +131,8 @@ holder 每个会话一条有序事件日志/原始 ring，唯一读取 PTY 的�
 
 ## 6. 流控、ACK、缓存
 
+已扣除额度的帧与后续 REPLAY_GAP 在同一 stream 内按 FIFO 交付，不能清掉计费帧再等客户端补额。双方协商 remote_screen_v1、初次回放结束且流处于直播态时，单独的 Ctrl-C 或 Ctrl-\\ 经写租约确认 Written 后，若尚未排入发送队列的数据超过单流额度上限，可显式报告 SlowConsumerOverflow 并按既有快照流程切换到最新画面。该路径保留远端 ring，客户端回放报告显示跳过的输出量。其他按键、未确认的写入、未协商快照的客户端均不触发此路径。
+
 四个机制严格分开：
 - SSH window：网络传输背压，不能保证不同逻辑流公平；且客户端必须为 bridge 的 SSH session channel 配置有界 `russh` 接收窗口（避免 SSH 层默认 2 MiB 窗口在应用层 credit 之下额外囤积缓冲，导致低带宽下 Ctrl-C 排空耗时数十秒）。
 - STREAM_CREDIT：每 attachment 的累计发送授权；credit_total 从 0 开始，按 DATA/RESIZE_EVENT 整帧编码字节（含长度字段）计费，sent_total+cost≤credit_total。服务端校验单调、不超 u64、剩余额度≤协商窗口上限（单流硬上限 256 KiB、bridge 总 outstanding 硬上限 ≤4 MiB）。**自适应窗口与移动端静音**：客户端按小初始窗口起步（候选单流 32–64 KiB），依据实测排空速率与 RTT 动态调整发放额度（目标最大排队时延候选 **100–200ms**），仅在高速链路下才向硬上限扩张，避免弱网 1 Mbps 链路积压数 MiB 拖垮 Ctrl-C 响应。客户端仅在释放有界队列/核心消费资源时补充额度；**合法静音**：客户端（如第二批 Android 切后台）可主动暂停补充 `STREAM_CREDIT`（保持可用额度为 0），服务端不得因此断开 bridge 或终止 PTY（若期间 ring 溢出则在恢复补额后正常报告 GAP）。通过客户端分配池与服务端 sum(credit_total-sent_total) 限制未用额度，客户端另限制已收未消费内存；两端不能仅看单流。

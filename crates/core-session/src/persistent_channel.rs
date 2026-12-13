@@ -838,10 +838,13 @@ async fn fetch_remote_snapshot(
         replayed_bytes: buf.len() as u64,
         skipped_stdout_prefix_bytes: client.skipped_prefix_bytes(),
         detail: Some(format!(
-            "remote_screen_v1 snapshot ({}B, alt_screen={}, after {:?})",
+            "remote_screen_v1 snapshot ({}B, alt_screen={}, after {:?}, skipped_bytes={})",
             buf.len(),
             end.alt_screen,
-            gap.reason
+            gap.reason,
+            end.cutover
+                .byte()
+                .saturating_sub(gap.requested.unwrap_or(Cursor::ZERO).byte())
         )),
     };
     Ok((end.cutover, buf, end.geometry, report))

@@ -500,32 +500,51 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
     // -----------------------------------------------------------------------
     // Phase F: 输出洪峰 + Ctrl-C 抢占响应延迟实测（T22）
     // -----------------------------------------------------------------------
-    m.send_keys(
-        &human(),
-        sid2.clone(),
-        "yes 'FLOOD_LINE_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ'\r".into(),
-    )
-    .await
-    .unwrap();
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    let ctrlc_t0 = Instant::now();
-    m.send_keys(&human(), sid2.clone(), "\x03".into())
+    let rounds = env_req("TINYSSH_FLOOD_ROUNDS")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, 12);
+    let mut slowest = 0;
+    for round in 0..rounds {
+        m.send_keys(
+            &human(),
+            sid2.clone(),
+            "yes 'FLOOD_LINE_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ'\r",
+        )
         .await
         .unwrap();
-    m.send_keys(
-        &human(),
-        sid2.clone(),
-        "printf 'CTRL_C_STOPPED_OK\\n'\r".into(),
-    )
-    .await
-    .unwrap();
-    wait_screen_contains(&m, &sid2, "CTRL_C_STOPPED_OK", Duration::from_secs(5)).await;
-    let ctrlc_ms = ctrlc_t0.elapsed().as_millis();
-    eprintln!("=== [Phase F] Flood -> Ctrl-C -> Prompt recovery latency: {ctrlc_ms} ms ===");
-    assert!(
-        ctrlc_ms < 2000,
-        "Ctrl-C preemption during flood took too long: {ctrlc_ms} ms"
-    );
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let start = Instant::now();
+        m.send_keys(&human(), sid2.clone(), "\x03").await.unwrap();
+        let interrupt = start.elapsed();
+        // 分开拼出标记，避免终端回显和上一轮残留被当成命令已执行。
+        let marker = format!("CTRL_C_STOPPED_{round}_OK");
+        m.send_keys(
+            &human(),
+            sid2.clone(),
+            &format!("printf 'CTRL_C_STOPPED_%s\\n' '{round}_OK'\r"),
+        )
+        .await
+        .unwrap();
+        let submitted = start.elapsed();
+        loop {
+            let snap = m.read_screen(&human(), sid2.clone()).await.unwrap();
+            if snap.text.contains(&marker) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "missing {marker}");
+            tokio::time::sleep(Duration::from_millis(8)).await;
+        }
+        let total = start.elapsed();
+        eprintln!(
+            "=== [Phase F] round={round} ctrl_ack_ms={} next_ack_ms={} visible_ms={} ===",
+            interrupt.as_millis(),
+            submitted.as_millis(),
+            total.as_millis()
+        );
+        slowest = slowest.max(total.as_millis());
+    }
+    assert!(slowest < 2000, "Ctrl-C recovery took {slowest} ms");
 
     // -----------------------------------------------------------------------
     // Phase G: 优雅收尾清理远端测试会话 + 核对 ~/.bashrc / ~/.zshrc 零侵入

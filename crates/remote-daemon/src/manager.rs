@@ -93,6 +93,12 @@ impl ManagerError {
     }
 }
 
+pub struct InputReceipt {
+    pub result: InputResult,
+    pub retained_from: Cursor,
+    pub current: Cursor,
+}
+
 enum DaemonCmd {
     List {
         reply: oneshot::Sender<Sessions>,
@@ -145,7 +151,7 @@ enum DaemonCmd {
         control_epoch: u64,
         input_id: u64,
         data: Vec<u8>,
-        reply: oneshot::Sender<Result<InputResult, ManagerError>>,
+        reply: oneshot::Sender<Result<InputReceipt, ManagerError>>,
     },
     Resize {
         session_id: Id128,
@@ -354,7 +360,7 @@ impl DaemonHandle {
         control_epoch: u64,
         input_id: u64,
         data: Vec<u8>,
-    ) -> Result<InputResult, ManagerError> {
+    ) -> Result<InputReceipt, ManagerError> {
         let (tx, rx) = oneshot::channel();
         let _ = self.cmd_tx.send(DaemonCmd::Input {
             session_id,
@@ -698,7 +704,11 @@ pub fn spawn_session_manager(config: DaemonConfig) -> DaemonHandle {
                                             None => remote_protocol::PtyWriteOutcome::Rejected,
                                         },
                                     ) {
-                                        Ok(ir) => Ok(ir),
+                                        Ok(result) => Ok(InputReceipt {
+                                            result,
+                                            retained_from: sess.ring.retained_from(),
+                                            current: sess.ring.current(),
+                                        }),
                                         Err(e) => Err(writer_err(e)),
                                     }
                                 }
