@@ -12,6 +12,7 @@ const fs = require("fs");
 const path = require("path");
 const { preflight, BASE, runSpec } = require("./harness.cjs");
 const { resolveBrowser } = require("./browser.cjs");
+const { selectShard } = require("./shard.cjs");
 
 const SPEC_DIR = path.join(__dirname, "specs");
 const RESULT_PATH = path.join(__dirname, "result.json");
@@ -42,6 +43,10 @@ async function main() {
     .sort();
   if (filters.length) {
     files = files.filter((f) => filters.some((q) => f.includes(q)));
+  }
+  if (process.env.TINYSSH_UI_SHARD) {
+    files = selectShard(files, process.env.TINYSSH_UI_SHARD);
+    console.log(`测试分组 ${process.env.TINYSSH_UI_SHARD}，共 ${files.length} 个文件`);
   }
   if (!files.length) {
     console.error(`没有匹配的 spec（过滤词：${filters.join(", ") || "无"}）`);
