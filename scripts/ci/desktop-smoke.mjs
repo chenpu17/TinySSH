@@ -32,10 +32,12 @@ const server = createServer((req, res) => {
     return;
   }
   if (path === "/") {
+    console.log("WebView requested index");
     res.setHeader("Content-Type", "text/html");
     return res.end(index.replace("</body>", '<script src="/smoke.js"></script></body>'));
   }
   if (path === "/smoke.js") {
+    console.log("WebView requested probe");
     res.setHeader("Content-Type", "text/javascript");
     return res.end(`(${probe})("${token}","${platform}")`);
   }
@@ -61,7 +63,7 @@ try {
   env.TAURI_CONFIG = JSON.stringify({
     identifier: "com.tinyssh.smoke", build: { devUrl },
     app: { windows: [{ ...config.app.windows[0], width: 960, height: 600,
-      incognito: true, alwaysOnTop: true, focus: true }] },
+      incognito: platform !== "linux", alwaysOnTop: platform !== "linux", focus: true }] },
   });
   const build = spawn("cargo", ["build", "--locked", "-j", "4", "-p", "tinyssh-app"], {
     cwd: root, env, stdio: "inherit", timeout: 600000,
@@ -69,6 +71,11 @@ try {
   const [code] = await once(build, "exit");
   if (code !== 0) throw Error("Desktop build failed");
   env.TINYSSH_DB = join(dir, "smoke.db");
+  if (platform === "linux") {
+    env.XDG_DATA_HOME = join(dir, "data");
+    env.XDG_CACHE_HOME = join(dir, "cache");
+    env.XDG_CONFIG_HOME = join(dir, "config");
+  }
   env.TINYSSH_MASTER_KEY = randomBytes(32).toString("hex");
   const exe = platform === "win32" ? "tinyssh-app.exe" : "tinyssh-app";
   child = spawn(join(env.CARGO_TARGET_DIR || join(root, "target"), "debug", exe), [], {
