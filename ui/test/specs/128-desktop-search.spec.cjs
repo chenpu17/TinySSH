@@ -18,6 +18,8 @@ module.exports = {
     }
     await page.getByTestId("palette-open").click();
     const input = page.getByTestId("palette-input");
+    await page.locator(".term-session.active .xterm-helper-textarea").evaluate(el => el.focus());
+    ck.check("命令面板打开时终端无法抢焦点", await input.evaluate(el => document.activeElement === el));
     const address = (await host.locator(".host-addr").textContent()).trim();
     await input.fill(address);
     const selected = page.locator(".palette-item.palette-sel");
@@ -38,6 +40,8 @@ module.exports = {
     ck.check("键盘滚动时静止指针不会改选", await page.locator(".palette-item").nth(13)
       .evaluate(el => el.dataset.sel === "1"));
     await input.press("Escape");
+    ck.check("关闭命令面板后终端可重新聚焦", await page.locator(".term-session.active .xterm-helper-textarea")
+      .evaluate(el => { el.focus(); return document.activeElement === el; }));
     await page.getByTestId("rb-files").click();
     const filter = page.locator(".sftp-filter");
     await page.locator(".sftp-row").first().waitFor();

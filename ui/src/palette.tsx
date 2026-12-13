@@ -1,7 +1,7 @@
 // 十九轮：命令面板（⌘K / Ctrl+K）——应用内动作的键盘直达层。
 // 条目由 App 按当前状态构建（sessions/hosts/外观等），本组件只管过滤、键盘
 // 导航与分组渲染；执行 = onClose 后再 run（避免面板 DOM 残留时切焦点）。
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "./i18n";
 import { IconCommand, IconSearch, IconServer, IconSliders, IconTerminal, IconX } from "./icons";
 
@@ -35,12 +35,11 @@ export function CommandPalette({ open, items, onClose }: {
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open) {
       setQ("");
       setSel(0);
-      const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
-      return () => window.clearTimeout(timer);
+      inputRef.current?.focus({ preventScroll: true });
     }
   }, [open]);
 

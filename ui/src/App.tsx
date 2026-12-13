@@ -80,6 +80,7 @@ import { ConnectionTimeline } from "./console/ConnectionTimeline";
 import { PersistentInstallCard } from "./console/PersistentInstallCard";
 import { isTurnRunning } from "./console/types";
 import { useSessionConsole } from "./console/useSessionConsole";
+import { useTabOverflow } from "./workspace/useTabOverflow";
 import { isMonitorPaused, setMonitorPaused as setStoreMonitorPaused, setMonEnabled, syncMonitorTargets } from "./monitor-store";
 import {
   IconSliders, IconPlus, IconX, IconChevronUp, IconChevronDown,
@@ -461,69 +462,10 @@ export default function App() {
     if (el) el.style.setProperty("--split-frac", frac.toFixed(4));
     paneDivRef.current?.setAttribute("aria-valuenow", String(Math.round(frac * 100)));
   }, [groupOf]);
-  // 标签栏溢出指示（五人走查·林姐：16 会话时 10 个标签静默不可见，无任何溢出
-  // affordance——横向滚动条 overlay 不滚动不出现）。测左/右可滚 + 被裁标签数；
-  // 溢出期间双钮固定占位、到头禁用，方向渐隐提示仍有隐藏标签；激活标签切换
-  // （含 ⌘⇧]/[ 循环）自动滚入视野
-  const tabbarRef = useRef<HTMLDivElement | null>(null);
-  const [tabScroll, setTabScroll] = useState<{ overflow: boolean; left: boolean; right: boolean; hiddenL: number; hiddenR: number }>({ overflow: false, left: false, right: false, hiddenL: 0, hiddenR: 0 });
-  const measureTabbar = useCallback(() => {
-    const el = tabbarRef.current;
-    if (!el) return;
-    // 左右分开数：右钮只报右侧被收起的数量（混合计数会把左滚过的也算进「右侧还有 N」）。
-    // 用 getBoundingClientRect 视觉真相法：.tabbar 是 position:static，tab 的 offsetLeft
-    // 相对的是外层 offsetParent（含 tabbar 页面偏移），与 scrollLeft 相对量基准错位——
-    // 首版据此计数系统性错（左恒少报/右恒多报），视觉核验员 6 状态实测全不符
-    const bar = el.getBoundingClientRect();
-    const cutR = (t: Element) => t.getBoundingClientRect().left > bar.right + 1;
-    const cutL = (t: Element) => t.getBoundingClientRect().right < bar.left - 1;
-    const overflow = el.scrollWidth - el.clientWidth > 1;
-    const left = el.scrollLeft > 1;
-    const right = el.scrollWidth - el.clientWidth - el.scrollLeft > 1;
-    const tabs = Array.from(el.querySelectorAll(".tab"));
-    const hiddenL = tabs.filter(cutL).length;
-    const hiddenR = tabs.filter(cutR).length;
-    // 值不变则返回 prev 引用——平滑滚动期间每帧都触发 onScroll，不 bailout
-    // 会让整个 App 树（单文件 2800+ 行）按帧重渲染
-    setTabScroll((prev) =>
-      prev.overflow === overflow && prev.left === left && prev.right === right && prev.hiddenL === hiddenL && prev.hiddenR === hiddenR
-        ? prev : { overflow, left, right, hiddenL, hiddenR });
-  }, []);
-  useEffect(() => {
-    measureTabbar();
-    const el = tabbarRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(measureTabbar);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [measureTabbar, tabCollapseRev]);
-  useEffect(() => {
-    // 激活标签滚入视野（键盘循环切换时不再落到视野外）。两个补滚成因：
-    // ① 滚动钮显隐（tabScroll 状态）翻转会改行内布局并回钳 scrollLeft，首滚可能
-    //    被截——布局稳定后补滚一次（vis-r13：900 宽直点被截标签首滚 33/79）；
-    // ② 溢出可能不经 sid 变化出现（窗口缩放/主机栏开合/任务面板开合把活动标签
-    //    挤出视野）——ResizeObserver 跟随容器宽度变化补滚（scrollLeft 不影响
-    //    容器自身盒子，无回调环）。
-    const el = tabbarRef.current;
-    if (!el) return;
-    const scroll = () =>
-      el.querySelector(".tab-active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    scroll();
-    const t = setTimeout(scroll, 220);
-    let ro: ResizeObserver | undefined;
-    if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(() => scroll());
-      ro.observe(el);
-    }
-    return () => {
-      clearTimeout(t);
-      ro?.disconnect();
-    };
-  }, [sid, tabCollapseRev]);
-  const scrollTabs = (dir: 1 | -1) => {
-    const el = tabbarRef.current;
-    if (el) el.scrollBy({ left: dir * el.clientWidth * 0.8, behavior: "smooth" });
-  };
+  const [tabNames, setTabNames] = useState<Record<string, string>>({});
+  tabStateRef.current.names = tabNames;
+  const { tabbarRef, tabScroll, measureTabbar, scrollTabs } =
+    useTabOverflow(sid, tabCollapseRev, sessions.length, tabNames);
   // 文件传输（T20）：卡片列表驱动 UI；核心完成即写审计（payload 带 transfer id），
   // UI 轮询审计把 running 卡对账成 done/failed/cancelled
   const [transfers, setTransfers] = useState<TransferCard[]>([]);
@@ -947,13 +889,6 @@ export default function App() {
   // 无法区分）。前端仍是按 sid 键控的内存态，但 KI-103 起改名经 set_tab_name 同步到后端
   // 会话句柄，随退出快照（RestoreEntry.tab_name）带走、恢复现场后回填——名字不再因重建
   // 新 sid 而丢失（不入 vault 独立键，与快照条目同生同灭）。
-  const [tabNames, setTabNames] = useState<Record<string, string>>({});
-  // 镜像（渲染期同步）：存档采集在写链里读最新自定名，不经渲染闭包（tab-state.ts 的 TabState）
-  tabStateRef.current.names = tabNames;
-  // 会话增减不改 tabbar 盒子（RO 不触发）——单独补测一次，不再为此拆掉重建 observer。
-  // 重命名（tabNames）同样只改标签宽高、不动容器盒子，必须并进依赖：否则「还有 N 个」
-  // 箭头与边缘遮罩要等滚动或改窗宽才追上。
-  useEffect(() => { measureTabbar(); }, [measureTabbar, sessions.length, tabNames]);
   const [renaming, setRenaming] = useState<{ sid: string; value: string } | null>(null);
   // 提交重命名：空串/纯空白 = 清除自定名回退 host_name（双击重命名与右键菜单共用）
   const commitTabRename = (sid: string, value: string) => {
@@ -10367,7 +10302,7 @@ export default function App() {
               onDismissPersistent={dismissPersistentRef}
             />
           )}
-          <div id="term" ref={termRef}
+          <div id="term" ref={termRef} inert={paletteOpen}
             onPointerDown={onTermPointerDown}
             onPointerMove={onTermPointerMove}
             onPointerUp={onTermPointerUp}
