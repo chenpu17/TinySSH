@@ -78,7 +78,7 @@ export function TurnCard({
           {block.command || t("（交互命令）")}
         </code>
         <div className="sc-turn-meta">
-          {cwd && <span className="sc-turn-cwd mono" title={cwd}>{cwd}</span>}
+          {running && cwd && <span className="sc-turn-cwd mono" title={cwd}>{cwd}</span>}
           <span className={`sc-turn-status sc-st-${statusTone} mono`}>{statusText}</span>
         </div>
         <div className="sc-turn-actions" role="toolbar" aria-label={t("回合操作")}>

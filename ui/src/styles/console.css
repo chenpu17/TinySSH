@@ -41,16 +41,18 @@
 }
 .sc-path-link {
   display: inline;
-  padding: 0 2px;
+  padding: 0;
   margin: 0;
   border: none;
-  border-radius: 3px;
+  border-radius: 2px;
   background: transparent;
   color: inherit;
   font: inherit;
+  line-height: inherit;
   text-decoration: underline;
   text-decoration-style: dotted;
-  text-underline-offset: 2px;
+  text-decoration-color: var(--dim);
+  text-underline-offset: 3px;
   cursor: pointer;
 }
 .sc-path-link:hover,
@@ -58,6 +60,7 @@
   color: var(--accent-text);
   background: var(--accent-soft);
   text-decoration-style: solid;
+  text-decoration-color: var(--accent-text);
 }
 .sc-resume-banner.sc-resume-ok {
   border-color: var(--ok-line);
@@ -131,9 +134,10 @@
 /* ---- Command Turn Card ---- */
 
 .sc-turn {
-  border-radius: 10px;
+  border-radius: 11px;
   background: var(--panel);
   border: 1px solid var(--border);
+  box-shadow: 0 1px 2px var(--shadow-soft);
   overflow: hidden;
   transition: border-color var(--motion-in) var(--ease-out);
 }
@@ -151,13 +155,14 @@
 }
 
 .sc-turn-head {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 12px;
+  padding: 9px 14px;
   background: var(--panel2);
   border-bottom: 1px solid var(--border);
-  min-height: 36px;
+  min-height: 38px;
 }
 
 .sc-turn-prompt {
@@ -225,21 +230,42 @@
 }
 
 .sc-turn-actions {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  flex: none;
+  padding: 2px 4px;
+  border-radius: 7px;
+  background: var(--panel2);
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 8px var(--shadow-soft);
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--motion-in) var(--ease-out);
 }
 
 .sc-turn:hover .sc-turn-actions,
 .sc-turn:focus-within .sc-turn-actions {
   opacity: 1;
+  pointer-events: auto;
+}
+
+.sc-turn:hover .sc-turn-meta,
+.sc-turn:focus-within .sc-turn-meta {
+  opacity: 0;
+}
+
+.sc-turn-meta {
+  transition: opacity var(--motion-in) var(--ease-out);
 }
 
 .sc-act-btn {
-  padding: 2px 6px;
+  padding: 3px 8px;
+  border: none !important;
+  background: transparent;
   font-size: calc(11px * var(--ui-font-scale));
   border-radius: 5px;
   color: var(--text-sub);
@@ -386,12 +412,13 @@
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: 10px;
+  gap: 8px;
+  padding: 11px 13px 9px;
+  border-radius: 12px;
   background: var(--bg);
   border: 1px solid var(--control-border);
-  transition: border-color var(--motion-in) var(--ease-out);
+  box-shadow: 0 1px 3px var(--shadow-soft);
+  transition: border-color var(--motion-in) var(--ease-out), box-shadow var(--motion-in) var(--ease-out);
 }
 
 .sc-composer-box:focus-within {
@@ -408,11 +435,13 @@
   resize: none;
   border: none;
   outline: none;
+  box-shadow: none;
+  padding: 2px 0;
   background: transparent;
   color: var(--text);
   font-family: var(--mono);
   font-size: calc(13px * var(--ui-font-scale));
-  line-height: 1.5;
+  line-height: 1.55;
   max-height: 140px;
 }
 
@@ -504,9 +533,11 @@
 .sc-hist-input {
   flex: 1;
   min-width: 0;
-  border: none;
-  outline: none;
-  background: transparent;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  padding: 2px 4px;
+  background: transparent !important;
   color: var(--text);
   font-size: calc(12px * var(--ui-font-scale));
 }
@@ -735,8 +766,16 @@
 
 .pi-offline-toggle {
   padding: 2px 0;
+  border: none !important;
+  background: transparent !important;
   font-size: calc(11.5px * var(--ui-font-scale));
   color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pi-offline-toggle:hover {
+  opacity: 0.85;
 }
 
 .pi-offline-row {
