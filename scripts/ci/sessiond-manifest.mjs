@@ -20,7 +20,7 @@ export function processBundle(mode, dir, env) {
   if (key && (key.asymmetricKeyType !== "ed25519" || !createPublicKey(key).equals(pub)))
     throw Error("Signing key does not match client trust root");
   const sequence = Number(env.GITHUB_RUN_NUMBER);
-  if (!Number.isSafeInteger(sequence) || sequence < 1 || !env.GITHUB_SHA)
+  if (!/^[1-9]\d*$/.test(env.GITHUB_RUN_NUMBER) || !Number.isSafeInteger(sequence) || !env.GITHUB_SHA)
     throw Error("Missing release sequence or commit");
   for (const arch of ["x86_64", "aarch64"]) {
     const bin = join(dir, `tinyssh-sessiond_${version}_linux_${arch}_musl`);
@@ -60,6 +60,7 @@ export function signBeta(dir, env) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [, , mode, dir] = process.argv;
   if (mode === "sign-beta") {
+    if (!process.env.GITHUB_OUTPUT?.trim()) throw Error("Missing GITHUB_OUTPUT");
     const trust = signBeta(dir, process.env);
     for (const [name, value] of Object.entries(trust))
       appendFileSync(process.env.GITHUB_OUTPUT, name + "=" + value + "\n");

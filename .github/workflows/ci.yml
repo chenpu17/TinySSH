@@ -32,6 +32,7 @@ jobs:
         with: { node-version: 24, cache: npm, cache-dependency-path: ui/package-lock.json }
       - run: cargo fmt --all --check
       - run: node --test scripts/ci/sessiond-manifest.test.mjs
+      - run: bash scripts/ci/publish-beta.test.sh
       # 元数据/依赖拉取探针：把解析阶段失败与编译失败分开定位
       - run: |
           set -o pipefail

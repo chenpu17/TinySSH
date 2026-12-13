@@ -50,7 +50,7 @@ CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked -j 4 --release -p remot
 cargo test --locked -j 4 -p core-session --test live_persistent_e2e --no-run
 ssh-keygen -q -t ed25519 -N '' -C smoke -f "$tmp/id"
 container=$(docker run -d --rm --init --platform "linux/$platform" -p 127.0.0.1::22 \
-  -e "TEST_KEY=$(<"$tmp/id.pub")" "$image" timeout "$((seconds + 300))" sh -ec '
+  -e "TEST_KEY=$(<"$tmp/id.pub")" "$image" timeout "$((seconds + 900))" sh -ec '
     apk add --no-cache openssh-server bash vim htop procps coreutils
     adduser -D -s /bin/bash tester
     passwd -d tester

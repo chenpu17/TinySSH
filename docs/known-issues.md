@@ -1,7 +1,13 @@
 # 已知问题 / 待排期
 
 > 记录用户反馈与开发中发现的非阻塞问题。修复后把「状态」改为已修复，并补验证方式。
-> 最后更新：2026-12-01
+> 最后更新：2026-12-13
+
+### KI-165 · 2.0 Beta 1 持久会话与工作区反馈
+
+已在 `feat/v2.0` 修复，已发布的 Beta 1 仍受影响。持续输出且不读 stdin 时，PTY 同步写入可能卡住同一守护进程管理的其他会话。使用非阻塞 I/O 与整帧写入时限，部分写入不自动重放。另修正并发开流顺序、重连清理、流式切换与分屏轮询、tmux 墙焦点隔离及发布条件。
+
+验证方式见 [发布验收清单](architecture/v2.0-release-checklist.md)。回归覆盖 `full_output_and_unread_stdin_do_not_block_the_manager`、`phase2_persistent_integration`、UI 65、125、126、129 以及 `publish-beta.test.sh`。
 
 | ID | 状态 | 现象 | 初步判断 | 下一步 |
 |---|---|---|---|---|

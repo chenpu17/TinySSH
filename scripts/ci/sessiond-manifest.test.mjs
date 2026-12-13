@@ -35,6 +35,9 @@ test("sessiond release requires both artifacts and matching pinned signatures", 
   assert.throws(() => processBundle("verify", dir, env));
   assert.throws(() => signBeta(dir, { ...env, VER: "2.0.0" }));
   if (version.includes("-beta.")) {
+    for (const value of ["1e2", "+10", "10\n", "0", "9007199254740992"]) {
+      assert.throws(() => signBeta(dir, { ...env, VER: version, GITHUB_RUN_NUMBER: value }), /sequence/);
+    }
     const trust = signBeta(dir, { ...env, VER: version });
     assert.deepEqual(Object.keys(trust).sort(), ["TINYSSH_SESSIOND_KEY_ID", "TINYSSH_SESSIOND_PUBKEY_HEX"]);
     processBundle("verify", dir, { ...env, ...trust });

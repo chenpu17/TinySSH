@@ -20,7 +20,7 @@ on:
         required: false
 
 permissions:
-  contents: write
+  contents: read
 
 # 不设 concurrency：同 tag 重打后新旧 run 并行跑，Release 侧靠
 # create||edit + upload --clobber 收敛到最新构建；并发组反而会让新 run
@@ -47,6 +47,8 @@ jobs:
         with: { node-version: 24, cache: npm, cache-dependency-path: ui/package-lock.json }
       - id: version
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           PUBLISH_BETA: ${{ inputs.publish_beta }}
         run: |
           set -euo pipefail
@@ -58,13 +60,18 @@ jobs:
             echo "::error::未知发布版本 $ver"; exit 1
           fi
           if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$ver" ]]; then exit 1; fi
+          if [[ "$GITHUB_REF_TYPE" == tag && "$beta" == true ]]; then
+            echo "::error::Beta 只能从 feat/v2.0 手动触发，禁止直接推送预发布标签"; exit 1
+          fi
           if [[ -n "$PUBLISH_BETA" ]]; then
             [[ "$beta" == true && "$PUBLISH_BETA" == "v$ver" && "$GITHUB_REF" == "refs/heads/feat/v2.0" ]]
+            BETA_TAG="$PUBLISH_BETA" bash scripts/ci/check-beta-tag.sh
           fi
           echo "beta=$beta" >> "$GITHUB_OUTPUT"
           echo "version=$ver" >> "$GITHUB_OUTPUT"
       - run: cargo fmt --all --check
       - run: node --test scripts/ci/sessiond-manifest.test.mjs
+      - run: bash scripts/ci/publish-beta.test.sh
       - run: cargo test --workspace --exclude tinyssh-app --lib --bins -- --test-threads=1
         timeout-minutes: 40
       - run: cargo test -p session-api --tests -- --test-threads=1
@@ -95,12 +102,14 @@ jobs:
     # 清单，构建照常绿）。TAURI_UPDATER_PUBKEY 经 build.rs 编译进全平台产物：
     # macOS 插件通道与 Windows 便携自替换通道运行期都用它验签。
     env:
-      TAURI_SIGNING_PRIVATE_KEY: ${{ needs.verify.outputs.beta != 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.verify.outputs.beta != 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
       TAURI_UPDATER_PUBKEY: ${{ needs.verify.outputs.beta != 'true' && secrets.TAURI_UPDATER_PUBKEY || '' }}
-      TINYSSH_SESSIOND_PUBKEY_HEX: ${{ needs.verify.outputs.beta == 'true' && needs.sessiond.outputs.pubkey || secrets.TINYSSH_SESSIOND_PUBKEY_HEX }}
-      TINYSSH_SESSIOND_KEY_ID: ${{ needs.verify.outputs.beta == 'true' && needs.sessiond.outputs.key_id || secrets.TINYSSH_SESSIOND_KEY_ID }}
+      TINYSSH_SESSIOND_PUBKEY_HEX: ${{ needs.verify.outputs.beta == 'false' && secrets.TINYSSH_SESSIOND_PUBKEY_HEX || needs.sessiond.outputs.pubkey }}
+      TINYSSH_SESSIOND_KEY_ID: ${{ needs.verify.outputs.beta == 'false' && secrets.TINYSSH_SESSIOND_KEY_ID || needs.sessiond.outputs.key_id }}
     steps:
+      - name: 校验内置助手公钥
+        shell: bash
+        run: |
+          [[ "$TINYSSH_SESSIOND_PUBKEY_HEX" =~ ^[a-fA-F0-9]{64}$ && "$TINYSSH_SESSIOND_KEY_ID" =~ ^[a-zA-Z0-9._-]+$ ]] || exit 1
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: actions/setup-node@v4
@@ -269,6 +278,8 @@ jobs:
             done
           }
           mkdir -p dist
+          bundle_version="$VER"
+          if [[ "$VER" == 2.0.0-beta.* ]]; then bundle_version="1.999.${VER##*.}"; fi
           # Info.plist 用 echo 行拼（函数体内 heredoc 终止符必须顶格，缩进会炸）
           write_plist() {
             {
@@ -279,7 +290,7 @@ jobs:
               echo '  <key>CFBundleName</key><string>TinySSH</string>'
               echo '  <key>CFBundleDisplayName</key><string>TinySSH</string>'
               echo '  <key>CFBundleIdentifier</key><string>com.tinyssh.app</string>'
-              echo "  <key>CFBundleVersion</key><string>${VER%%-*}</string>"
+              echo "  <key>CFBundleVersion</key><string>${bundle_version}</string>"
               echo "  <key>CFBundleShortVersionString</key><string>${VER%%-*}</string>"
               echo '  <key>CFBundleExecutable</key><string>TinySSH</string>'
               echo '  <key>CFBundleIconFile</key><string>TinySSH</string>'
@@ -360,14 +371,19 @@ jobs:
           kill "$pid"
           echo "mac 启动冒烟 PASS（15s 存活，setup 正常，无 panic）"
 
+      - name: 安装固定版本的更新签名工具
+        if: needs.verify.outputs.beta == 'false' && matrix.id != 'linux'
+        run: npm install --global @tauri-apps/cli@2.10.1
       - name: 自动更新签名与清单片段（Windows 便携；未配 secrets 时如实跳过）
-        if: matrix.id == 'windows'
+        if: matrix.id == 'windows' && needs.verify.outputs.beta == 'false'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             echo "未配置 TAURI_SIGNING_PRIVATE_KEY —— 本次发布无自动更新清单"
             exit 0
           fi
-          npm i -g @tauri-apps/cli@2
           set -e
           f="dist/TinySSH_${VER}_windows_x64_portable.exe"
           tauri signer sign -k "$TAURI_SIGNING_PRIVATE_KEY" "$f"
@@ -382,13 +398,15 @@ jobs:
           node -e "JSON.parse(require('fs').readFileSync('dist/updater-frag-windows.json','utf8')); console.log('windows 清单片段合法')"
 
       - name: 自动更新签名与清单片段（macOS；未配 secrets 时如实跳过）
-        if: matrix.id == 'macos'
+        if: matrix.id == 'macos' && needs.verify.outputs.beta == 'false'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             echo "未配置 TAURI_SIGNING_PRIVATE_KEY —— 本次发布无自动更新清单（应用内不出现「自动更新」入口）"
             exit 0
           fi
-          npm i -g @tauri-apps/cli@2
           set -e
           for f in dist/TinySSH_${VER}_macos_*.app.tar.gz; do
             tauri signer sign -k "$TAURI_SIGNING_PRIVATE_KEY" "$f"
@@ -421,12 +439,7 @@ jobs:
 
   # Android release APK：与 ci.yml 的 android 档同构（JDK17 / aarch64 / SDK+NDK /
   # cargo-tauri 缓存 / 16 KB 门），额外做版本号、签名与 applicationId 断言。
-  # tag 发布时产物进同一个 Release；workflow_dispatch 只演练构建（release 作业因
-  # 非 tag 跳过）。签名材料只经 Secrets 注入，步骤结束 always() 清理。
-  #
-  # 签名 Secrets 未配置时整档跳过（secrets_probe 先探，见下）：PC 发布是主链路，
-  # 不能被可选的 Android 签名卡死——否则一个没配 keystore 的仓库连打 tag 都发不出
-  # 桌面产物（此前 release.needs 硬绑定 android，android 失败即整条发布被跳过）。
+  # 正式版仅在完全未配置 Android 时允许跳过，公开 Beta 必须包含已签名 APK。
   secrets_probe:
     name: probe · Android 签名 Secrets
     runs-on: ubuntu-24.04
@@ -437,10 +450,16 @@ jobs:
       - id: chk
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PUBLISH_BETA: ${{ inputs.publish_beta }}
         run: |
-          if [ -n "$KS_B64" ]; then
+          if [[ -n "$KS_B64" && -n "$KS_PASS" && -n "$KS_ALIAS" && -n "$KEY_PASS" ]]; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
             echo "Android 签名 Secrets 已配置，构建 release APK"
+          elif [[ -n "$PUBLISH_BETA$KS_B64$KS_PASS$KS_ALIAS$KEY_PASS" ]]; then
+            echo "::error::Android 签名配置不完整，停止发布"; exit 1
           else
             echo "ok=false" >> "$GITHUB_OUTPUT"
             echo "未配置 ANDROID_KEYSTORE_BASE64 —— 跳过 Android APK，仅发布桌面三平台"
@@ -451,13 +470,17 @@ jobs:
     needs: [verify, secrets_probe, sessiond]
     env:
       TINYSSH_ANDROID_BETA_VERSION: ${{ needs.verify.outputs.beta == 'true' && needs.verify.outputs.version || '' }}
-      TINYSSH_SESSIOND_PUBKEY_HEX: ${{ needs.verify.outputs.beta == 'true' && needs.sessiond.outputs.pubkey || secrets.TINYSSH_SESSIOND_PUBKEY_HEX }}
-      TINYSSH_SESSIOND_KEY_ID: ${{ needs.verify.outputs.beta == 'true' && needs.sessiond.outputs.key_id || secrets.TINYSSH_SESSIOND_KEY_ID }}
+      TINYSSH_SESSIOND_PUBKEY_HEX: ${{ needs.verify.outputs.beta == 'false' && secrets.TINYSSH_SESSIOND_PUBKEY_HEX || needs.sessiond.outputs.pubkey }}
+      TINYSSH_SESSIOND_KEY_ID: ${{ needs.verify.outputs.beta == 'false' && secrets.TINYSSH_SESSIOND_KEY_ID || needs.sessiond.outputs.key_id }}
     if: needs.secrets_probe.outputs.android == 'true'
     runs-on: ubuntu-24.04
     # release 冷编（opt-level 3 + R8）比 debug 慢；首跑按 60-90min 估，留足余量。
     timeout-minutes: 120
     steps:
+      - name: 校验内置助手公钥
+        shell: bash
+        run: |
+          [[ "$TINYSSH_SESSIOND_PUBKEY_HEX" =~ ^[a-fA-F0-9]{64}$ && "$TINYSSH_SESSIOND_KEY_ID" =~ ^[a-zA-Z0-9._-]+$ ]] || exit 1
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
 
@@ -672,9 +695,10 @@ jobs:
           rm -f src-tauri/gen/android/key.properties \
                 "$RUNNER_TEMP/tinyssh-release.jks" "$RUNNER_TEMP/certs.txt"
 
+  # release_seq 取自 GITHUB_RUN_NUMBER。迁移工作流时必须保留单调序号，避免触发防降级。
   sessiond:
     name: sessiond · linux musl (x86_64 + aarch64)
-    needs: verify
+    needs: [verify, secrets_probe]
     outputs:
       pubkey: ${{ steps.beta_key.outputs.TINYSSH_SESSIOND_PUBKEY_HEX }}
       key_id: ${{ steps.beta_key.outputs.TINYSSH_SESSIOND_KEY_ID }}
@@ -733,9 +757,14 @@ jobs:
           if-no-files-found: error
 
   beta:
+    permissions:
+      contents: write
     name: 发布 GitHub 预发布版
     needs: [verify, sessiond, build, android]
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_beta != '' && needs.verify.outputs.beta == 'true'
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish_beta != '' &&
+      needs.verify.outputs.beta == 'true' && needs.verify.result == 'success' &&
+      needs.build.result == 'success' && needs.sessiond.result == 'success' && needs.android.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency: beta-publish-${{ needs.verify.outputs.version }}
@@ -757,10 +786,16 @@ jobs:
         run: bash scripts/ci/publish-beta.sh
 
   release:
+    permissions:
+      contents: write
     name: GitHub Release
-    needs: [verify, build, android, sessiond]
-    # Android 可选。缺失或未签名的助手不能成为正式版安装源。
-    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.verify.outputs.beta == 'false' && needs.build.result == 'success' && needs.sessiond.result == 'success' }}
+    needs: [verify, build, android, sessiond, secrets_probe]
+    if: >-
+      !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      needs.verify.outputs.beta == 'false' && needs.verify.result == 'success' &&
+      needs.build.result == 'success' && needs.sessiond.result == 'success' &&
+      needs.secrets_probe.result == 'success' && (needs.android.result == 'success' ||
+      (needs.android.result == 'skipped' && needs.secrets_probe.outputs.android == 'false'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -768,6 +803,9 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/download-artifact@v4
         with: { pattern: "dist-*", merge-multiple: true, path: rel }
+      - name: 核对 Android 构建产物
+        if: needs.android.result == 'success'
+        run: test -s "rel/TinySSH_${GITHUB_REF_NAME#v}_android_arm64.apk"
       - name: 发布前复核两个助手的签名、版本、提交与哈希
         env:
           TINYSSH_SESSIOND_PUBKEY_HEX: ${{ secrets.TINYSSH_SESSIOND_PUBKEY_HEX }}

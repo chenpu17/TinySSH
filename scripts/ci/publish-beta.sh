@@ -58,10 +58,16 @@ EOF
 
 api="repos/$GH_REPO/releases"
 stable=$(gh api "$api/latest" --jq .tag_name)
-[[ -z $(gh api "repos/$GH_REPO/git/matching-refs/tags/$BETA_TAG" --jq '.[].ref') ]]
-gh release create "$BETA_TAG" --draft --prerelease --target "$GITHUB_SHA" \
-  --title "$title" --notes-file notes.md "${assets[@]}"
-rid=$(gh release view "$BETA_TAG" --json databaseId --jq .databaseId)
+bash ../scripts/ci/check-beta-tag.sh
+rid=$(gh api -X POST "$api" -f tag_name="$BETA_TAG" -f target_commitish="$GITHUB_SHA" \
+  -f name="$title" -F body=@notes.md -F draft=true -F prerelease=true -f make_latest=false --jq .id)
+[[ "$rid" =~ ^[1-9][0-9]*$ ]]
+echo "Beta draft ID $rid"
+for file in "${assets[@]}"; do
+  curl --fail-with-body --silent --show-error -H "Authorization: Bearer $GH_TOKEN" \
+    -H "Content-Type: application/octet-stream" --data-binary "@$file" \
+    "https://uploads.github.com/$api/$rid/assets?name=$file" | jq -e '.state == "uploaded"' >/dev/null
+done
 gh api "$api/$rid" > draft.json
 [[ $(jq -r '.draft and .prerelease and (.target_commitish == env.GITHUB_SHA) and (.tag_name == env.BETA_TAG)' draft.json) == true ]]
 sha256sum "${assets[@]}" | LC_ALL=C sort > expected.txt
