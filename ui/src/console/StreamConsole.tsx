@@ -8,7 +8,8 @@ import { isTurnRunning } from "./types";
 
 export interface StreamConsoleProps {
   drafts: Map<string, string>;
-  onPasteLive: (text: string, start: string) => void;
+  inert: boolean;
+  onPasteLive: (text: string, start: string | null) => void;
   session: SessionInfo;
   blocks: BlockInfo[];
   cwd: string | null;
@@ -33,6 +34,7 @@ export interface StreamConsoleProps {
  *   a TUI enters DEC 1049 alternate screen (Claude Code, Codex CLI, vim, htop, less).
  */
 export function StreamConsole({
+  inert,
   drafts,
   onPasteLive,
   session,
@@ -51,6 +53,16 @@ export function StreamConsole({
 }: StreamConsoleProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const [atBottom, setAtBottom] = useState(true);
+  const pinToBottom = useRef<() => void>(() => {});
+  const turnKeys = useMemo(() => {
+    const seen = new Map<string, number>();
+    return blocks.map(b => {
+      const id = b.exec_id ?? JSON.stringify([b.start, b.command]);
+      const occurrence = seen.get(id) ?? 0;
+      seen.set(id, occurrence + 1);
+      return id + ":" + occurrence;
+    });
+  }, [blocks]);
 
   const connected = session.state === "Connected" || session.state === "Reconfirming";
   const running = useMemo(
@@ -79,13 +91,19 @@ export function StreamConsole({
       list.scrollTop = list.scrollHeight;
       lastTop = list.scrollTop;
     };
-    setAtBottom(true);
-    follow();
+    pinToBottom.current = () => {
+      pinned = true;
+      lastTop = 0;
+      setAtBottom(true);
+      follow();
+    };
+    pinToBottom.current();
     list.addEventListener("scroll", onScroll);
     const observer = new ResizeObserver(follow);
     observer.observe(list);
     if (list.firstElementChild) observer.observe(list.firstElementChild);
     return () => {
+      pinToBottom.current = () => {};
       observer.disconnect();
       list.removeEventListener("scroll", onScroll);
     };
@@ -98,6 +116,7 @@ export function StreamConsole({
 
   return (
     <section
+      inert={inert}
       className={"sc-root" + (!connected ? " sc-dimmed" : "")}
       data-testid="stream-console"
       aria-label={t("流式命令终端")}
@@ -139,7 +158,7 @@ export function StreamConsole({
           ) : (
             <TurnWindow>{blocks.map((b, i) => (
               <TurnCard
-                key={`${i}-${b.start ?? "s"}-${b.command.slice(0, 24)}`}
+                key={turnKeys[i]}
                 block={b}
                 index={i}
                 cwd={cwd}
@@ -158,12 +177,7 @@ export function StreamConsole({
         <button
           type="button"
           className="sc-scroll-bottom"
-          onClick={() => {
-            if (listRef.current) {
-              listRef.current.scrollTop = listRef.current.scrollHeight;
-              setAtBottom(true);
-            }
-          }}
+          onClick={() => pinToBottom.current()}
         >
           ↓ {t("回到底部")}
         </button>

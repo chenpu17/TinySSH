@@ -252,6 +252,7 @@ type PendingKey = {
   resolve: (ok: boolean) => void;
 };
 
+const demoBlocksEpoch = Date.now();
 const demoState = {
   // 便携自更新轮：`?autoupdater` 场景旗标（见下方设置块）
   autoupdaterFake: false,
@@ -1694,8 +1695,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     case "read_blocks": {
       const sid = args?.sid as string;
       if (!demoState.sessions.some((x) => x.id === sid)) throw apiError("session_not_found", "SessionNotFound（演示）");
-      const now = Date.now();
-      const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
+      const iso = (msAgo: number) => new Date(demoBlocksEpoch - msAgo).toISOString();
       const blk = (
         command: string, exit_code: number | null, source: string, startMs: number, durMs: number,
         exec_id: string | null = null, output = "", output_truncated = false, output_ansi?: string,
@@ -2766,7 +2766,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         remote_home: "/home/dev",
         supported: true,
         installed,
-        installed_version: installed ? "tinyssh-sessiond 2.0.0" : null,
+        installed_version: installed ? `tinyssh-sessiond ${pkgVersion}` : null,
         install_dir: "/home/dev/.tinyssh/sessiond",
         detail: null,
       };
@@ -2778,7 +2778,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       if (s.kind !== "ssh") throw apiError("invalid_input", "仅 SSH 会话支持部署远端持久会话助手");
       demoState.settings.set(`v2.persistent.demoInstalled:${s.host_id}`, "1");
       return {
-        version: "2.0.0",
+        version: pkgVersion,
         target_triple: "linux-x86_64-musl",
         remote_binary_path: "/home/dev/.tinyssh/sessiond/versions/2.0.0/linux-x86_64-musl/tinyssh-sessiond",
         current_symlink_path: "/home/dev/.tinyssh/sessiond/current",

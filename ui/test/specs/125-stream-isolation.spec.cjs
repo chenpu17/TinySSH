@@ -54,6 +54,7 @@ module.exports = {
     };
     await paste();
     await page.getByTestId("paste-dialog-title").waitFor();
+    ck.check("确认粘贴期间流式输入不可交互", await page.getByTestId("stream-console").evaluate(el => el.inert));
     ck.check("运行态粘贴先确认且敏感正文不预览", !(await page.evaluate(seen)) &&
       !(await page.locator(".paste-dialog").innerText()).includes("STREAM_MARKER"));
     await page.keyboard.press("Escape");

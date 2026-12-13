@@ -1,10 +1,11 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
 
 // 每个历史回合只保留一个占位元素。观察器共享一个滚动容器，测过的高度用于反向滚动。
-export function TurnWindow({ children }: { children: ReactNode[] }) {
+export function TurnWindow({ children }: { children: ReactElement[] }) {
   const list = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState<Set<number>>(() => new Set());
   const count = children.length;
+  const keys = JSON.stringify(children.map(child => child.key));
   useLayoutEffect(() => {
     const parent = list.current!;
     const root = parent.closest(".sc-feed");
@@ -19,8 +20,10 @@ export function TurnWindow({ children }: { children: ReactNode[] }) {
         changes.push([Number(row.dataset.index), isIntersecting]);
       }
       setVisible(prev => {
-        const next = new Set(prev);
+        let next = prev;
         for (const [index, show] of changes) {
+          if (next.has(index) === show) continue;
+          if (next === prev) next = new Set(prev);
           if (show) next.add(index);
           else next.delete(index);
         }
@@ -29,11 +32,11 @@ export function TurnWindow({ children }: { children: ReactNode[] }) {
     }, { root, rootMargin: "720px 0px" });
     for (const row of parent.children) observer.observe(row);
     return () => observer.disconnect();
-  }, [count]);
+  }, [keys]);
   return (
     <div ref={list} className="sc-window">
       {children.map((child, index) => (
-        <div className="sc-slot" key={index} data-index={index}>
+        <div className="sc-slot" key={child.key} data-index={index}>
           {visible.has(index) || index >= count - 3 ? child : null}
         </div>
       ))}

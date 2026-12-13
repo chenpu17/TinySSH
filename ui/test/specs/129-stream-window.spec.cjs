@@ -24,6 +24,11 @@ module.exports = {
     ck.check("滚到最早记录只渲染局部", await cards.count() < 60);
     await page.locator(".sc-scroll-bottom").click();
     await page.waitForFunction(() => document.querySelector(".sc-feed").scrollTop > 1000);
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".sc-feed");
+      return el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
+    }, null, { timeout: 3000 });
+    ck.check("占位行展开后仍贴底", await feed.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight <= 1));
     const alternate = enable => page.evaluate(on => new Promise(resolve => {
       window.__t_terms.get("s-demo-0001").write(on ? "\x1b[?1049h" : "\x1b[?1049l", resolve);
     }), enable);

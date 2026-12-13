@@ -727,6 +727,10 @@
 /* 墨水屏没有明度与阴影余量，设置分组与未选主题仍用实线边界。 */
 :root[data-theme="eink"] .set-card,
 :root[data-theme="eink"] .ts-themes .ts-opt:not(.ts-active) { border-color: var(--border); }
+:root[data-theme="eink"] :is(.st-modes button[aria-pressed="true"], .ts-appearance button.ts-active) {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
 /* 工具栏静默钮开合态（按钮美化轮）：常规族靠 accent 软底 + 内描边阴影标示，eink 下阴影
    被上一条铲平、软底在灰阶屏上偏淡——补一道墨色实线描边（层次靠实线，同族惯例） */
 :root[data-theme="eink"] :is(.session-toolbar, .session-toolbar > .st-tools, .tabbar-row, .tabbar-row > .st-tools, .tp-head) > button.ghost:is(.ts-open, [aria-pressed="true"], [aria-expanded="true"]),

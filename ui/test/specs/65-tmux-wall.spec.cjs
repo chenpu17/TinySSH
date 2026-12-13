@@ -119,6 +119,8 @@ module.exports = {
     ck.check("大屏展开（覆盖层在位，头副行带主机名与数量）",
       await openWall(page, 3)
       && await poll(page, () => (document.querySelector('[data-testid="tmux-wall"] .tw-sub')?.textContent ?? "").includes("· 3"), null, 2000), "");
+    ck.check("大屏展开时标签栏隐藏且不接收输入", await page.locator(".tabbar-row")
+      .evaluate(el => el.inert && getComputedStyle(el).visibility === "hidden"));
     ck.check("网格规格：3 会话自适应 2×2（≤4 走 2 列）", (await gridCols(page)).includes("repeat(2"), await gridCols(page));
     await page.waitForTimeout(400);
 

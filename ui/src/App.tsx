@@ -1624,7 +1624,7 @@ export default function App() {
 
   const { activeConsoleMode, streamAltScreen, streamDrafts, marked, blocksActivityRef,
     blocksList, blocksBusy, blocksErr, loadBlocks, toggleConsoleMode, switchClassic,
-  } = useSessionConsole(sid, sessions, termsRef, rightPanel === "blocks", pushToast);
+  } = useSessionConsole(sid, sessions, termsRef, rightPanel === "blocks", !!splitPanes, pushToast);
   // 2.0 远端存活持久会话稳定身份清单（仅稳定 RemoteSessionRef，绝不含 lease/token）
   const [persistentRefs, setPersistentRefs] = useState<RemoteSessionRef[]>([]);
   const [persistentModal, setPersistentModal] = useState<{
@@ -9674,7 +9674,7 @@ export default function App() {
           </div>
         )}
         <div className={"tabbar-row" + (focusMode && zenStripAuto && zenPin ? " zen-pin" : "")}
-          inert={monitorOpen} data-tauri-drag-region>
+          inert={monitorOpen || !!tmuxWallSid} data-tauri-drag-region>
           {/* 移动端紧凑标签切换（GitHub #45）：桌面式标签按钮行在手机上白占一整行，
               收成一颗「当前会话 + 数量」下拉；长按/右键出会话菜单（重命名/分屏/关闭），
               重命名输入框就地渲染在这颗钮的位置（原行内输入框随标签条一起隐藏）。 */}
@@ -10482,6 +10482,7 @@ export default function App() {
           {current && !splitPanes && activeConsoleMode === "stream" && (
             <StreamConsole
               key={current.id}
+              inert={modal}
               drafts={streamDrafts.current}
               session={current}
               blocks={blocksList}
@@ -10496,6 +10497,7 @@ export default function App() {
               onPasteLive={(text, start) => {
                 const term = termsRef.current.get(current.id)?.term;
                 if (term && start) pasteTextIntoRef.current(term, current.id, text, undefined, start);
+                else pushToast("err", t("粘贴检查失败，未发送"));
               }}
               onCopyText={(text, label) => {
                 void copyBlock(text, label);
@@ -10532,7 +10534,7 @@ export default function App() {
             <PersistentInstallCard
               hostName={persistentModal.hostName}
               targetArch={persistentModal.targetArch}
-              version={appVersion ?? "2.0.0-beta.1"}
+              version={appVersion ?? APP_VERSION}
               sizeLabel="~1.9 MiB"
               installed={persistentModal.installed}
               supported={persistentModal.supported}

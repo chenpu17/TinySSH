@@ -6,6 +6,8 @@ module.exports = {
     const tab = page.locator(".tab").filter({ hasText: "prod-1" }).first();
     await tab.click();
     const active = await tab.getAttribute("data-sid");
+    await page.getByTestId("console-mode-toggle").click();
+    await page.getByTestId("stream-composer-input").waitFor();
     await page.locator('.session-toolbar button[title^="分屏"]').click();
     await page.getByTestId("split-dir-lr").click();
     await page.locator(".split-menu .sm-item").filter({ hasText: "staging-1" }).click();
@@ -13,6 +15,19 @@ module.exports = {
       [...document.querySelectorAll(".pane-left, .pane-right, .pane-top, .pane-bottom")]
         .map(el => el.dataset.sid).sort().join("|"));
     await page.locator(".pane-div.div-lr").waitFor();
+    await page.locator(".pane-left").first().click();
+    ck.check("分屏暂停流式回合读取", await page.evaluate(async () => {
+      const read = Storage.prototype.getItem;
+      let polls = 0;
+      Storage.prototype.getItem = function(key) {
+        if (key.startsWith("ui.v2.blocksExtra:")) polls++;
+        return read.call(this, key);
+      };
+      try {
+        await new Promise(resolve => setTimeout(resolve, 1750));
+        return !document.querySelector(".sc-root") && polls === 0;
+      } finally { Storage.prototype.getItem = read; }
+    }));
     const original = await split();
     const rotate = page.getByTestId("split-rotate");
     await rotate.click();

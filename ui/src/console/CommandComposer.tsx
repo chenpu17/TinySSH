@@ -5,7 +5,7 @@ import { t } from "../i18n";
 export interface CommandComposerProps {
   sessionId: string;
   drafts: Map<string, string>;
-  onPasteLive: (text: string, start: string) => void;
+  onPasteLive: (text: string, start: string | null) => void;
   hostName: string;
   cwd: string | null;
   connected: boolean;
@@ -237,7 +237,7 @@ export function CommandComposer({
           if (text) {
             e.preventDefault();
             e.stopPropagation();
-            if (runningStartedAt) onPasteLive(text, runningStartedAt);
+            onPasteLive(text, runningStartedAt);
           }
         }}
         onKeyDown={(e) => {

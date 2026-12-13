@@ -19,15 +19,15 @@ function useAlternateScreen(term?: Terminal) {
 
 export function useSessionConsole(
   sid: string | null, sessions: SessionInfo[], terms: TerminalMap,
-  blocksOpen: boolean, toast: (kind: "info" | "err", message: string) => void,
+  blocksOpen: boolean, splitActive: boolean, toast: (kind: "info" | "err", message: string) => void,
 ) {
   const [modes, setModes] = useState<Record<string, ConsoleViewMode>>({});
   const activeConsoleMode = (sid && modes[sid]) || "classic";
-  const stream = activeConsoleMode === "stream";
+  const stream = !splitActive && activeConsoleMode === "stream";
   const terminal = sid ? terms.current.get(sid)?.term : undefined;
   const streamAltScreen = useAlternateScreen(stream ? terminal : undefined);
   useLayoutEffect(() => {
-    if (!streamAltScreen || !terminal) return;
+    if (!streamAltScreen || !terminal || terminal.element?.closest("[inert]")) return;
     const active = document.activeElement;
     if (active === document.body || active?.matches(".st-modes button")) {
       terminal.focus();
@@ -40,6 +40,7 @@ export function useSessionConsole(
   const [blocksErr, setError] = useState<string | null>(null);
   const blocksList = page && page.sid === sid ? page.rows : [];
   const request = useRef(0);
+  const pendingEnter = useRef(false);
 
   useEffect(() => {
     const live = new Set(sessions.map(s => s.id));
@@ -51,20 +52,23 @@ export function useSessionConsole(
   useLayoutEffect(() => {
     setBusy(false);
     setError(null);
-    return () => { request.current++; };
-  }, [sid]);
+    return () => { request.current++; pendingEnter.current = false; };
+  }, [sid, splitActive]);
 
   const switchClassic = useCallback(() => {
     if (!sid) return;
     request.current++;
+    pendingEnter.current = false;
     setBusy(false);
     setModes(prev => ({ ...prev, [sid]: "classic" }));
     terms.current.get(sid)?.term.focus();
   }, [sid, terms]);
 
   // 旧请求迟到（包括 A → B → A）不能覆盖新的回合或重新拉起已经退出的输入框。
-  const loadBlocks = useCallback(async (enter = false) => {
-    if (!sid) return;
+  const loadBlocks = useCallback(async (requested = false) => {
+    if (!sid || (requested && splitActive)) return;
+    if (requested) pendingEnter.current = true;
+    const enter = pendingEnter.current;
     const id = ++request.current;
     const term = terms.current.get(sid)?.term;
     setBusy(true);
@@ -90,9 +94,12 @@ export function useSessionConsole(
         toast("err", t("读取命令回合失败，已切回经典终端"));
       }
     } finally {
-      if (id === request.current) setBusy(false);
+      if (id === request.current) {
+        pendingEnter.current = false;
+        setBusy(false);
+      }
     }
-  }, [sid, stream, terms, switchClassic, toast]);
+  }, [sid, stream, terms, switchClassic, toast, splitActive]);
 
   const toggleConsoleMode = useCallback(() => {
     if (stream) switchClassic();
