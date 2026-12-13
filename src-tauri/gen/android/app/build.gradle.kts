@@ -46,6 +46,12 @@ android {
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        // 2.0 测试包可由正式版 (2000000) 覆盖安装，保留原有签名和应用 ID。
+        val betaVersion = System.getenv("TINYSSH_ANDROID_BETA_VERSION") ?: versionName.orEmpty()
+        Regex("""2\.0\.0-beta\.([1-9]\d{0,2})""").matchEntire(betaVersion)?.let {
+            versionName = betaVersion
+            versionCode = 1999000 + it.groupValues[1].toInt()
+        }
     }
     // release 签名：四项材料齐全才创建 signingConfig；缺任一项则不建，Gradle 会产
     // app-universal-release-unsigned.apk（装不上），CI 的 apksigner 断言负责报红。

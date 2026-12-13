@@ -1,5 +1,5 @@
-import { createHash, createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -41,5 +41,27 @@ export function processBundle(mode, dir, env) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  processBundle(process.argv[2], process.argv[3], process.env);
+// Beta 的签名私钥仅在本进程使用，构建与复核作业只得到公钥。
+export function signBeta(dir, env) {
+  const version = JSON.parse(readFileSync(new URL("../../ui/package.json", import.meta.url))).version;
+  if (!/^2\.0\.0-beta\.[1-9]\d{0,2}$/.test(version) || env.VER !== version)
+    throw Error("Expected matching 2.0 beta version");
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const trust = {
+    TINYSSH_SESSIOND_KEY_ID: "tinyssh-sessiond-" + version + "-" + env.GITHUB_RUN_NUMBER,
+    TINYSSH_SESSIOND_PUBKEY_HEX: Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("hex"),
+  };
+  processBundle("sign", dir, {
+    ...env, ...trust, TINYSSH_SESSIOND_SIGNING_KEY: privateKey.export({ type: "pkcs8", format: "pem" }),
+  });
+  return trust;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [, , mode, dir] = process.argv;
+  if (mode === "sign-beta") {
+    const trust = signBeta(dir, process.env);
+    for (const [name, value] of Object.entries(trust))
+      appendFileSync(process.env.GITHUB_OUTPUT, name + "=" + value + "\n");
+  } else processBundle(mode, dir, process.env);
+}

@@ -10532,7 +10532,7 @@ export default function App() {
             <PersistentInstallCard
               hostName={persistentModal.hostName}
               targetArch={persistentModal.targetArch}
-              version="2.0.0"
+              version={appVersion ?? "2.0.0-beta.1"}
               sizeLabel="~1.9 MiB"
               installed={persistentModal.installed}
               supported={persistentModal.supported}

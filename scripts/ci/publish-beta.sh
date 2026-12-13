@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# 只发布本次构建的 Beta。上传中断时保留草稿，绝不覆盖已发布的版本。
+set -euo pipefail
+ver=$(node -p 'require("./ui/package.json").version')
+[[ $ver =~ ^2\.0\.0-beta\.([1-9][0-9]{0,2})$ ]]
+number=${BASH_REMATCH[1]}
+[[ $BETA_TAG == "v$ver" && $GITHUB_REF == refs/heads/feat/v2.0 ]]
+[[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+cd rel
+assets=(
+  "TinySSH_${ver}_windows_x64_portable.exe"
+  "tinyssh-cli_${ver}_windows_x64.exe"
+  "TinySSH_${ver}_linux_amd64.deb"
+  "TinySSH_${ver}_linux_amd64.tar.gz"
+  "TinySSH_${ver}_android_arm64.apk"
+)
+for arch in arm64 x86_64; do
+  assets+=("TinySSH_${ver}_macos_${arch}.app.zip" "TinySSH_${ver}_macos_${arch}.dmg"
+    "tinyssh-cli_${ver}_macos_${arch}.tar.gz")
+done
+for arch in x86_64 aarch64; do
+  tool="tinyssh-sessiond_${ver}_linux_${arch}_musl"
+  assets+=("$tool" "$tool.manifest.json" "$tool.manifest.json.sig")
+done
+for file in "${assets[@]}"; do
+  [[ -s "$file" ]] || { echo "Missing $file" >&2; exit 1; }
+done
+sha256sum "${assets[@]}" > SHA256SUMS.txt
+assets+=(SHA256SUMS.txt)
+title="TinySSH 2.0 Beta $number"
+cat > notes.md <<EOF
+**这是面向试用和反馈的预发布版。** 建议先备份主机、凭据和工作区数据。Beta 不通过稳定版自动更新分发，请手动下载。
+
+### 重点体验
+
+- 桌面工作区重新设计，改进分屏、会话标签、命令面板、字体和主题。
+- 流式终端按命令分组显示输出。进入 Vim 等全屏程序时自动交还终端，缺少命令标记时保留经典视图。
+- 可选的 Linux 持久会话支持断线接回和远端快照。远端助手需明确授权安装，使用本版客户端内置的公钥验签。
+
+### 下载
+
+| 平台 | 推荐文件 |
+|---|---|
+| Windows x64 | \`TinySSH_${ver}_windows_x64_portable.exe\` |
+| macOS Apple Silicon | \`TinySSH_${ver}_macos_arm64.dmg\` |
+| macOS Intel | \`TinySSH_${ver}_macos_x86_64.dmg\` |
+| Linux amd64 | \`TinySSH_${ver}_linux_amd64.deb\` 或 tar.gz |
+| Android arm64 | \`TinySSH_${ver}_android_arm64.apk\` |
+
+### 安装与已知限制
+
+- Windows 便携版未做代码签名，可能触发 SmartScreen。macOS 使用本机临时签名，未经 Apple 公证。校验文件请参照 SHA256SUMS.txt。
+- Android APK 使用原应用 ID 和发布签名，安装会覆盖现有版本。降级可能需要卸载并清除数据，建议使用测试设备。
+- 24 小时和 168 小时长稳验证尚未完成。持久会话受远端账户和系统进程回收策略影响，请保留重要任务的独立备份。
+
+构建提交 \`${GITHUB_SHA}\` · [反馈问题](https://github.com/${GH_REPO}/issues)
+EOF
+
+api="repos/$GH_REPO/releases"
+stable=$(gh api "$api/latest" --jq .tag_name)
+[[ -z $(gh api "repos/$GH_REPO/git/matching-refs/tags/$BETA_TAG" --jq '.[].ref') ]]
+gh release create "$BETA_TAG" --draft --prerelease --target "$GITHUB_SHA" \
+  --title "$title" --notes-file notes.md "${assets[@]}"
+rid=$(gh release view "$BETA_TAG" --json databaseId --jq .databaseId)
+gh api "$api/$rid" > draft.json
+[[ $(jq -r '.draft and .prerelease and (.target_commitish == env.GITHUB_SHA) and (.tag_name == env.BETA_TAG)' draft.json) == true ]]
+sha256sum "${assets[@]}" | LC_ALL=C sort > expected.txt
+jq -r '.assets[] | [(.digest | ltrimstr("sha256:")), .name] | join("  ")' draft.json | LC_ALL=C sort > actual.txt
+diff -u expected.txt actual.txt
+gh api -X PATCH "$api/$rid" -F draft=false -F prerelease=true -f make_latest=false --jq .html_url
+[[ $(gh api "$api/latest" --jq .tag_name) == "$stable" ]]

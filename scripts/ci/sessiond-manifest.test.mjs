@@ -4,7 +4,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { processBundle } from "./sessiond-manifest.mjs";
+import { processBundle, signBeta } from "./sessiond-manifest.mjs";
 
 test("sessiond release requires both artifacts and matching pinned signatures", t => {
   const dir = mkdtempSync(join(tmpdir(), "tinyssh-manifest-"));
@@ -33,4 +33,11 @@ test("sessiond release requires both artifacts and matching pinned signatures", 
   writeFileSync(arm, "test-arm");
   writeFileSync(arm + ".manifest.json.sig", Buffer.alloc(64));
   assert.throws(() => processBundle("verify", dir, env));
+  assert.throws(() => signBeta(dir, { ...env, VER: "2.0.0" }));
+  if (version.includes("-beta.")) {
+    const trust = signBeta(dir, { ...env, VER: version });
+    assert.deepEqual(Object.keys(trust).sort(), ["TINYSSH_SESSIOND_KEY_ID", "TINYSSH_SESSIOND_PUBKEY_HEX"]);
+    processBundle("verify", dir, { ...env, ...trust });
+    assert.throws(() => processBundle("verify", dir, env));
+  }
 });
