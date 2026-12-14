@@ -212,6 +212,14 @@ pub trait ChannelHandle: Send + Sync {
         false
     }
 
+    fn persistent_read_only(&self) -> bool {
+        false
+    }
+
+    async fn verify_persistent_writer(&self) -> Result<()> {
+        Err(crate::Error::Unsupported("无持久会话写入权".into()))
+    }
+
     /// 2.0 原生持久会话最近一次接入/重连的诚实恢复质量报告。
     fn persistent_resume_report(&self) -> Option<crate::PersistentResumeReport> {
         None

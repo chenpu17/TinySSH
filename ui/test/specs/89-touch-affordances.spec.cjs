@@ -3,10 +3,10 @@
 // 终端「回到底部」浮钮都只在 :hover 显形——横屏后入口凭空消失。本 spec 在 1440 宽度
 // 下只模拟主指针为触屏，钉住 `@media (hover: none)` 兜底：三类入口无需悬停即可见、可点。
 const connectLocal = async (page) => {
-  const card = await page.$('.host-card:has(.host-name:text-is("本机"))');
+  const card = page.locator('.host-card:has(.host-name:text-is("本机"))');
   await card.hover();
   await page.waitForTimeout(200);
-  await (await card.$('button[title^="连接"]')).click();
+  await card.locator('button[title^="连接"]').click();
   await page.waitForTimeout(1300);
 };
 

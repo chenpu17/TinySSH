@@ -27,6 +27,11 @@ module.exports = {
       await selected.locator(".palette-hint mark").textContent() === address);
     await input.fill("prod-1 ops");
     ck.check("主机名与用户名组合过滤", (await selected.textContent()).includes(address));
+    ck.eq("标题和地址分别高亮命中的关键词", (await selected.locator("mark").allTextContents()).join(" "), "prod-1 ops");
+    ck.eq("连接结果与左侧主机使用同一标记", await selected.locator(".host-symbol").getAttribute("data-tone"),
+      await host.locator(".host-symbol").getAttribute("data-tone"));
+    await input.fill("10.0.0.11 [");
+    ck.check("正则特殊字符按原文检索", await page.locator(".palette-item").count() === 0);
     await page.locator(".palette-search button").click();
     ck.check("清空后仍能继续输入", await input.evaluate(el => document.activeElement === el && !el.value));
     await input.press("Tab");

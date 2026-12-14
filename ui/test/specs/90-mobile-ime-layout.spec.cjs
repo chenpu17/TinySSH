@@ -5,10 +5,10 @@
 // 同组还钉住：移动端 DOM 层禁系统选词（长按终端时系统 Copy/Share/Select all/Read aloud
 // 菜单会与我们的选区浮条同屏重叠），输入框仍可选中。
 const connectLocal = async (page) => {
-  const card = await page.$('.host-card:has(.host-name:text-is("本机"))');
+  const card = page.locator('.host-card:has(.host-name:text-is("本机"))');
   await card.hover();
   await page.waitForTimeout(200);
-  await (await card.$('button[title^="连接"]')).click();
+  await card.locator('button[title^="连接"]').click();
   await page.waitForTimeout(1300);
 };
 

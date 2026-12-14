@@ -23,6 +23,8 @@ pub(crate) const MAX_ENTRY_BYTES: usize = 256 * 1024;
 /// 一个会话的现场快照条目（主机身份 + 屏幕检查点）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestoreEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent: Option<[String; 2]>,
     pub host_id: String,
     /// 快照时刻（RFC3339）：恢复按钮 tooltip 与恢复后公告行引用。
     pub saved_at: String,
@@ -111,6 +113,10 @@ impl SessionManager {
                 (None, Vec::new())
             };
             entries.push(RestoreEntry {
+                persistent: h
+                    .channel
+                    .persistent_resume_report()
+                    .map(|r| [r.session_id, r.session_epoch]),
                 host_id: h.host.id.clone(),
                 saved_at: chrono::Utc::now().to_rfc3339(),
                 tmux_session,

@@ -60,6 +60,7 @@ const activateTab = async (page, label) => {
 };
 
 module.exports = {
+  legacyTmux: true,
   title: "表单反馈与提示层级：字段错误态/Toast 配色/行内辅助动作/次级动作",
   async run({ page, ck }) {
     await page.waitForTimeout(1000);

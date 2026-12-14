@@ -189,7 +189,17 @@ function demoTmuxUserTakesOver(s: DemoSession) {
   s.tmux_bound = null;
 }
 
+// Keep the simulated daemon independent from the UI's recent-session cache across reloads.
+const demoRemoteSessions = new Map<string, import("./adapter/wire").RemoteSessionRef>();
+try {
+  const entries = JSON.parse(sessionStorage.getItem("demo.sessiond") || "[]");
+  for (const item of entries) demoRemoteSessions.set(item.session_id, item);
+} catch { /* private storage */ }
+function saveDemoRemoteSessions() {
+  try { sessionStorage.setItem("demo.sessiond", JSON.stringify([...demoRemoteSessions.values()])); } catch { /* memory only */ }
+}
 type DemoSession = {
+  persistent?: [string, string];
   id: string; host_id: string; host_name: string; kind: string;
   state: string;
   created_at: string;
@@ -442,6 +452,9 @@ function demoSftpBaseTree(): Record<string, DemoEnt[]> {
     f("app.yml", 640, 1790908800),
   ];
   return {
+    "/": [d("root"), d("var")],
+    "/var": [d("log"), d("private")],
+    "/var/log": [d("nginx")],
     // /var/log/nginx = demo 简报 cwd（session_brief），浏览器首载即有内容
     "/var/log/nginx": nginx,
     "/var/log/nginx/archive": [
@@ -816,6 +829,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         // 十八轮：会话日志态随列表下发（真实核心 SessionInfo.logging 同语义）
         logging: !!s.logging,
         // tmux 联动：SSH 会话下发最近探测状态（None=local/未探测，同真实口径）
+        persistent: s.persistent,
         tmux: s.kind === "ssh" ? (s.tmux ?? null) : null,
         // tmux 联动二：此刻接着的会话名（事实记录；Agent 分窗提示行据它显示）
         tmux_attached: s.kind === "ssh" ? (s.tmux_attached ?? null) : null,
@@ -2757,7 +2771,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       if (!s) throw apiError("session_not_found", "会话不存在（演示）");
       if (s.kind !== "ssh") throw apiError("invalid_input", "仅 SSH 会话支持远端持久会话探测");
       const installedKey = `v2.persistent.demoInstalled:${s.host_id}`;
-      const installed = demoState.settings.get(installedKey) === "1";
+      const installed = demoState.settings.get(installedKey) === "1" || [...demoRemoteSessions.values()].some(x => x.host_id === s.host_id);
       return {
         target_os: "linux",
         target_arch: "x86_64",
@@ -2786,14 +2800,30 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         size_bytes: 2_041_416,
       };
     }
+    case "list_remote_sessions":
+      return [...demoRemoteSessions.values()].filter(x => x.host_id === args?.hostId);
+    case "terminate_attached_session": {
+      const s = demoState.sessions.find(x => x.id === args?.sid);
+      if (!s?.persistent || s.persistent[0] !== args?.remoteId || s.persistent[1] !== args?.epoch)
+        throw apiError("session_not_found", "会话不存在（演示）");
+      demoRemoteSessions.delete(s.persistent[0]);
+      saveDemoRemoteSessions();
+      return;
+    }
     case "open_persistent_session": {
       const hostId = args?.hostId as string;
       const host = demoState.hosts.find((h) => h.id === hostId);
       if (!host) throw apiError("session_not_found", "主机不存在（演示）");
-      const remoteSid = (args?.remoteSessionId as string | undefined) || "a1b2c3d4e5f60718293a4b5c6d7e8f90";
-      const remoteEpoch = (args?.remoteSessionEpoch as string | undefined) || "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+      const remoteSid = (args?.remoteSessionId as string | undefined) || crypto.randomUUID().replaceAll("-", "");
+      const remoteEpoch = (args?.remoteSessionEpoch as string | undefined) || crypto.randomUUID().replaceAll("-", "");
       const label = (args?.sessionName as string | undefined) || host.name;
+      if (args?.remoteSessionId) {
+        const existing = demoRemoteSessions.get(remoteSid);
+        if (!existing || existing.session_epoch !== remoteEpoch || existing.host_id !== hostId)
+          throw apiError("session_not_found", "远端会话不存在");
+      }
       const newSid = await invoke("create_session", { hostId }) as string;
+      demoState.sessions.find(x => x.id === newSid)!.persistent = [remoteSid, remoteEpoch];
       const isReattach = Boolean(args?.remoteSessionId);
       // Record ref in demo settings
       const raw = demoState.settings.get("v2.persistent.refs");
@@ -2810,6 +2840,8 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         last_cursor_event: 42,
         last_cursor_byte: 4096,
       };
+      demoRemoteSessions.set(remoteSid, item);
+      saveDemoRemoteSessions();
       list = [item, ...list.filter((r) => !(r.host_id === hostId && r.session_id === remoteSid))].slice(0, 64);
       demoState.settings.set("v2.persistent.refs", JSON.stringify(list));
       return {

@@ -60,12 +60,26 @@ module.exports = {
         geometry.gap >= 0 && geometry.right >= 0 && geometry.tabs >= 120 && geometry.draggable &&
           (platform === "mac" ? geometry.left >= 84 : geometry.edge === 960), JSON.stringify(geometry));
     }
+    for (const [width, height, density] of [[1440, 900, "comfortable"], [960, 600, "compact"]]) {
+      await page.evaluate(d => { document.documentElement.dataset.density = d; }, density);
+      await page.setViewportSize({ width, height });
+      ck.check(`Windows ${width}：窗口按钮一直可点到屏幕顶边`, await page.evaluate(() =>
+        document.elementFromPoint(innerWidth - 1, 0)?.closest(".wc-btn") === document.querySelector(".wc-btn:last-child")));
+    }
 
     await page.getByTestId("rail-settings").click();
     const tiles = page.locator(".ts-themes .ts-opt");
     await tiles.first().waitFor();
     ck.check("英文大字号下深浅预览与主题名称完整", await tiles.evaluateAll(items =>
       items.every(el => el.querySelectorAll(".ts-swatch svg").length === 2 && el.scrollWidth <= el.clientWidth + 1)));
+    await tiles.first().focus();
+    await page.keyboard.press("ArrowDown");
+    ck.check("方向键随网格换行，不提前应用配色", await tiles.evaluateAll(items => {
+      const next = items.find(item => item.offsetTop > items[0].offsetTop);
+      return document.activeElement === next && items[0].getAttribute("aria-pressed") === "true";
+    }));
+    await page.keyboard.press("Home");
+    ck.check("Home 回到首个主题", await tiles.first().evaluate(el => document.activeElement === el));
     const choose = id => page.getByTestId("chrome-palette-" + id).click();
     const switching = () => page.evaluate(() => document.documentElement.classList.contains("theme-switching"));
     await choose("sage");

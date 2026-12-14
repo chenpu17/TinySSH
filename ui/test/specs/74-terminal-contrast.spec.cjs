@@ -16,6 +16,7 @@ const clickTab = async (page, label) => {
 };
 
 module.exports = {
+  legacyTmux: true,
   title: "终端对比度兜底：tmux/彩色底 TUI 的最小对比度，自绘格子焦点与死格配色",
   async run({ page, ck }) {
     await page.waitForTimeout(1200);

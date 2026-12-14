@@ -78,6 +78,7 @@ const CHROMATIC = [
 const C_BASE = 0.12;
 const FAMILY = {
   graphite: {},
+  carbon: { cM: 0.9 },
   // 暖烬：暖相微聚（绿→橄榄、品红→玫瑰），冷档降饱和让位陶土橙
   ember: { dH: { red: -5, green: -12, yellow: -5, blue: 5, magenta: 12, cyan: 5 }, cM: { red: 1.15, green: 0.88, yellow: 1.1, blue: 0.85, magenta: 0.95, cyan: 0.9 }, cBase: 0.13 },
   // 深海：蓝/青提饱和当家，红品向冷收
@@ -130,8 +131,8 @@ const { css, files: cssFiles } = readBundledStyles(CSS_ENTRY);
 const { states } = loadThemeCss(css);
 // 主题③轮：9→11 族（+霓虹/水墨）；主题⑤轮：11→15 族（+诺德/复古/东京夜/摩卡）；
 // 主题⑥轮：15→16 族（+墨水屏）；主题⑦轮：16→17 族（+护眼）；主题⑧轮：17→18 族
-// （+静林），加 graphite 双态共 36 态
-if (states.length !== 36) { console.error(`态数 ${states.length}/36 不对`); process.exit(2); }
+// （+静林），新增炭灰后共 19 族 38 态
+if (states.length !== 38) { console.error(`态数 ${states.length}/38 不对`); process.exit(2); }
 
 const out = new Map(); // stateKey → { lines, checks }
 let fail = 0;

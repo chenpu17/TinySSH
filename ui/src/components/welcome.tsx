@@ -1,14 +1,32 @@
 // 欢迎页（App.tsx 拆分⑤）：无活跃会话时的引导区——主行动钮、重连上次会话、最近连接，
 // 底部一行启动提示。从 App.tsx 原样出仓，本文件只收 props 呈现，零语义变更。
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "../adapter/bridge";
 import type { Host, RecentHost, RemoteSessionRef, RestoreEntry, SessionInfo } from "../adapter/wire";
 import { IconPlus, IconTerminal, IconImport, IconLink, IconChevronRight } from "../icons";
 import { t } from "../i18n";
 import { COPY_KEY_LABEL, FOCUS_KEY_LABEL, PASTE_KEY_LABEL, isMacPlatform } from "../actions";
 import { dateLocale, isImeComposing } from "../app-data";
 import { useLongPress } from "../touch";
+import { HostSymbol } from "./host-symbol";
+
+// 主机配置可能已经改过，只显示实际接入时的地址。
+function SessionAddress({ sid }: { sid: string }) {
+  const [address, setAddress] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    void invoke("session_detail", { sid }).then(({ username, address, port }) => {
+      if (cancelled) return;
+      const host = address.includes(":") && !address.startsWith("[") ? `[${address}]` : address;
+      setAddress(`${username}@${host}${port === 22 ? "" : ":" + port}`);
+    }).catch(() => {}); // 会话可能刚刚关闭。
+    return () => { cancelled = true; };
+  }, [sid]);
+  return <bdi className="welcome-address mono" title={address}>{address}</bdi>;
+}
 
 interface WelcomeProps {
+  desktopLayout: boolean;
   onSelectSession: (id: string) => void;
   sid: string | null;
   sessions: SessionInfo[];
@@ -43,6 +61,7 @@ interface WelcomeProps {
 }
 
 export function Welcome({
+  desktopLayout,
   onSelectSession,
   sid, sessions, hosts, lastSessionHosts, recents, recentsHidden,
   restoreEntries, onRestoreScene, onReconnectLast, hasWorkspacePanes,
@@ -233,8 +252,12 @@ export function Welcome({
           <div className="welcome-open">
             {sessions.slice(0, 3).map((s) => (
               <button className="ghost" key={s.id} title={s.host_name} onClick={() => onSelectSession(s.id)}>
-                <span className={"tab-dot " + (s.state === "Connected" ? "ok" : "warn")} />
-                <span className="mono">{s.host_name}</span><IconChevronRight size={13} />
+                {desktopLayout && <HostSymbol id={s.host_id} local={s.kind === "local"} />}
+                {!desktopLayout && <span className={"tab-dot " + (s.state === "Connected" ? "ok" : "warn")} />}
+                <span className="mono">{s.host_name}</span>
+                {desktopLayout && s.kind === "ssh" && <SessionAddress sid={s.id} />}
+                {desktopLayout && <span className={"tab-dot " + (s.state === "Connected" ? "ok" : "warn")} />}
+                <IconChevronRight size={13} />
               </button>
             ))}
           </div>

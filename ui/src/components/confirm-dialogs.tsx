@@ -6,7 +6,7 @@ import type { SessionInfo } from "../adapter/wire";
 
 // 危险动作确认 union（即 App.tsx 中 confirm state 的内联类型注解，宿主保留原注解）
 export type ConfirmState =
-  | { kind: "closeSession"; sid: string; hostName: string; paneCount: number }
+  | { kind: "closeSession"; sid: string; hostName: string; paneCount: number; persistent?: boolean; terminate?: [string, string] }
   | { kind: "deleteHost"; id: string; name: string }
   | { kind: "deleteIdentity"; id: string; label: string };
 
@@ -40,8 +40,8 @@ export function ConfirmDialogs({
             <div className="confirm-dialog" ref={closeConfirmRef} role="dialog" aria-modal="true" aria-labelledby="dlg-close-title" onClick={(e) => e.stopPropagation()}>
               {/* R23 §6.4/§342：入口统一命名「关闭会话」；影响行只说可查证的
                   （转发数），任务/传输状态未知时明确未知，不声称空闲 */}
-              <div className="hk-title" id="dlg-close-title">{t("关闭与 {0} 的会话？", confirm.hostName)}</div>
-              <div>{t("终端现场不可恢复——重连会是全新现场（记录保留）。")}</div>
+              <div className="hk-title" id="dlg-close-title">{confirm.terminate ? t("终止远端任务「{0}」？", confirm.hostName) : confirm.persistent ? t("分离「{0}」？", confirm.hostName) : t("关闭与 {0} 的会话？", confirm.hostName)}</div>
+              <div>{confirm.terminate ? t("远端进程将停止，未保存的内容可能丢失。") : confirm.persistent ? t("关闭本地标签，远端任务继续运行。") : t("终端现场不可恢复——重连会是全新现场（记录保留）。")}</div>
               <ul className="session-impact">
                 <li>{t("将受影响的转发：")}{confirmImpact ? (confirmImpact.forwards > 0 ? t("{0} 条（随会话关闭）", confirmImpact.forwards) : t("无")) : t("状态未知（查询失败）")}</li>
                 <li>{t("正在运行的任务/传输：状态未知——如有重要作业请先确认")}</li>
@@ -50,7 +50,7 @@ export function ConfirmDialogs({
                 )}
               </ul>
               <div className="hk-actions">
-                <button className="danger" disabled={confirmBusy} onClick={confirmAction}>{confirmBusy ? t("关闭中…") : t("关闭会话")}</button>
+                <button className={confirm.persistent && !confirm.terminate ? "primary" : "danger"} disabled={confirmBusy} onClick={confirmAction}>{confirmBusy ? t("关闭中…") : confirm.terminate ? t("终止远端任务") : confirm.persistent ? t("分离会话") : t("关闭会话")}</button>
                 <button className="ghost" data-autofocus disabled={confirmBusy} onClick={() => setConfirm(null)}>{t("取消")}</button>
               </div>
             </div>
@@ -68,8 +68,8 @@ export function ConfirmDialogs({
                 {t("，转发 {0} 条。", quitSummary.forwards)}
               </div>
               <div className="dim" style={{ marginTop: 6, fontSize: "calc(12px * var(--ui-font-scale))" }}>
-                {t("正在运行的命令与传输会被终止；传输处于提交中/结果待核实时不代表已全部取消。")}
-                {t("会话不跨启动保留——下次启动可在欢迎页「重连上次会话」一键恢复届时仍打开的主机。")}
+                {quitSummary.sessions.some(s => s.persistent) ? t("持久会话将分离，普通会话、传输和转发将关闭。") : t("正在运行的命令与传输会被终止；传输处于提交中/结果待核实时不代表已全部取消。")}
+                {!quitSummary.sessions.some(s => s.persistent) && t("会话不跨启动保留——下次启动可在欢迎页「重连上次会话」一键恢复届时仍打开的主机。")}
               </div>
               <div className="hk-actions">
                 <button className="danger" disabled={quitBusy} onClick={() => void confirmQuit()}>{quitBusy ? t("正在退出…") : t("结束会话并退出")}</button>

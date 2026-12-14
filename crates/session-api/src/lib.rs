@@ -585,6 +585,10 @@ pub struct TmuxWallRestoreItem {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionInfo {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub persistent_read_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent: Option<[String; 2]>,
     pub id: SessionId,
     pub host_id: HostId,
     pub host_name: String,
@@ -1713,6 +1717,8 @@ pub struct WorkspaceSplit {
 /// tmux 面板窗格。`layout` 的叶子键是 `:main` / tmux 会话名（同 `HostPaneCombo`）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspacePanel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent: Option<[String; 2]>,
     pub host_id: String,
     /// 成员自定名（同 `RestoreEntry::tab_name`）
     #[serde(default)]
@@ -2311,6 +2317,8 @@ mod wire_format_tests {
         assert_eq!(s.tab_name, None);
         assert_eq!(s.view_id, None);
         let v = serde_json::to_value(SessionInfo {
+            persistent_read_only: false,
+            persistent: None,
             tmux_bound: Some("work".into()),
             ..s
         })

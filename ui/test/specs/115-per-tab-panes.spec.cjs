@@ -119,6 +119,7 @@ const reloadAndClear = async (page) => {
 };
 
 module.exports = {
+  legacyTmux: true,
   title: "同主机多标签各带各的 tmux 现场：一个标签接会话+并格+拖布局、另一个纯 shell；存档按标签记，恢复逐标签照做不互相传染",
   async run({ page, ck }) {
     await page.waitForTimeout(800);

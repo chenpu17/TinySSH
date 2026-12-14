@@ -13,6 +13,7 @@ import { PANE_LIMIT, WORKSPACE_TABS_VERSION } from "./archive";
 
 export interface RestorePanelSpec {
   hostId: string;
+  persistent?: WorkspacePanel["persistent"];
   /** 自定名；null = 未改名 */
   title: string | null;
   /** 主视图接着的 tmux 会话名；null = 普通 shell */
@@ -61,6 +62,7 @@ const SAME_RUN_SLACK_MS = 120_000;
 function fromEntry(e: RestoreEntry): RestorePanelSpec {
   return {
     hostId: e.host_id,
+    persistent: e.persistent,
     title: title_(e.tab_name),
     tmux: e.tmux_session ?? null,
     panes: (Array.isArray(e.tmux_panes) ? e.tmux_panes : []).slice(0, PANE_LIMIT),
@@ -75,6 +77,7 @@ function fromEntry(e: RestoreEntry): RestorePanelSpec {
 function fromPanel(p: WorkspacePanel): RestorePanelSpec {
   return {
     hostId: p.host_id,
+    persistent: p.persistent,
     title: title_(p.title),
     tmux: p.tmux ?? null,
     panes: [...(p.panes ?? [])],
@@ -148,11 +151,13 @@ export function planSceneRestore(arch: WorkspaceTabs | null, entries: RestoreEnt
   const matched = new Set<RestoreEntry>();
   // 一条快照只认一个面板：同主机的分屏两半可能签名全等（都是未改名的纯 shell），
   // 若不在此停手，一条条目会占掉两个面板，另一半的条目被挤成额外标签——结构变多。
+  const sameRemote = (p: WorkspacePanel, e: RestoreEntry) =>
+    (p.persistent ?? []).join("/") === (e.persistent ?? []).join("/");
   const take = (e: RestoreEntry, strict: boolean) => {
     const want = sigOfEntry(e);
     for (let ti = 0; ti < arch.tabs.length; ti++) {
       for (let pi = 0; pi < arch.tabs[ti].panels.length; pi++) {
-        if (claims[ti].has(pi)) continue;
+        if (claims[ti].has(pi) || !sameRemote(arch.tabs[ti].panels[pi], e)) continue;
         const hit = sigOfPanel(arch.tabs[ti], pi) === want || (!strict && loose(arch.tabs[ti].panels[pi], e));
         if (hit) { claims[ti].set(pi, e); matched.add(e); return; }
       }
@@ -165,7 +170,7 @@ export function planSceneRestore(arch: WorkspaceTabs | null, entries: RestoreEnt
     for (let ti = 0; ti < arch.tabs.length; ti++) {
       for (let pi = 0; pi < arch.tabs[ti].panels.length; pi++) {
         const p = arch.tabs[ti].panels[pi];
-        if (claims[ti].has(pi) || p.view_id !== e.view_id || p.host_id !== e.host_id) continue;
+        if (!sameRemote(p, e) || claims[ti].has(pi) || p.view_id !== e.view_id || p.host_id !== e.host_id) continue;
         claims[ti].set(pi, e);
         matched.add(e);
         return;

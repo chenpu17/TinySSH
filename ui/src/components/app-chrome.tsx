@@ -1,22 +1,33 @@
 // 应用壳层组件（从 App.tsx 拆出，零语义变更）：Titlebar / ActivityRail / StatusBar
 
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { inTauri } from "../adapter/bridge";
 import type { Host, SessionInfo, UpdateCheck } from "../adapter/wire";
 import { isMacPlatform, isWindowsPlatform } from "../actions";
 import { APP_VERSION, type SettingsCat } from "../app-data";
 import { formatBinding, type Binding, type KeyActionId } from "../keymap";
-import { IconGauge, IconServer, IconSliders, IconTerminal } from "../icons";
+import { IconBlocks, IconDownload, IconGauge, IconRoute, IconServer, IconSliders, IconTerminal, IconZap } from "../icons";
 import { MetricsBar } from "../metrics";
 import { WinControls } from "./window-controls";
 import { t } from "../i18n";
 
+const desktop = window.matchMedia("(min-width: 960px) and (pointer: fine)");
+const subscribe = (update: () => void) => {
+  desktop.addEventListener("change", update);
+  return () => desktop.removeEventListener("change", update);
+};
+export function useDesktopLayout() {
+  return useSyncExternalStore(subscribe, () => desktop.matches);
+}
+
 export function Titlebar({
+  children,
   appVersion,
   updateInfo,
   openExternal,
   onOpenAbout,
 }: {
+  children?: ReactNode;
   appVersion: string | null;
   updateInfo: UpdateCheck | null;
   openExternal: (url: string) => void;
@@ -62,6 +73,7 @@ export function Titlebar({
           v{appVersion ?? APP_VERSION}
         </span>
       </div>
+      {children}
       <span ref={gapRef} className="tb-drag" data-tauri-drag-region />
       <div className="tb-right">
         {updateInfo?.hasUpdate && updateInfo.latest && (
@@ -86,6 +98,7 @@ export function Titlebar({
 }
 
 export function ActivityRail({
+  settingsDocked,
   hostbarOpen,
   toggleHostbar,
   keymap,
@@ -96,6 +109,7 @@ export function ActivityRail({
   showSettings,
   onOpenSettings,
 }: {
+  settingsDocked: boolean;
   hostbarOpen: boolean;
   toggleHostbar: (open: boolean) => void;
   keymap: Record<KeyActionId, Binding>;
@@ -119,16 +133,18 @@ export function ActivityRail({
         <IconGauge size={17} />
         {(monGeneral || monNpu) && <span className="rail-live" data-testid="rail-monitor-live" aria-hidden="true" />}
       </button>
-      <button className={"rail-btn rail-tail" + (showSettings ? " ts-open" : "")} data-testid="rail-settings"
+      {!settingsDocked && <button className={"rail-btn rail-tail" + (showSettings ? " ts-open" : "")} data-testid="rail-settings"
         title={t("设置（外观 / 终端 / 凭据）")} aria-label={t("设置")}
         onClick={onOpenSettings}>
         <IconSliders size={17} />
-      </button>
+      </button>}
     </nav>
   );
 }
 
 export function StatusBar({
+  collapsed,
+  desktopLayout,
   sbLeft,
   sid,
   current,
@@ -147,6 +163,8 @@ export function StatusBar({
   awaitingTransfers,
   runningTransfers,
 }: {
+  collapsed: boolean;
+  desktopLayout: boolean;
   sbLeft: string;
   sid: string | null;
   current: SessionInfo | undefined;
@@ -166,7 +184,7 @@ export function StatusBar({
   runningTransfers: number;
 }) {
   return (
-    <footer className="statusbar">
+    <footer className="statusbar" hidden={collapsed}>
       <span className="mono sb-left">{sbLeft}</span>
       {sid && current && <span className="sb-div" aria-hidden="true" />}
       {sid && current && (
@@ -181,12 +199,21 @@ export function StatusBar({
       )}
       <span className="sb-right">
         <button className={"sb-btn" + (broadcastTargetsCount > 0 ? " ts-open" : "")} data-testid="sb-broadcast" title={t("广播输入：同一键入同时发到勾选的会话（点开选择目标）")} aria-pressed={broadcastOpen}
-          onClick={() => setBroadcastOpen(!broadcastOpen)}>{t("广播")} <b>{broadcastTargetsCount > 0 ? broadcastTargetsCount : ""}</b></button>
+          onClick={() => setBroadcastOpen(!broadcastOpen)}>
+          {desktopLayout && <IconZap size={13} />}{t("广播")} <b>{broadcastTargetsCount > 0 ? broadcastTargetsCount : ""}</b></button>
         <button className={"sb-btn" + (rightPanel === "blocks" ? " ts-open" : "")} data-testid="sb-blocks" title={t("命令块：最近命令时间线（shell 集成 OSC 133）")} aria-pressed={rightPanel === "blocks"}
-          onClick={() => setRightPanel(rightPanel === "blocks" ? null : "blocks")}>{t("块")} <b>{blocksCount > 0 ? blocksCount : ""}</b></button>
-        {remoteOpen && <button className="sb-btn" title={t("端口转发")} onClick={() => setRightPanel(rightPanel === "forwards" ? null : "forwards")}>{t("转发")} <b>{forwardsCount}</b></button>}
+          onClick={() => setRightPanel(rightPanel === "blocks" ? null : "blocks")}>
+          {desktopLayout && <IconBlocks size={13} />}
+          <span data-testid={desktopLayout ? "rb-blocks" : undefined}>{desktopLayout ? t("命令块") : t("块")} <b>{blocksCount > 0 ? blocksCount : ""}</b></span>
+        </button>
+        {remoteOpen && <button className={"sb-btn" + (rightPanel === "forwards" ? " ts-open" : "")}
+          data-testid={desktopLayout ? "rb-forwards" : undefined} aria-pressed={rightPanel === "forwards"}
+          title={t("端口转发")} onClick={() => setRightPanel(rightPanel === "forwards" ? null : "forwards")}>
+          {desktopLayout && <IconRoute size={13} />}{t("转发")} <b>{forwardsCount || (desktopLayout ? "" : 0)}</b></button>}
         <button className={"sb-btn" + (queueOpen ? " ts-open" : "") + (awaitingTransfers > 0 ? " attn" : "")} data-testid="sb-transfer" title={t("传输队列（底部抽屉；冲突待裁决时自动展开并高亮计数）")} aria-pressed={queueOpen}
-          onClick={() => setQueueOpen(!queueOpen)}>{t("传输")} <b>{runningTransfers}</b> {queueOpen ? "⌃" : "⌄"}</button>
+          onClick={() => setQueueOpen(!queueOpen)}>
+          {desktopLayout && <IconDownload size={13} />}{t("传输")} <b>{runningTransfers || (desktopLayout ? "" : 0)}</b>
+          {!desktopLayout && (queueOpen ? "⌃" : "⌄")}</button>
       </span>
     </footer>
   );

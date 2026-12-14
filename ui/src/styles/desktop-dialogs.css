@@ -1,0 +1,86 @@
+/* 桌面表单始终保留标题和提交区，短窗口只滚动表单字段。 */
+.desktop-workspace .hk-dialog.add-host-dlg {
+  width: min(620px, 92vw);
+  padding: 0;
+  background: var(--bg);
+  border-radius: 8px;
+}
+.desktop-workspace .add-host-dlg .dlg-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px 14px 24px;
+  margin: 0;
+  border-bottom: 1px solid var(--edge);
+  background: var(--panel);
+}
+.desktop-workspace .add-host-dlg .dlg-head > svg { color: var(--accent-text); }
+.desktop-workspace .add-host-dlg .dlg-head b { font-size: calc(15px * var(--ui-font-scale)); margin-right: auto; }
+.desktop-workspace .add-host-dlg .connection-fields {
+  margin: 0;
+  padding: 18px 24px 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  row-gap: 6px;
+}
+.desktop-workspace .connection-fields > .row { gap: 16px; }
+.desktop-workspace .connection-options {
+  margin-top: 10px;
+  padding-top: 10px;
+  gap: 6px 16px;
+  border-top: 1px solid var(--edge);
+}
+.desktop-workspace .connection-fields .ah-field { gap: 6px; }
+.desktop-workspace .connection-fields .ah-field label {
+  color: var(--text-sub); font-weight: var(--weight-label);
+}
+.desktop-workspace .connection-fields .ah-field :is(input,select,textarea) {
+  font-size: var(--type-label);
+  min-height: 36px;
+  padding-inline-start: 10px;
+}
+.desktop-workspace .add-host-dlg .form-actions {
+  margin: 0 24px;
+  padding: 14px 0;
+  border-top-color: var(--edge);
+}
+.desktop-workspace .add-host-dlg .form-actions button {
+  min-height: 34px;
+  padding-inline: 16px;
+  border-radius: 6px;
+}
+.desktop-workspace .add-host-dlg .form-note { color: var(--text-sub); }
+.desktop-workspace .add-host > .err { padding: 0 24px 12px; }
+.desktop-workspace .pi-card {
+  max-width: 560px;
+  padding: 20px 24px;
+  background: var(--bg);
+  border: 1px solid var(--edge);
+}
+.desktop-workspace .pi-card .conn-timeline-head {
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.desktop-workspace .pi-card .conn-timeline-host { font-size: calc(15px * var(--ui-font-scale)); }
+.desktop-workspace .pi-card .conn-timeline-head .mono { font-size: var(--type-control); overflow-wrap: anywhere; }
+.desktop-workspace .pi-meta {
+  background: var(--panel); border-color: var(--edge); gap: 8px 18px; padding: 14px;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.desktop-workspace .pi-meta dd { word-break: normal; overflow-wrap: anywhere; }
+.desktop-workspace .pi-guarantees { line-height: 1.55; gap: 5px; }
+.desktop-workspace .pi-guarantees li::marker { color: var(--accent-text); }
+.desktop-workspace .pi-offline-toggle { text-decoration: none; }
+.desktop-workspace .pi-offline-toggle:hover { text-decoration: underline; }
+.desktop-workspace .pi-create input { min-height: 36px; padding-inline: 10px; }
+.desktop-workspace .pi-actions { border-top: 1px solid var(--edge); margin-top: 18px; padding-top: 14px; }
+.desktop-workspace .pi-actions button { min-height: 34px; padding-inline: 14px; }
+.desktop-workspace .pi-identity { gap: 5px; }
+.desktop-workspace .pi-row > svg { color: var(--accent-text); }
+@media (max-height: 700px) {
+  .desktop-workspace .pi-card { padding-block: 14px; }
+  .desktop-workspace .add-host-dlg :is(.dlg-head, .form-actions) { padding-block: 10px; }
+  .desktop-workspace .add-host-dlg .connection-fields { padding-block: 12px; row-gap: 2px; }
+  .desktop-workspace .connection-options { margin-top: 6px; padding-top: 6px; row-gap: 2px; }
+}

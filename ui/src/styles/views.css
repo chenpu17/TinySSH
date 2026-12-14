@@ -145,7 +145,7 @@ button.rail-btn.ts-open:not(:disabled):hover {
   .hb-search:focus-within { background: var(--bg); border-color: var(--accent); }
   .hb-top button.ghost:not(:hover) { border-color: transparent; box-shadow: none; background: transparent; }
   .session-toolbar, .rb-rail, .term-wrap { background: var(--bg); }
-  .term-wrap:not(:has(#term.has-tmux-panes, #term.has-split-panes)) { padding: 6px; }
+  .app-shell:not(.desktop-workspace) .term-wrap:not(:has(#term.has-tmux-panes, #term.has-split-panes)) { padding: 6px; }
   .rb-rail { border-left-color: transparent; }
 }
 /* 设置常驻图标钉栏底（VSCode 惯例：视图入口在上、应用级动作在下），与视图

@@ -119,6 +119,7 @@ const zoomedOn = (page, name) =>
   }, { sid: SID, name });
 
 module.exports = {
+  legacyTmux: true,
   title: "改名不动布局：布局树/最大化按 viewId 记，tmux 会话改名后位置与最大化原样保留（KI-163）",
   async run({ page, ck }) {
     await page.waitForTimeout(1200);

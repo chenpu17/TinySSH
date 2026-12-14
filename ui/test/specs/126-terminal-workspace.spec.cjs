@@ -43,7 +43,17 @@ module.exports = {
     await rotate.waitFor();
     await page.evaluate(() => document.documentElement.style.setProperty("--ui-font-scale", "1.25"));
     await page.setViewportSize({ width: 960, height: 600 });
+    // 去掉桌面外框后默认侧栏下仍能排两格，拉宽侧栏才跨过 720px 阈值。
+    ck.check("最小宽窗默认侧栏仍可左右分屏",
+      await page.locator(".pane-div.div-lr").isVisible() && (await page.locator("#term").boundingBox()).width >= 720);
+    const grip = await page.locator(".hb-grip").boundingBox();
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + 45, grip.y + 40, { steps: 5 });
+    await page.mouse.up();
     await page.getByTestId("split-hint-rotate").waitFor();
+    const moved = await page.locator(".hb-grip").boundingBox();
+    ck.check("主机栏把手跟随鼠标实际位移", Math.abs(moved.x + moved.width / 2 - grip.x - 45) < 1);
     const hint = await page.locator(".split-hint").evaluate(el => ({
       fits: el.scrollWidth <= el.clientWidth + 1,
       bottom: el.getBoundingClientRect().bottom,

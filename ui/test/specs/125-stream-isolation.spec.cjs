@@ -27,13 +27,20 @@ module.exports = {
     await tab("prod-1");
     ck.check("远端草稿独立", (await input.inputValue()) === "echo remote");
     const card = page.getByTestId("stream-turn-card").last();
+    const idleStatus = await card.locator(".sc-turn-meta").boundingBox();
     await card.hover();
-    ck.check("操作按钮与耗时同时可见", await card.evaluate((el) => {
+    await page.waitForFunction(() => {
+      const actions = document.querySelector(".sc-turn:hover .sc-turn-actions");
+      return actions && getComputedStyle(actions).opacity === "1";
+    }, null, { timeout: 2000 });
+    ck.check("操作按钮与耗时同时可见，耗时保持右对齐", await card.evaluate((el, idle) => {
       const status = el.querySelector(".sc-turn-meta");
-      const actions = el.querySelector(".sc-turn-actions");
-      return getComputedStyle(status).opacity === "1" &&
-        status.getBoundingClientRect().right <= actions.getBoundingClientRect().left;
-    }));
+      const s = status.getBoundingClientRect();
+      const a = el.querySelector(".sc-turn-actions").getBoundingClientRect();
+      const head = el.querySelector(".sc-turn-head").getBoundingClientRect();
+      return getComputedStyle(status).opacity === "1" && a.width > 0 && s.width > 0 &&
+        a.left >= head.left && a.right <= s.left && s.right === head.right && s.x === idle.x;
+    }, idleStatus));
     await page.evaluate(() => {
       localStorage.setItem("ui.v2.blocksExtra:s-demo-0001", JSON.stringify([{
         command: "cat", start: new Date().toISOString(), end: null, exit_code: null,

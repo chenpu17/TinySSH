@@ -51,6 +51,7 @@ const waitToast = async (page, substr, timeout = 7000) =>
   }, { s: substr, tmo: timeout });
 
 module.exports = {
+  legacyTmux: true,
   title: "tmux 恢复现场：横幅三态/一键恢复/绑定属于视图/自动记忆/30 天压制/⌘K 切换/启动命令",
   async run({ page, ck }) {
     await page.waitForTimeout(1200);

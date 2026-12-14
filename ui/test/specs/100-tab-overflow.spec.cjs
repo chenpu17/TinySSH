@@ -58,8 +58,8 @@ module.exports = {
       tab: document.querySelector(".tabbar .tab")?.getBoundingClientRect().height ?? 0,
       radius: getComputedStyle(document.querySelector(".tabbar .tab")).borderRadius,
     }));
-    ck.check("舒适密度桌面标签为 28px",
-      (await pillHeight()).tab === 28, JSON.stringify(await pillHeight()));
+    ck.check("舒适密度桌面标签为 32px",
+      (await pillHeight()).tab === 32, JSON.stringify(await pillHeight()));
     await page.click(".hb-settings");
     await page.selectOption('[data-testid="ui-density-select"]', "compact");
     await page.click('[data-testid="settings-close"]');

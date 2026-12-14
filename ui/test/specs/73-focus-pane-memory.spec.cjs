@@ -50,6 +50,7 @@ const clickAt = async (page, sel, fx, fy) => {
 };
 
 module.exports = {
+  legacyTmux: true,
   title: "标签切换焦点记忆：多个 tmux 子窗口时切回恢复上次格子（主视图同样记住）",
   async run({ page, ck }) {
     await page.waitForTimeout(1200);

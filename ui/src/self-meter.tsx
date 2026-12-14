@@ -10,6 +10,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "./adapter/bridge";
 import { t } from "./i18n";
+import { IconGauge } from "./icons";
 
 export interface SelfView {
   cpuPct: number | null;
@@ -72,6 +73,7 @@ export function SelfMeterSummary() {
     <span className="tb-self" data-testid="self-chip"
       title={t("本程序（tinyssh-app）进程自身开销：CPU 占全部逻辑核百分比 · 工作集内存")}>
       <span>{t("本机")}</span>
+      <IconGauge size={14} />
       <span className="tb-self-val">CPU {fmtCpuPct(v.cpuPct)}</span>
       <span className="tb-self-val">{v.wsMb} MB</span>
     </span>

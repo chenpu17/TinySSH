@@ -51,7 +51,7 @@ import {
 import { useForwards } from "./hooks/use-forwards";
 import { useTmuxPrefs } from "./hooks/use-tmux-prefs";
 import { ForwardsPanel } from "./components/forwards-panel";
-import { Titlebar, ActivityRail, StatusBar } from "./components/app-chrome";
+import { Titlebar, ActivityRail, StatusBar, useDesktopLayout } from "./components/app-chrome";
 import {
   RestoreMask, HostKeyDialog, AuthPromptDialog, PasteConfirmDialog, Osc52Dialog, DropUploadDialog,
   type PasteConfirmState, type Osc52AskItem, type PendingDropState,
@@ -85,8 +85,8 @@ import { isMonitorPaused, setMonitorPaused as setStoreMonitorPaused, setMonEnabl
 import {
   IconSliders, IconPlus, IconX, IconChevronUp, IconChevronDown,
   IconDownload, IconFolder, IconMaximize, IconMinimize,
-  IconServer, IconBlocks, IconGauge,
-  IconCommand, IconLink, IconRoute,
+  IconServer, IconBlocks, IconGauge, IconTerminal,
+  IconCommand, IconLink, IconRoute, IconPalette,
 } from "./icons";
 
 // macOS 标题栏融合（T33/R12）：Overlay 红绿灯悬浮在 38px 标题区上，.titlebar 留安全区。
@@ -155,12 +155,15 @@ import { QuickConnectForm } from "./components/quick-connect";
 import { AddHostForm, addHostCredDirty } from "./components/add-host";
 import { SshConfigImportPanel } from "./components/ssh-import";
 import { SettingsPanel } from "./components/settings-panel";
-import { ConfirmDialogs } from "./components/confirm-dialogs";
+import { ConfirmDialogs, type ConfirmState } from "./components/confirm-dialogs";
 import { BlocksPanel } from "./components/blocks-panel";
 import { Welcome } from "./components/welcome";
 import { CtxMenus } from "./components/ctx-menus";
 import { ConnDetail } from "./components/conn-detail";
 import { Hostbar } from "./components/hostbar";
+import { HostSymbol } from "./components/host-symbol";
+import { ToolHint } from "./components/tool-hint";
+import { SessionPicker } from "./components/session-picker";
 import { SessionToolbar } from "./components/session-toolbar";
 import { MobileKeyBar } from "./components/mobile-keys";
 import { AssistBall, ASSIST_BALL_SIZES, type AssistBallSize } from "./components/assist-ball";
@@ -261,6 +264,10 @@ export default function App() {
   // 恢复（失败不打扰）。
   const restoreTmuxRef = useRef<((s: SessionInfo, name?: string, auto?: boolean) => Promise<TmuxAttachOutcome | null | undefined>) | null>(null);
   const tmuxRestoringRef = useRef<Set<string>>(new Set()); // 在飞恢复去重（事件+轮询双路防重）
+  const [legacyTmux, setLegacyTmux] = useState(() => {
+    try { return localStorage.getItem("ui.legacyTmux") === "1"; } catch { return false; }
+  });
+  const legacyEnabled = (s: SessionInfo) => !s.persistent && (legacyTmux || !!s.tmux_attached || !!s.tmux_bound || !!s.panes?.length);
   const tmuxProbedRef = useRef<Set<string>>(new Set());    // 每会话只静默探测一次
   const tmuxPrefsRef = useRef<TmuxPrefs>({ auto: new Set(), declined: {} });
   const [sid, setSid] = useState<string | null>(null);
@@ -296,7 +303,7 @@ export default function App() {
     // 确定性路径在 reconnectSession 内，demo 域 300ms 轮询的 prev 竞态由彼兜住）。
     // 延迟 1.2s 让重注入/启动命令先落定，capture-pane 才抓得到干净的目标窗格。
     if (ev.state === "Reconfirming" && prev && (prev.state === "Disconnected" || prev.state === "Reconnecting")
-      && prev.kind === "ssh" && tmuxPrefsRef.current.auto.has(prev.host_id)
+      && prev.kind === "ssh" && legacyEnabled(prev) && tmuxPrefsRef.current.auto.has(prev.host_id)
       && !tmuxRestoringRef.current.has(ev.session_id)) {
       window.setTimeout(() => {
         const s = sessionsRef.current.find((x) => x.id === ev.session_id);
@@ -479,8 +486,7 @@ export default function App() {
   const [dragZone, setDragZone] = useState<"term" | "panel">("term");
   const [downloadPath, setDownloadPath] = useState("");
   // 远程文件浏览器（T41 FR-7；C4 R30 路径/元数据；R31 §348/§350 导航/选择/持久化）：
-  // 浏览状态按 session ID 保存（切走快照、切回恢复——路径/选择/历史）；筛选/隐藏/排序为
-  // 全局视图偏好不随会话走
+  // 浏览状态和未提交的路径按会话隔离，隐藏项、排序与另存为偏好全局共享。
   const [sftpPath, setSftpPath] = useState("");
   const [sftpPathInput, setSftpPathInput] = useState("");
   const [sftpEntries, setSftpEntries] = useState<DirEntryS[] | null>(null);
@@ -489,12 +495,15 @@ export default function App() {
   const [sftpSel, setSftpSel] = useState<Set<string>>(new Set());
   const [sftpHist, setSftpHist] = useState<string[]>([]);
   const [sftpFwd, setSftpFwd] = useState<string[]>([]);
-  const [sftpCursor, setSftpCursor] = useState(-1);
-  const sftpSavedRef = useRef<Map<string, { path: string; entries: DirEntryS[] | null; err: string | null; sel: string[]; hist: string[]; fwd: string[]; anchor: string | null }>>(new Map());
+  const [sftpCursorName, setSftpCursorName] = useState<string | null>(null);
+  const sftpSavedRef = useRef(new Map<string, {
+    path: string; entries: DirEntryS[] | null; err: string | null; sel: string[];
+    hist: string[]; fwd: string[]; anchor: string | null; cursor: string | null;
+    filter: string; pathInput: string; editPath: boolean; downloadPath: string; byPathOpen: boolean;
+  }>());
   const sftpPrevSidRef = useRef<string | null>(null);
   const sftpAnchorRef = useRef<string | null>(null);
   const sftpPathRef = useRef("");
-  // 视图偏好（全局）：面包屑↔编辑路径框、名称筛选、显示隐藏项、排序键/方向
   const [sftpEditPath, setSftpEditPath] = useState(false);
   const [sftpFilter, setSftpFilter] = useState("");
   const [sftpShowHidden, setShowHidden] = useState(false);
@@ -1112,6 +1121,11 @@ export default function App() {
   };
   // R25 §185 宽度退化：每窗格至少 360 宽——空间不足时只呈现焦点窗格（另一个仍在
   // 当前分屏组中），加宽自动恢复；退化时显示一次可关闭的布局提示
+  // 任务面板挤窄左右分屏时只改变呈现方向，不改工作区记录和下次新建偏好。
+  const autoStackRef = useRef<string | null>(null);
+  const [autoStack, setAutoStack] = useState<string | null>(null);
+  const visibleSplit = splitPanes && autoStack === splitPanes.id
+    ? { ...splitPanes, dir: "tb" as const } : splitPanes;
   const [splitDegraded, setSplitDegraded] = useState(false);
   const splitDegradedRef = useRef(false);
   const [splitHintOpen, setSplitHintOpen] = useState(false);
@@ -1626,6 +1640,10 @@ export default function App() {
     blocksList, blocksBusy, blocksErr, loadBlocks, toggleConsoleMode, switchClassic,
   } = useSessionConsole(sid, sessions, termsRef, rightPanel === "blocks", !!splitPanes, pushToast);
   // 2.0 远端存活持久会话稳定身份清单（仅稳定 RemoteSessionRef，绝不含 lease/token）
+  const [preferredHosts, setPreferredHosts] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem("ui.persistentHosts") || "[]")); }
+    catch { return new Set(); }
+  });
   const [persistentRefs, setPersistentRefs] = useState<RemoteSessionRef[]>([]);
   const [persistentModal, setPersistentModal] = useState<{
     sid: string;
@@ -1657,9 +1675,9 @@ export default function App() {
       sid: sess.id,
       hostId: sess.host_id,
       hostName: sess.host_name,
-      targetArch: "探测远端平台中…",
+      targetArch: t("探测远端平台中…"),
       installed: false,
-      supported: true,
+      supported: false,
       detail: null,
       bundleDir: "",
       statusMessage: null,
@@ -1675,15 +1693,15 @@ export default function App() {
           detail: probe.detail,
         } : cur);
       })
-      .catch(() => {
+      .catch((e) => {
         setPersistentModal((cur) => cur && cur.sid === sess.id ? {
-          ...cur,
-          targetArch: "linux/x86_64 (musl)",
+          ...cur, supported: false, detail: friendlyError(e),
+          targetArch: t("探测失败"),
         } : cur);
       });
   }, []);
-  const confirmPersistentSession = useCallback(async () => {
-    if (!persistentModal) return;
+  const confirmPersistentSession = useCallback(async (name: string) => {
+    if (!persistentModal || persistentModal.busy) return;
     setPersistentModal((cur) => cur ? {
       ...cur,
       busy: true,
@@ -1703,10 +1721,12 @@ export default function App() {
       }
       const res = await invoke("open_persistent_session", {
         hostId: persistentModal.hostId,
-        sessionName: persistentModal.hostName,
+        sessionName: name,
       });
       setPersistentResumeBySid((prev) => ({ ...prev, [res.session_id]: res.report }));
       setPersistentModal(null);
+      commitTabRename(res.session_id, name);
+      void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
       await refreshLists();
       const refs = await invoke("list_persistent_refs").catch(() => null);
       if (Array.isArray(refs)) setPersistentRefs(refs);
@@ -1719,12 +1739,17 @@ export default function App() {
   }, [persistentModal, pushToast]);
   const reattachPersistentRef = useCallback(async (ref: RemoteSessionRef) => {
     try {
+      const existing = sessionsRef.current.find(x => x.host_id === ref.host_id && x.persistent?.[0] === ref.session_id &&
+        x.persistent[1] === ref.session_epoch);
+      if (existing) { await attachSessionRef.current(existing.id); return; }
       const res = await invoke("open_persistent_session", {
         hostId: ref.host_id,
         remoteSessionId: ref.session_id,
         remoteSessionEpoch: ref.session_epoch,
         sessionName: ref.name,
       });
+      commitTabRename(res.session_id, ref.name);
+      void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
       setPersistentResumeBySid((prev) => ({ ...prev, [res.session_id]: res.report }));
       await refreshLists();
       const refs = await invoke("list_persistent_refs").catch(() => null);
@@ -2362,12 +2387,14 @@ export default function App() {
   // 时清单可能先于探针返回，读到的是旧世界
   useEffect(() => {
     setTmuxProbeFollowHook((sid) => {
+      const session = sessionsRef.current.find(s => s.id === sid);
+      if (!session || !legacyEnabled(session)) return;
       void invoke("tmux_probe", { sid })
         .catch(() => { /* 探测失败保留旧清单 */ })
         .finally(() => { void refreshListsRef.current(); });
     });
     return () => { setTmuxProbeFollowHook(null); };
-  }, []);
+  }, [legacyTmux]);
   // 最近一次排版结果（拖拽命中与像素换算用）：哪个标签、哪棵树、各格几何与分隔条
   const paneLayoutLastRef = useRef<{ sid: string; root: PaneNode; tiles: PaneTile[]; dividers: PaneDivider[] } | null>(null);
   const paneDivsRef = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -4311,7 +4338,7 @@ export default function App() {
   const appearanceRef = useRef<Appearance>("system");
   // UX 五轮：整页缩放档位（事实源在 zoom.ts，这里只做设置下拉回显）
   const [zoomLevel, setZoomLevel] = useState(currentZoom);
-  // 主题色板（data-theme，默认东京夜——无 CSS 块命中即继承 :root 石墨基底）
+  // 主题色板（data-theme，默认炭灰——无 CSS 块命中即继承 :root 石墨基底）
   const [palette, setPalette] = useState(PALETTE_DEFAULT);
   const paletteRef = useRef(PALETTE_DEFAULT);
   // 键位表（键位配置轮）：可重绑动作的当前表，缺省=默认表。ref 供 window 捕获层的
@@ -4999,6 +5026,7 @@ export default function App() {
       const zoom = viewStateRef.current.zoom;
       return {
         hostId: s.host_id,
+        persistent: s.persistent,
         title: tabStateRef.current.names[s.id] ?? null,
         shell: s.kind === "local" ? s.local_shell ?? null : null,
         // 视图身份（会话建立时定，恢复后回填）：存档与退出快照据此对齐面板
@@ -5231,9 +5259,12 @@ export default function App() {
     setMonEnabled({ general: monGeneral, npu: monNpu });
   }, [monGeneral, monNpu]);
   const gripDrag = useRef(false);
+  const gripOffset = useRef(0);
+  const gripWidth = (x: number) => Math.min(300, Math.max(200, Math.round(x - gripOffset.current)));
   const gripRaf = useRef(0);
   const gripDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
+    gripOffset.current = e.clientX - hostbarWidth;
     gripDrag.current = true;
   };
   const gripMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -5244,8 +5275,8 @@ export default function App() {
     const x = e.clientX;
     gripRaf.current = requestAnimationFrame(() => {
       gripRaf.current = 0;
-      // 活动栏轮：左缘 44px 活动栏占位，抓手 x 要先扣掉才是主机栏宽
-      const w = Math.min(300, Math.max(200, Math.round(x) - 44));
+      if (!gripDrag.current) return;
+      const w = gripWidth(x);
       setHostbarWidth((cur) => (cur === w ? cur : w));
     });
   };
@@ -5255,7 +5286,7 @@ export default function App() {
     if (gripRaf.current) { cancelAnimationFrame(gripRaf.current); gripRaf.current = 0; }
     e.currentTarget.releasePointerCapture(e.pointerId);
     // 落盘用事件坐标重算而非渲染帧闭包值（分离事件序列下前者才是最新）
-    const w = Math.min(300, Math.max(200, Math.round(e.clientX) - 44));
+    const w = gripWidth(e.clientX);
     setHostbarWidth(w);
     try { localStorage.setItem("ui.hostbar_w", String(w)); } catch { /* 隐私模式忽略 */ }
     persistHostbarPrefs(hostbarOpenRef.current, w);
@@ -5783,6 +5814,7 @@ export default function App() {
     // 拖拽上传确认卡同样是模态（全屏遮罩+焦点陷阱）——Esc 链此前漏出（审计 F5）
     if (pendingDrop) { setPendingDrop(null); return true; }
     // 命令面板是带遮罩模态、可叠开在非模态浮层之上——Esc 先关视觉顶层（R3-B-8）
+    if (persistentModal) { if (!persistentModal.busy) setPersistentModal(null); return true; }
     if (paletteOpen) { setPaletteOpen(false); return true; }
     // 触屏选区/链接浮条（z66）压在设置遮罩（z56/57）之上：先关浮条并清选区；
     // 「更多」页里返回只回第一页（与页内「返回」同义），不一步收掉整个浮条
@@ -5942,6 +5974,7 @@ export default function App() {
       if (keyCaptureRef.current) return;
       // §7.4：表单编辑焦点判定（终端 textarea 不算——终端里 ⌘ 组合照常响应）
       const ae = document.activeElement;
+      if (ev.key === "Escape" && ae?.closest(".session-picker")) return;
       const inForm = !!(ae instanceof HTMLElement &&
         (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT" || ae.isContentEditable) &&
         !ae.classList.contains("xterm-helper-textarea"));
@@ -6011,8 +6044,9 @@ export default function App() {
     // 普通分屏与 tmux 网格一样，只保留各子视图自己的细框；窄窗退化成普通
     // 单终端时没有子视图描边，必须恢复 #term 总框，不能把唯一边界也撤掉。
     termRef.current?.classList.toggle("has-split-panes", !!sp && !degraded);
-    const clsMain = sp?.dir === "tb" ? "pane-top" : "pane-left";
-    const clsSecond = sp?.dir === "tb" ? "pane-bottom" : "pane-right";
+    const stacked = sp?.dir === "tb" || sp?.id === autoStackRef.current;
+    const clsMain = stacked ? "pane-top" : "pane-left";
+    const clsSecond = stacked ? "pane-bottom" : "pane-right";
     // 每格遮罩按自身状态刷新：Reconfirming 仍可操作（不断言断开），其余非 Connected
     // 态蒙住本格；非聚焦格同样有，且只盖本格——不压暗另一格。
     const syncPaneScrim = (e: {
@@ -6054,7 +6088,9 @@ export default function App() {
           // 副格装着断开会话时正文是黑腔，此前名牌只有裸主机名——「黑屏像坏了」。
           // 文案统一取 stateLabel（Reconfirming=已重连 · 待核实，不再误标「重连中…」）
           const stTail = !ss || ss.state === "Connected" ? "" : ` · ${stateLabel(ss.state).text}`;
-          e.tagLabel.textContent = (ss?.host_name ?? s.slice(0, 12)) + stTail;
+          const label = ss?.persistent && tabStateRef.current.names[s];
+          e.tagLabel.textContent = (label && label !== ss?.host_name ? label + " · " : "") +
+            (ss?.host_name ?? s.slice(0, 12)) + stTail;
           if (s === sidRef.current) e.el.classList.add("pane-focused");
           syncSplitPaneButtons(e, s, sp);
         }
@@ -6083,12 +6119,23 @@ export default function App() {
     // 立即退化，分割条与输入框一起消失（blur 还会把半截文本提交掉）
     if (groupRenamingGidRef.current) return;
     const sp = groupOf(sidRef.current);
-    const tb = sp?.dir === "tb";
+    const wasStacked = autoStackRef.current === sp?.id;
+    const stack = sp && sp.dir === "lr" && !sp.maximized &&
+      el.closest(".desktop-workspace .content")?.querySelector(".task-panel:not(.tp-full)") &&
+      el.clientWidth < (wasStacked ? SPLIT_RECOVER_AT : SPLIT_DEGRADE_BELOW) &&
+      el.clientHeight >= (wasStacked ? SPLIT_DEGRADE_BELOW_H : SPLIT_RECOVER_AT_H)
+      ? sp.id : null;
+    const changed = autoStackRef.current !== stack;
+    if (changed) {
+      autoStackRef.current = stack;
+      setAutoStack(stack);
+    }
+    const tb = sp?.dir === "tb" || stack !== null;
     const m = tb ? el.clientHeight : el.clientWidth;
     const below = tb ? SPLIT_DEGRADE_BELOW_H : SPLIT_DEGRADE_BELOW;
     const recover = tb ? SPLIT_RECOVER_AT_H : SPLIT_RECOVER_AT;
     const next = !!sp && !sp.maximized && (splitDegradedRef.current ? m < recover : m < below);
-    if (next !== splitDegradedRef.current) {
+    if (changed || next !== splitDegradedRef.current) {
       splitDegradedRef.current = next;
       setSplitDegraded(next);
       if (next && !splitHintDismissedRef.current) setSplitHintOpen(true);
@@ -6112,17 +6159,18 @@ export default function App() {
     const g = groupOf(sidRef.current);
     if (!mount || !g) return;
     const r = mount.getBoundingClientRect();
+    const dir = autoStackRef.current === g.id ? "tb" : g.dir;
     e.currentTarget.setPointerCapture(e.pointerId);
     splitDragRef.current = {
       gid: g.id,
-      dir: g.dir,
+      dir,
       startFrac: g.frac,
-      startPt: g.dir === "tb" ? e.clientY : e.clientX,
-      total: g.dir === "tb" ? r.height : r.width,
+      startPt: dir === "tb" ? e.clientY : e.clientX,
+      total: dir === "tb" ? r.height : r.width,
       lastFit: 0,
       pointerId: e.pointerId,
     };
-    document.body.classList.add("split-dragging", g.dir === "tb" ? "split-drag-tb" : "split-drag-lr");
+    document.body.classList.add("split-dragging", dir === "tb" ? "split-drag-tb" : "split-drag-lr");
   }, [groupOf]);
   const onDivMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     const dg = splitDragRef.current;
@@ -6621,7 +6669,7 @@ export default function App() {
         return sidRef.current === sp.second ? "main" : "second";
       }
       for (const slot of ["main", "second"] as const) {
-        const el = termRef.current.querySelector(sp.dir === "tb"
+        const el = termRef.current.querySelector(sp.dir === "tb" || sp.id === autoStackRef.current
           ? (slot === "main" ? ".pane-top" : ".pane-bottom")
           : (slot === "main" ? ".pane-left" : ".pane-right"));
         const r = el?.getBoundingClientRect();
@@ -6806,7 +6854,7 @@ export default function App() {
 
   // 危险动作确认（P1-5/P1-4）：断开活会话、删除主机都先过弹层；死会话直接关（无需确认）
   const [confirm, setConfirm] = useState<
-    { kind: "closeSession"; sid: string; hostName: string; paneCount: number } | { kind: "deleteHost"; id: string; name: string } | { kind: "deleteIdentity"; id: string; label: string } | null
+    ConfirmState | null
   >(null);
   // R23（§6.4 关闭活动会话）：确认框展示可查证影响（转发数可查；任务/传输未知如实标注）
   const [confirmImpact, setConfirmImpact] = useState<{ forwards: number } | null>(null);
@@ -6912,10 +6960,10 @@ export default function App() {
   // （关标签/切标签/把窗口切全屏），Ctrl+T 还会把快速连接里已填的表单悄悄换成新建。
   // 现场恢复中（restoring）同样收进（审核轮：恢复遮罩只挡指针，⌘K/⌘T 曾在遮罩
   // 后照常派发——同主机新会话会被恢复探测误认成恢复目标，checkpoint 落错对象）。
-  const dialogModal = !!(paletteOpen || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
+  const dialogModal = !!(paletteOpen || persistentModal || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
     || detail || detailErr || showAddHost || showQuickConnect || showSettings
     || !!restoring);
-  const modal = !!(paletteOpen || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
+  const modal = !!(paletteOpen || persistentModal || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
     || detail || detailErr || showAddHost || showQuickConnect || showSettings
     // 大屏覆盖层与 tmux 墙是整幅视觉顶层：不收进模态门的话，Ctrl/⌘F 会在遮罩
     // 后面打开看不见的搜索框并抢焦，Ctrl/⌘W 还会在墙后面弹「关闭会话」确认。
@@ -6986,7 +7034,7 @@ export default function App() {
   }, [modal, inTauri, noteTerminalFocus]);
   const requestCloseSession = useCallback((s: SessionInfo) => {
     if (s.state === "Disconnected") { void disconnectSid(s.id); return; }
-    setConfirm({ kind: "closeSession", sid: s.id, hostName: s.host_name, paneCount: s.panes?.length ?? 0 });
+    setConfirm({ kind: "closeSession", sid: s.id, hostName: tabStateRef.current.names[s.id] ?? s.host_name, persistent: !!s.persistent, paneCount: s.panes?.length ?? 0 });
   }, [disconnectSid]);
   const deleteHost = async (id: string) => {
     try {
@@ -7005,7 +7053,21 @@ export default function App() {
     confirmBusyRef.current = true;
     setConfirmBusy(true);
     try {
-      if (confirm.kind === "closeSession") await disconnectSid(confirm.sid);
+      if (confirm.kind === "closeSession") {
+        if (confirm.terminate) {
+          const [remoteId, epoch] = confirm.terminate;
+          try {
+            await invoke("terminate_attached_session", { sid: confirm.sid, remoteId, epoch });
+            pushToast("ok", t("远端已接受终止请求"));
+            const ref = persistentRefs.find(x => x.session_id === remoteId && x.session_epoch === epoch);
+            if (ref) dismissPersistentRef(ref);
+          } catch (e) {
+            pushToast("err", friendlyError(e));
+            return;
+          }
+        }
+        await disconnectSid(confirm.sid);
+      }
       else if (confirm.kind === "deleteHost") await deleteHost(confirm.id);
       else {
         // R21 凭据删除：核心引用检查兜底（IdentityInUse 列占用主机），前端不自行判定
@@ -7435,8 +7497,8 @@ export default function App() {
   // 弹对话框——模式是入口级默认，右键「另存为…」（saveAs:true）不受影响。
   // 0.10.0 轮：批量下载（下载所选多选）由调用方先选好目录、经 opts.local 直给——
   // 一次目录选择器替代逐文件保存框，文件名沿用远端原名。
-  const downloadRemote = useCallback(async (rp: string, opts?: { saveAs?: boolean; local?: string }) => {
-    const s = sidRef.current;
+  const downloadRemote = useCallback(async (rp: string, opts?: { saveAs?: boolean; local?: string; sid?: string }) => {
+    const s = opts?.sid ?? sidRef.current;
     if (!s || !rp) return;
     const name = pathBasename(rp);
     const saveAs = opts?.saveAs ?? sftpSaveAs;
@@ -7481,11 +7543,11 @@ export default function App() {
   // C02 请求代际：同会话内快速连续导航（输入连击回车/父目录+刷新竞速）时，
   // 晚到的旧响应不得覆盖新路径——仅按 sid 判别不够（同会话内无 sid 变化），补代际
   const sftpGenRef = useRef(0);
-  useEffect(() => { sftpPathRef.current = sftpPath; }, [sftpPath]);
-  const loadDir = useCallback(async (p: string): Promise<boolean> => {
+  useLayoutEffect(() => { sftpPathRef.current = sftpPath; }, [sftpPath]);
+  const loadDir = useCallback(async (p: string, generation?: number): Promise<boolean> => {
     const s = sidRef.current;
     if (!s || !p.trim()) return false;
-    const gen = ++sftpGenRef.current;
+    const gen = generation ?? ++sftpGenRef.current;
     setSftpLoading(true); setSftpErr(null);
     try {
       const es = await invoke("sftp_list", { sid: s, path: p.trim() });
@@ -7493,7 +7555,13 @@ export default function App() {
       setSftpEntries(es);
       if (sftpPathRef.current !== p.trim()) {
         // 换目录 = 换选择域：选择/光标随目录走，不跨目录保留（恢复面按会话快照承担）
-        setSftpSel(new Set()); sftpAnchorRef.current = null; setSftpCursor(-1);
+        setSftpSel(new Set()); sftpAnchorRef.current = null; setSftpCursorName(null);
+      } else {
+        // 刷新后已消失的文件不再参与选择或后续操作。
+        const names = new Set(es.map(e => e.name));
+        setSftpSel(prev => new Set([...prev].filter(name => names.has(name))));
+        setSftpCursorName(prev => prev && names.has(prev) ? prev : null);
+        if (sftpAnchorRef.current && !names.has(sftpAnchorRef.current)) sftpAnchorRef.current = null;
       }
       setSftpPath(p.trim());
       setSftpPathInput(p.trim());
@@ -7504,7 +7572,7 @@ export default function App() {
         // 列表清空（审查二轮 UX2-10②）：错误条与旧目录列表同屏会被误读为当前
         // 目录内容——导航失败诚实清场；面包屑/路径不动（用户仍在原目录语境）
         setSftpEntries([]);
-        setSftpSel(new Set()); sftpAnchorRef.current = null; setSftpCursor(-1);
+        setSftpSel(new Set()); sftpAnchorRef.current = null; setSftpCursorName(null);
       }
       return false;
     } finally {
@@ -7519,11 +7587,11 @@ export default function App() {
     const s = sidRef.current;
     if (!s || !p.trim()) return false;
     const from = sftpPathRef.current;
-    const genAtStart = sftpGenRef.current;
+    const genAtStart = ++sftpGenRef.current;
     try {
       const r = await invoke("sftp_resolve_path", { sid: s, path: p.trim() });
-      if (sidRef.current !== s) return false;
-      const ok = await loadDir(r.canonical);
+      if (sidRef.current !== s || sftpGenRef.current !== genAtStart) return false;
+      const ok = await loadDir(r.canonical, genAtStart);
       if (ok && r.canonical !== from && sidRef.current === s) {
         setSftpHist((h) => from ? [...h.slice(-49), from] : h);
         setSftpFwd([]);
@@ -7537,37 +7605,30 @@ export default function App() {
         // 同 loadDir（审查二轮 UX2-10②）：resolve 失败同样清列表，不给「错误条
         // + 旧目录内容」的误读同屏
         setSftpEntries([]);
-        setSftpSel(new Set()); sftpAnchorRef.current = null; setSftpCursor(-1);
+        setSftpLoading(false);
+        setSftpSel(new Set()); sftpAnchorRef.current = null; setSftpCursorName(null);
       }
       return false;
     }
   }, [loadDir]);
 
   // R31 §350 返回/前进：栈内存的是已访问 canonical 路径，直接 loadDir（不再入栈）。
-  // rev-r31 低-3：目标已失效（被删/无权限）时栈不消耗、对侧不残留——回滚本次弹出
+  // 只在目标加载成功时提交历史。失败、切会话和被新导航取代都不消费栈。
   const sftpGoBack = useCallback(async () => {
     if (!sftpHist.length) return;
-    const s = sidRef.current;
+    const from = sftpPathRef.current;
     const target = sftpHist[sftpHist.length - 1];
+    if (!await loadDir(target)) return;
     setSftpHist((h) => h.slice(0, -1));
-    if (sftpPathRef.current) setSftpFwd((f) => [...f.slice(-49), sftpPathRef.current]);
-    const okNav = await loadDir(target);
-    if (!okNav && sidRef.current === s) {
-      setSftpHist((h) => [...h, target]);
-      setSftpFwd((f) => f.slice(0, -1));
-    }
+    if (from) setSftpFwd((f) => [...f.slice(-49), from]);
   }, [sftpHist, loadDir]);
   const sftpGoFwd = useCallback(async () => {
     if (!sftpFwd.length) return;
-    const s = sidRef.current;
+    const from = sftpPathRef.current;
     const target = sftpFwd[sftpFwd.length - 1];
+    if (!await loadDir(target)) return;
     setSftpFwd((f) => f.slice(0, -1));
-    if (sftpPathRef.current) setSftpHist((h) => [...h.slice(-49), sftpPathRef.current]);
-    const okNav = await loadDir(target);
-    if (!okNav && sidRef.current === s) {
-      setSftpFwd((f) => [...f, target]);
-      setSftpHist((h) => h.slice(0, -1));
-    }
+    if (from) setSftpHist((h) => [...h.slice(-49), from]);
   }, [sftpFwd, loadDir]);
 
   // C4：符号链接点击——stat 探明目标（is_dir 为跟随语义）再决定进入/下载；
@@ -7590,12 +7651,14 @@ export default function App() {
   // R31 §348 按会话保存浏览状态：切走存快照、切回恢复（路径/条目/错误/选择/历史）；
   // 无快照的新会话清空待命，§348 首载链照常。会话关闭由下方 prune 清快照。
   const sftpFirstSidRef = useRef<string | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const prev = sftpPrevSidRef.current;
     if (prev && prev !== sid) {
       sftpSavedRef.current.set(prev, {
         path: sftpPath, entries: sftpEntries, err: sftpErr,
         sel: [...sftpSel], hist: sftpHist, fwd: sftpFwd, anchor: sftpAnchorRef.current,
+        filter: sftpFilter, cursor: sftpCursorName, editPath: sftpEditPath,
+        pathInput: sftpPathInput, byPathOpen, downloadPath,
       });
     }
     sftpPrevSidRef.current = sid;
@@ -7607,7 +7670,7 @@ export default function App() {
     setSftpLoading(false);
     const saved = sid ? sftpSavedRef.current.get(sid) : undefined;
     if (saved) {
-      setSftpPath(saved.path); setSftpPathInput(saved.path); setSftpEntries(saved.entries);
+      setSftpPath(saved.path); setSftpPathInput(saved.pathInput); setSftpEntries(saved.entries);
       setSftpErr(saved.err); setSftpSel(new Set(saved.sel)); setSftpHist(saved.hist); setSftpFwd(saved.fwd);
       sftpAnchorRef.current = saved.anchor;
     } else {
@@ -7617,8 +7680,12 @@ export default function App() {
       setSftpPath(""); setSftpPathInput("");
       setSessionCwd(null);
     }
-    setSftpCursor(-1);
-    sftpFirstSidRef.current = saved ? sid : null;
+    setSftpCursorName(saved?.cursor ?? null);
+    setSftpFilter(saved?.filter ?? "");
+    setSftpEditPath(saved?.editPath ?? false);
+    setByPathOpen(saved?.byPathOpen ?? false);
+    setDownloadPath(saved?.downloadPath ?? "");
+    sftpFirstSidRef.current = saved?.entries != null ? sid : null;
     // 快照读取只在切会话时刻发生——依赖刻意收窄（同既有 H1 纪律）
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sid]);
@@ -7638,15 +7705,18 @@ export default function App() {
       if (sessionCwd.cwd) {
         // 首载也走 resolve，避免把未经后端确认的 shell cwd 直接当成 SFTP 浏览面。
         // Windows 本机会话会在这里得到 `\\?\C:\…` 的规范路径。
-        const ok = await navigateTo(sessionCwd.cwd);
-        if (ok || sidRef.current !== sid) return;
+        const pending = navigateTo(sessionCwd.cwd);
+        const gen = sftpGenRef.current;
+        const ok = await pending;
+        if (ok || sidRef.current !== sid || sftpGenRef.current !== gen) return;
       }
+      const gen = ++sftpGenRef.current;
       try {
         const r = await invoke("sftp_resolve_path", { sid, path: null });
-        if (sidRef.current !== sid) return;
-        await loadDir(r.canonical);
+        if (sidRef.current !== sid || sftpGenRef.current !== gen) return;
+        await loadDir(r.canonical, gen);
       } catch (e) {
-        if (sidRef.current === sid) setSftpErr(friendlyError(e));
+        if (sidRef.current === sid && sftpGenRef.current === gen) setSftpErr(friendlyError(e));
       }
     })();
   }, [sid, sessionCwd, loadDir, navigateTo]);
@@ -7673,9 +7743,8 @@ export default function App() {
     };
     return rows.slice().sort(cmp);
   }, [sftpEntries, sftpFilter, sftpShowHidden, sftpSort]);
-  useEffect(() => {
-    setSftpCursor((c) => (sftpShown.length ? Math.min(c, sftpShown.length - 1) : -1));
-  }, [sftpShown.length]);
+  const sftpCursor = useMemo(() => sftpCursorName == null ? -1 :
+    sftpShown.findIndex(entry => entry.name === sftpCursorName), [sftpShown, sftpCursorName]);
   // R31 §350 选择：单击选中、⌘/Ctrl 切换、Shift 范围（锚点行）；多选下载只取文件，
   // 目录/特殊文件给明确信息（§350「目录下载给明确信息」——不静默跳过）
   const sftpRowClick = useCallback((e: DirEntryS, idx: number, ev: React.MouseEvent) => {
@@ -7691,7 +7760,8 @@ export default function App() {
       setSftpSel(new Set([e.name]));
       sftpAnchorRef.current = e.name;
     }
-    setSftpCursor(idx);
+    setSftpCursorName(e.name);
+    sftpListRef.current?.focus({ preventScroll: true });
   }, [sftpShown]);
   const sftpActivate = useCallback((e: DirEntryS, at?: { x: number; y: number }) => {
     // Enter/双击激活：目录进入、链接探明（R30 语义）、文件弹可用动作（不直接执行 §350）
@@ -7732,8 +7802,8 @@ export default function App() {
       }
       if (!batchDir) return; // 用户取消——整批不发起
     }
-    for (const t of targets) {
-      await downloadRemote(t, batchDir ? { local: joinPath(batchDir, pathBasename(t)) } : undefined);
+    for (const target of targets) {
+      await downloadRemote(target, { sid: s, local: batchDir ? joinPath(batchDir, pathBasename(target)) : undefined });
     }
     if (skippedDirs > 0 || skippedOther > 0) {
       const parts: string[] = [];
@@ -7749,13 +7819,22 @@ export default function App() {
   //（目录进入/文件动作菜单）、Space 切换选中；不与筛选输入抢键（各自 onKeyDown 独立）
   const sftpListRef = useRef<HTMLDivElement | null>(null);
   const sftpListKey = (ev: React.KeyboardEvent) => {
+    if (ev.target !== ev.currentTarget || isImeComposing(ev)) return;
     const n = sftpShown.length;
     if (!n) return;
     const cur = sftpCursor;
-    if (ev.key === "ArrowDown") { ev.preventDefault(); setSftpCursor(Math.min(n - 1, cur + 1)); }
-    else if (ev.key === "ArrowUp") { ev.preventDefault(); setSftpCursor(Math.max(0, cur - 1)); }
-    else if (ev.key === "Home") { ev.preventDefault(); setSftpCursor(0); }
-    else if (ev.key === "End") { ev.preventDefault(); setSftpCursor(n - 1); }
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(ev.key)) {
+      ev.preventDefault();
+      const next = ev.key === "Home" ? 0 : ev.key === "End" ? n - 1
+        : ev.key === "ArrowDown" ? Math.min(n - 1, cur + 1) : Math.max(0, cur - 1);
+      if (ev.shiftKey) {
+        const anchor = sftpShown.findIndex(row => row.name === sftpAnchorRef.current);
+        const start = anchor >= 0 ? anchor : Math.max(0, cur);
+        sftpAnchorRef.current = sftpShown[start].name;
+        setSftpSel(new Set(sftpShown.slice(Math.min(start, next), Math.max(start, next) + 1).map(row => row.name)));
+      } else sftpAnchorRef.current = sftpShown[next].name;
+      setSftpCursorName(sftpShown[next].name);
+    }
     else if (ev.key === "Enter") {
       if (cur < 0 || cur >= n) return;
       ev.preventDefault();
@@ -8052,6 +8131,7 @@ export default function App() {
     localShellPath?: string,
     localNew = true,
     observer?: { onAttempt?: (attemptId: string) => void; onDone?: (sid: string | null) => void; viewId?: string | null },
+    direct = false,
   ) => {
     // 同主机并发建连闸（主机卡/连接钮共用）：在 begin_connection 应答前
     // connectingIds 仍是空的，双击会真的发两次 begin；本机 new_session 又绕过
@@ -8063,6 +8143,20 @@ export default function App() {
       return false;
     }
     pendingHostsRef.current.add(lockId);
+    if (!observer && !direct && !draft && !intoSplit && host.id !== "local" && preferredHosts.has(host.id)) {
+      try {
+        const res = await invoke("open_persistent_session", { hostId: host.id, sessionName: host.name });
+        setPersistentResumeBySid(prev => ({ ...prev, [res.session_id]: res.report }));
+        wsArmRef.current();
+        void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
+        await refreshLists();
+        await attachSessionRef.current(res.session_id);
+        return true;
+      } catch (e) {
+        pushToast("err", friendlyError(e));
+        return false;
+      } finally { pendingHostsRef.current.delete(lockId); }
+    }
     // 本轮：任何建连路径都恢复「从最近连接隐藏」的主机——重新连了就是「最近」
     setRecentHidden(host.id, false);
     // §6.3：点击时刻的焦点代际——完成时代际未变且窗口前台才落终端焦点
@@ -8365,6 +8459,22 @@ export default function App() {
       }
       return waitMountedTerminal(sid);
     };
+    const restorePersistent = async (hostId: string, [remoteSessionId, remoteSessionEpoch]: [string, string],
+      title: string | null, view: string | null) => {
+      try {
+        const res = await invoke("open_persistent_session", { hostId, remoteSessionId, remoteSessionEpoch,
+          sessionName: title ?? persistentRefs.find(x => x.host_id === hostId && x.session_id === remoteSessionId &&
+            x.session_epoch === remoteSessionEpoch)?.name });
+        const vid = adoptViewId(tabStateRef.current, res.session_id, view);
+        void invoke("set_view_id", { sid: res.session_id, viewId: vid }).catch(() => {});
+        setPersistentResumeBySid(prev => ({ ...prev, [res.session_id]: res.report }));
+        await refreshLists();
+        return { sid: res.session_id, timedOut: false };
+      } catch (e) {
+        pushToast("err", friendlyError(e));
+        return { sid: null, timedOut: false };
+      }
+    };
     const dress = async (spec: RestorePanelSpec, sid: string) => {
       // 存档里的名字（tmux 会话名 / MAIN_KEY 哨兵）→ 运行态的视图 id
       const viewIdOfName = (name: string): string | null => {
@@ -8386,6 +8496,7 @@ export default function App() {
         throw new Error("restore: terminal not mounted");
       }
       if (restoreCancelRef.current) throw new Error("restore: cancelled");
+      if (spec.persistent) return; // sessiond owns the live screen, including the alternate buffer.
       const e = spec.content;
       if (e) {
         let when = e.saved_at;
@@ -8467,13 +8578,16 @@ export default function App() {
           const spec = queue[i];
           busy++;
           progress();
-          const r = await restoreConnect(host, spec.shell, spec.viewId);
+          const r = spec.persistent
+            ? await restorePersistent(hostId, spec.persistent, spec.title, spec.viewId)
+            : await restoreConnect(host, spec.shell, spec.viewId);
           busy--;
           if (!r.sid || r.timedOut || restoreCancelRef.current) {
             // 超时/取消时核心已经（或将）结算取消；若恰逢已 Ready，cancel_connection 的
             // already_ready 契约负责关闭，绝不重放一个已不属于恢复流程的迟到会话
             if (r.sid) await closeSessionForFailedRestore(r.sid);
             mark(spec, null, false);
+            if (spec.persistent && !restoreCancelRef.current) continue;
             for (const rest of queue.slice(i + 1)) mark(rest, null, false);
             return;
           }
@@ -8745,7 +8859,7 @@ export default function App() {
       // tmux 联动：勾了「下次自动」的主机，手动重连成功即静默恢复现场（确定性
       // 路径——demo 域 300ms 轮询会让事件钩子的 prev 判定错过窗口；真实域泵自动
       // 重连由 applyStateEvent 的事件钩子覆盖）。延迟 1.2s 等重注入/启动命令落定。
-      if (s.kind === "ssh" && tmuxPrefsRef.current.auto.has(s.host_id)
+      if (s.kind === "ssh" && legacyEnabled(s) && tmuxPrefsRef.current.auto.has(s.host_id)
         && !tmuxRestoringRef.current.has(s.id)) {
         window.setTimeout(() => {
           const sf = sessionsRef.current.find((x) => x.id === s.id);
@@ -8867,7 +8981,7 @@ export default function App() {
   // 横幅降级为普通重连呈现；核心保留上次结果，断线后再探也拿不到新的。
   useEffect(() => {
     for (const s of sessions) {
-      if (s.kind !== "ssh" || tmuxProbedRef.current.has(s.id)) continue;
+      if (s.kind !== "ssh" || !legacyEnabled(s) || tmuxProbedRef.current.has(s.id)) continue;
       if (s.state !== "Connected" && s.state !== "Reconfirming") continue;
       tmuxProbedRef.current.add(s.id);
       // 坑 83：真实核心对 SSH 会话无条件回 Some(TmuxStatus)（未探测=available:false
@@ -8881,7 +8995,7 @@ export default function App() {
         })
         .catch(() => { /* 保持无清单态，横幅按无 tmux 呈现 */ });
     }
-  }, [sessions]);
+  }, [sessions, legacyTmux]);
 
   // tmux 快接菜单（工具栏钮）：主动接入的唯一常驻入口。开菜单重探一发（静默探
   // 测每会话只打一发，清单可能陈旧；exec_fresh 独立通道零屏污染）；点选走恢复
@@ -9199,6 +9313,7 @@ export default function App() {
   // 五轮架构审计：曾是 useMemo——但依赖里 createSession/toggleSessionLog/takeover
   // 等是每次渲染新建的普通函数，memo 从未命中，徒留 24 项依赖数组的维护负担与
   // 「已优化」的错觉；数组本身构建很便宜（几个循环），改为普通求值。
+  const nextAppearance = APPEARANCES[(APPEARANCES.findIndex((a) => a.id === appearance) + 1) % APPEARANCES.length];
   const paletteItems = (() => {
     const items: PaletteItem[] = [];
     const active = sessions.find((x) => x.id === sid);
@@ -9206,6 +9321,7 @@ export default function App() {
     for (const s of sessions) {
       items.push({
         id: "goto-" + s.id, group: t("会话"),
+        host: { id: s.host_id, local: s.kind === "local" },
         title: t("切换到 {0}", tabNames[s.id] ?? s.host_name),
         hint: stLabel(s), keywords: s.host_name + " 切换",
         run: () => { void attachSession(s.id).catch((e) => pushToast("err", errMsg(e))); },
@@ -9214,6 +9330,7 @@ export default function App() {
     if (hosts.some((h) => h.address === "local" || h.id === "local")) {
       items.push({
         id: "local-term", group: t("连接"), title: t("打开本地终端"), hint: t("本机 PTY"),
+        host: { id: "local", local: true },
         run: () => { const lh = hosts.find((h) => h.id === "local"); if (lh) void createSession(lh); },
       });
     }
@@ -9244,6 +9361,7 @@ export default function App() {
       if (h.id === "local") continue;
       items.push({
         id: "conn-" + h.id, group: t("连接"),
+        host: { id: h.id, local: false },
         title: t("连接 {0}", h.name),
         hint: `${h.username}@${h.address}:${h.port}`, keywords: [h.address, h.username, ...(h.tags ?? []), "连接"].join(" "),
         run: () => { void createSession(h).catch((e) => pushToast("err", errMsg(e))); },
@@ -9291,7 +9409,7 @@ export default function App() {
       }
       // tmux 联动：当前主机有 tmux 会话清单时给按需切换入口——会话管理器的最终
       // 形态不是面板，是命令面板里几行按需出现的条目；无 tmux 时一个字都不多。
-      const atmux = active.kind === "ssh" ? active.tmux : null;
+      const atmux = active.kind === "ssh" && legacyEnabled(active) ? active.tmux : null;
       if (atmux?.available && atmux.sessions.length > 0
         && (active.state === "Connected" || active.state === "Reconfirming")) {
         for (const ms of atmux.sessions) {
@@ -9367,8 +9485,7 @@ export default function App() {
       run: () => setShowSettings(true),
     });
     {
-      const idx = APPEARANCES.findIndex((a) => a.id === appearance);
-      const next = APPEARANCES[(idx + 1 + APPEARANCES.length) % APPEARANCES.length];
+      const next = nextAppearance;
       items.push({
         id: "cycle-appearance", group: t("应用"),
         title: t("外观切换为「{0}」", t(next.label)), hint: t("跟随系统 / 深色 / 浅色 循环"),
@@ -9477,12 +9594,18 @@ export default function App() {
   // 会话清单行：桌面「标签列表」与移动端紧凑切换器共用（GitHub #45 把标签按钮行
   // 收成一颗下拉）。切换走 attachSession；关闭走 requestCloseSession，与标签 ✕
   // 同一确认契约（活动会话先确认影响）。
-  const sessionMenuRows = () => (
+  const sessionEndpoint = (s: SessionInfo) => {
+    const host = hosts.find(h => h.id === s.host_id);
+    if (!host || s.kind === "local") return s.host_name;
+    return `${host.username}@${host.address}:${host.port}`;
+  };
+  const sessionMenuRows = (visible = sessions, filtered = false) => (
     <>
       {sessions.length === 0 && <div className="dim" style={{ padding: "6px 10px" }}>{t("暂无会话")}</div>}
-      {sessions.map((s) => {
+      {visible.map((s) => {
         const st = stateLabel(s.state);
         const label = tabNames[s.id] ?? s.host_name;
+        const source = desktopLayout ? sessionEndpoint(s) : "";
         // KI-144：菜单行同步标签活跃度——久未输出改报「N 分钟无输出」+ 空心点 + 非当前行
         // 文字退一档；正在输出只做静态辉光（菜单是瞬时界面，光环节拍只服务标签条）。
         const idle = idleMin[s.id];
@@ -9492,11 +9615,14 @@ export default function App() {
           <div className={"tm-row" + (sid === s.id ? " tm-active" : "")
             + (idle !== undefined ? " tm-idle" : "") + (live ? " tm-live" : "")}
             key={s.id} data-sid={s.id}>
-            <button className="tm-main" role="menuitem" title={`${label} · ${status}`}
+            <button className="tm-main" role="menuitem" title={[label, source !== label && source, status].filter(Boolean).join(" · ")}
               onClick={() => { setTabsMenuOpen(false); void attachSession(s.id); }}>
-              <span className={"tab-dot " + st.cls} />
+              {desktopLayout && <HostSymbol id={s.host_id} local={s.kind === "local"} />}
+              {!desktopLayout && <span className={"tab-dot " + st.cls} aria-hidden="true" />}
               <span className="tab-label">{label}</span>
-              <span className={"mono " + (idle !== undefined ? "dim" : st.cls)} style={{ fontSize: "calc(10px * var(--ui-font-scale))", marginLeft: "auto" }}>{status}</span>
+              {desktopLayout && <span className={"tab-dot " + st.cls} aria-hidden="true" />}
+              <span className={"mono tm-state " + (idle !== undefined ? "dim" : st.cls)}>{status}</span>
+              {source && source !== label && <bdi className="tm-source">{source}</bdi>}
             </button>
             {s.state === "Disconnected" && (
               <button className="tm-act" title={t("重连该会话")} disabled={reconnecting !== null}
@@ -9511,7 +9637,7 @@ export default function App() {
       {/* 收纳批量入口（随标签列表菜单）：收纳其余 / 展开全部。只在有意义时出现。
           用 tm-batch 而不是 tm-row：它们不是会话行（不计入会话数/关闭动作）。
           移动端标签条（.tabbar）被隐藏，收纳没有可见表现——与标签条显隐同源收起入口 */}
-      {!isMobilePlatform() && tabEntries.length > 1 && (
+      {!filtered && !isMobilePlatform() && tabEntries.length > 1 && (
         <div className="tm-batch">
           <button className="tm-main" role="menuitem" data-testid="tm-collapse-others"
             title={t("把除当前标签外的其余标签收成短胶囊，排到标签条右侧（会话保持在线）")}
@@ -9520,7 +9646,7 @@ export default function App() {
           </button>
         </div>
       )}
-      {!isMobilePlatform() && collapsedCount > 0 && (
+      {!filtered && !isMobilePlatform() && collapsedCount > 0 && (
         <div className="tm-batch">
           <button className="tm-main" role="menuitem" data-testid="tm-expand-collapsed"
             title={t("把已收纳的短胶囊恢复为完整长度")}
@@ -9532,34 +9658,146 @@ export default function App() {
     </>
   );
 
+  const wideDesktop = useDesktopLayout();
+  const desktopLayout = wideDesktop && !isMobilePlatform() && !focusMode;
+  const dockActions = desktopLayout && hostbarOpen;
+  const [streamMetrics, setStreamMetrics] = useState(false);
+  const reading = desktopLayout && current && !splitPanes && activeConsoleMode === "stream" && !streamAltScreen;
+  const statusRequired = queueOpen || runningTransfers > 0 || broadcastOpen || broadcastTargets.length > 0 || forwards.length > 0;
+  const collapseStatus = reading && !streamMetrics && !statusRequired;
+  const workspaceActions = (
+    <>
+      <button className="ghost icon-btn" title={inTauri ? t("命令面板（{0}）", formatBinding(keymap.palette, isMacPlatform())) : t("命令面板")} aria-label={t("命令面板")} data-testid="palette-open"
+        onClick={() => setPaletteOpen(true)}><IconCommand size={14} /></button>
+      <button className={"ghost icon-btn" + (focusMode ? " ts-open" : "")} data-testid="focus-toggle"
+        title={focusMode ? t("退出专注模式（{0}）", FOCUS_KEY_LABEL)
+          : zenStripAuto ? t("专注模式（{0}）：隐藏标题栏/主机栏/工具栏并系统全屏，标签条藏为顶缘浮标", FOCUS_KEY_LABEL)
+          : t("专注模式（{0}）：隐藏标题栏/主机栏/工具栏并系统全屏，标签条保持常驻", FOCUS_KEY_LABEL)}
+        aria-pressed={focusMode} aria-label={focusMode ? t("退出专注模式") : t("进入专注模式")}
+        onClick={() => { setTmuxMenu(false); setTabsMenuOpen(false); applyFocus(!focusMode); }}>
+        {focusMode ? <IconMinimize size={14} /> : <IconMaximize size={14} />}
+      </button>
+      <button className="ghost icon-btn tabbar-admin" title={t("快速连接（不保存主机，临时连接一次）")} aria-label={t("快速连接")} data-testid="quick-connect-open" onClick={() => { setShowQuickConnect(true); setShowAddHost(false); setShowImport(false); }}><IconLink size={14} /></button>
+      {dockActions && (
+        <button className="ghost icon-btn" data-testid="cycle-appearance"
+          data-tool-hint=""
+          aria-label={t("外观切换为「{0}」", t(nextAppearance.label))}
+          onClick={() => changeAppearance(nextAppearance.id)}><IconPalette size={15} /></button>
+      )}
+    </>
+  );
+  const activityRail = (
+    <ActivityRail
+      settingsDocked={dockActions}
+      hostbarOpen={hostbarOpen}
+      toggleHostbar={toggleHostbar}
+      keymap={keymap}
+      monitorOpen={monitorOpen}
+      toggleMonitor={toggleMonitor}
+      monGeneral={monGeneral}
+      monNpu={monNpu}
+      showSettings={showSettings}
+      onOpenSettings={() => dispatchRef.current({ id: "settings" })}
+    />
+  );
+  const taskRail = (
+    <div className="rb-rail" data-testid="rb-rail" aria-label={t("任务面板视图")}>
+      <button className={"rail-btn" + (rightPanel === "files" ? " ts-open" : "")} data-testid="rb-files"
+        data-tool-hint="" aria-label={t("文件面板")} aria-pressed={rightPanel === "files"}
+        onClick={() => setRightPanel(rightPanel === "files" ? null : "files")}><IconFolder size={17} /></button>
+      {!desktopLayout && remoteOpen && (
+        <button className={"rail-btn" + (rightPanel === "forwards" ? " ts-open" : "")} data-testid="rb-forwards"
+          title={t("端口转发")} aria-label={t("端口转发面板")} aria-pressed={rightPanel === "forwards"}
+          onClick={() => setRightPanel(rightPanel === "forwards" ? null : "forwards")}><IconRoute size={17} /></button>
+      )}
+      {!desktopLayout && <button className={"rail-btn" + (rightPanel === "blocks" ? " ts-open" : "")} data-testid="rb-blocks"
+        title={t("命令块")} aria-label={t("命令块面板")} aria-pressed={rightPanel === "blocks"}
+        onClick={() => setRightPanel(rightPanel === "blocks" ? null : "blocks")}><IconBlocks size={17} /></button>}
+    </div>
+  );
+  const sessionToolbar = current && (
+    <SessionToolbar
+      current={current} cwd={currentCwd} sid={sid} oscTitles={oscTitles}
+      searchOpen={searchOpen} splitMenu={splitMenu} splitPanes={visibleSplit} autoStacked={autoStack === splitPanes?.id}
+      keyHint={(id) => formatBinding(keymap[id], isMacPlatform())}
+      toolsOpen={toolsOpen} toolsRef={toolsRef}
+      dispatchRef={dispatchRef} setSplitMenu={setSplitMenu}
+      setToolsOpen={setToolsOpen} setRightPanel={setRightPanel}
+      exitSplit={exitSplit}
+      rotateSplit={() => {
+        if (splitPanes) rotateSplitGroup(splitPanes.id, splitPanes.dir === "lr" ? "tb" : "lr");
+      }}
+      openSessionDetail={openSessionDetail} toggleSessionLog={toggleSessionLog}
+      requestCloseSession={requestCloseSession}
+      broadcastArmed={broadcastTargets.length} openBroadcast={() => setBroadcastOpen(true)}
+      canForward={remoteOpen}
+      tmuxMenu={tmuxMenu} setTmuxMenu={setTmuxMenu} tmuxMenuRef={tmuxMenuRef}
+      onPickTmux={(name) => pickTmuxSession(current, name)}
+      onPromotePaneToMain={(name) => void promotePaneToMain(current, name)}
+      onAddTmuxPane={(name) => void openTmuxPane(current, name)}
+      onOpenWall={() => { setTmuxMenu(false); setTmuxWallSid(current.id); }}
+      tmuxCreateOpen={tmuxCreateOpen} tmuxCreateName={tmuxCreateName}
+      tmuxCreateErr={tmuxCreateErr} tmuxCreateBusy={tmuxCreateBusy}
+      tmuxCreateTarget={tmuxCreateTarget} onTmuxCreateTarget={setTmuxCreateTarget}
+      onTmuxCreateOpen={() => { setTmuxCreateOpen(true); setTmuxCreateTarget("main"); setTmuxCreateErr(null); }}
+      onTmuxCreateCancel={() => { setTmuxCreateOpen(false); setTmuxCreateName(""); setTmuxCreateErr(null); }}
+      onTmuxCreateName={setTmuxCreateName}
+      onTmuxCreateSubmit={() => void submitTmuxCreate(current)}
+
+      paneNames={(current.panes ?? []).map((p) => p.tmux_session)}
+      paneCapReached={(current.panes ?? []).length >= PANE_MAX}
+      splitActive={!!splitPanes}
+      isViewedElsewhere={(name) => tmuxViewedElsewhere(current, name)}
+      renderTmuxQuick={!focusMode && legacyEnabled(current)}
+      onRefreshTmux={() => refreshTmuxList(current)}
+      consoleMode={activeConsoleMode}
+      onToggleConsoleMode={toggleConsoleMode}
+      onOpenPersistent={() => openPersistentModal(current)}
+    />
+  );
+
   return (
-    <div className={"app-shell" + (focusMode ? " focus-mode" : "") + (focusMode && zenStripAuto ? " zen-auto" : "")
+    <div className={"app-shell" + (desktopLayout ? " desktop-workspace" : "") + (focusMode ? " focus-mode" : "") + (focusMode && zenStripAuto ? " zen-auto" : "")
       + (focusMode && mobileChrome ? " m-chrome-open" : "")
       + (focusMode && focusMetrics ? " focus-metrics" : "")
       + (focusMode && inTauri && isMacPlatform() && !nativeFullscreen ? " focus-windowed" : "")}>
+      {!isMobilePlatform() && <ToolHint />}
       {/* 标题区 38（§4.2）：整行拖拽区；红绿灯安全区由 .native-chrome 留白；可交互控件不在拖拽链上 */}
       <Titlebar
         appVersion={appVersion}
         updateInfo={updateInfo}
         openExternal={openExternal}
         onOpenAbout={() => { setSettingsCat("about"); setShowSettings(true); }}
-      />
+      >{desktopLayout && activityRail}</Titlebar>
       <div className="workspace">
-        <ActivityRail
-          hostbarOpen={hostbarOpen}
-          toggleHostbar={toggleHostbar}
-          keymap={keymap}
-          monitorOpen={monitorOpen}
-          toggleMonitor={toggleMonitor}
-          monGeneral={monGeneral}
-          monNpu={monNpu}
-          showSettings={showSettings}
-          onOpenSettings={() => dispatchRef.current({ id: "settings" })}
-        />
+        {!desktopLayout && activityRail}
         {hostbarOpen && (
           /* 主机栏（拆分⑤出仓 components/hostbar.tsx，零语义变更）：搜索防抖、
              标签筛选、收藏分组卡片、导入面板挂载点、设置钮与宽度抓手 */
           <Hostbar
+            actions={dockActions ? workspaceActions : undefined}
+            hostSessions={h => {
+              const preferred = preferredHosts.has(h.id);
+              const rows = persistentRefs.filter(r => r.host_id === h.id);
+              if (!preferred && !rows.length) return null;
+              return <div className="host-persistent">
+                {rows.map(row => {
+                  const local = sessions.find(s => s.host_id === h.id && s.persistent?.[0] === row.session_id &&
+                    s.persistent[1] === row.session_epoch);
+                  return <button key={row.session_id} className="ghost" data-testid="host-persistent-session"
+                    title={row.name + " · " + row.session_id.slice(0, 8)}
+                    onClick={() => void reattachPersistentRef(row)}>
+                    <IconTerminal size={13} /><bdi>{local && tabNames[local.id] || row.name}</bdi>
+                    <small>{local ? t("切换到标签") : t("接回")}</small>
+                  </button>;
+                })}
+                {preferred && <button className="ghost" data-testid="host-direct"
+                  onClick={() => void createSession(h, false, undefined, undefined, true, undefined, true)}>
+                  <IconPlus size={13} />{t("新建普通 SSH")}
+                </button>}
+              </div>;
+            }}
+            settingsOpen={showSettings}
             hostbarWidth={hostbarWidth} hosts={hosts} activeHostId={current?.host_id}
             sessions={sessions} hostsLoaded={hostsLoaded} hostsError={hostsError}
             filteredHosts={filteredHosts} favHosts={favHosts} otherHosts={otherHosts}
@@ -9868,8 +10106,8 @@ export default function App() {
                             return;
                           }
                           zone = hitSlot === "main"
-                            ? (sp.dir === "tb" ? "t" : "l")
-                            : (sp.dir === "tb" ? "b" : "r");
+                            ? (sp.dir === "tb" || autoStackRef.current === sp.id ? "t" : "l")
+                            : (sp.dir === "tb" || autoStackRef.current === sp.id ? "b" : "r");
                         } else {
                           // 拖的是活动会话本身且它没有组：没有可组合的对象
                           // （placeInSplit 会 no-op），不渲染落点提示——提示必须与
@@ -9910,7 +10148,7 @@ export default function App() {
                   }}
                   // 闲置时长进提示与可访问名称：「正在输出」不进——它边沿频繁，为一句提示词整树重渲染不值。
                   // 收纳态提示里给完整名称（胶囊上只有两个字）并说明点击行为
-                  title={`${label} · ${memberStatusText}${group ? ` · ${t("{0} 个窗格", members.length)}` : ""}${idleMins !== null ? ` · ${idleText(idleMins)}` : ""}${i < 9 ? ` · ${isMacPlatform() ? "⌘" : "Ctrl+"}${i + 1}` : ""}${e.collapsed ? ` · ${t("已收纳（点击仍可打开）")}` : ""}`}
+                  title={`${label} · ${memberStatusText}${desktopLayout && oscTitles[rep] ? ` · ${oscTitles[rep]}` : ""}${desktopLayout && active && currentCwd && !group ? ` · ${currentCwd}` : ""}${group ? ` · ${t("{0} 个窗格", members.length)}` : ""}${idleMins !== null ? ` · ${idleText(idleMins)}` : ""}${i < 9 ? ` · ${isMacPlatform() ? "⌘" : "Ctrl+"}${i + 1}` : ""}${e.collapsed ? ` · ${t("已收纳（点击仍可打开）")}` : ""}`}
                   aria-label={`${t("{0}，{1}", label, memberStatusText)}${group ? t("，{0} 个窗格", members.length) : ""}${idleMins !== null ? t("，{0}", idleText(idleMins)) : ""}${i < 9 ? t("，{0}{1}", isMacPlatform() ? "⌘" : "Ctrl+", i + 1) : ""}${e.collapsed ? t("，已收纳（点击仍可打开）") : ""}`}
                   tabIndex={0}
                   role="tab"
@@ -9920,6 +10158,20 @@ export default function App() {
                     // Enter/Space 冒泡到标签处理器会 preventDefault 吞掉按钮默认点击、
                     // 误触 attachSession——只有标签本体直接按键才激活
                     if (ev.target !== ev.currentTarget) return;
+                    if (!ev.altKey && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey &&
+                        ["ArrowLeft", "ArrowRight", "Home", "End"].includes(ev.key)) {
+                      // 手动激活：浏览标签时不切换远端输入目标。
+                      const tabs = Array.from(tabbarRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? []);
+                      const index = tabs.indexOf(ev.currentTarget);
+                      if (index < 0) return;
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      const next = ev.key === "Home" ? 0 : ev.key === "End" ? tabs.length - 1
+                        : (index + (ev.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+                      tabs[next].focus({ preventScroll: true });
+                      tabs[next].scrollIntoView({ block: "nearest", inline: "nearest" });
+                      return;
+                    }
                     if (ev.key === "Enter" || ev.key === " ") {
                       ev.preventDefault();
                       if (group && active) return; // 已激活组标签：保留当前焦点格
@@ -9956,6 +10208,9 @@ export default function App() {
                     setTabMenu({ x: ev.clientX, y: ev.clientY, sid: rep });
                   }}
                 >
+                  {desktopLayout && !group && !e.collapsed && (
+                    <HostSymbol id={repSession.host_id} local={repSession.kind === "local"} />
+                  )}
                   {/* 状态点内套一层光环载体（terminal/activity.ts）：平时不可见，输出到达时
                       由节拍定时器用 WAAPI 在它身上放一圈；不接收指针，点它等于点状态点 */}
                   <span className={"tab-dot " + st.cls} aria-hidden="true"><span className="tab-ping" /></span>
@@ -10014,6 +10269,7 @@ export default function App() {
                   ) : (
                     <span className="tab-label">{e.collapsed ? shortLabel : label}</span>
                   )}
+                  {members.some(x => x.persistent_read_only) && <span className="tab-count">{t("只读")}</span>}
                   {group && <span className="tab-count" aria-hidden="true">{members.length}</span>}
                   {/* R27（§7.4）：关闭改真按钮——键盘 Tab 可达、focus-visible 可见、
                       可访问名称不依赖 hover；命中区 ≥28 由 CSS ::after 透明扩展。
@@ -10049,8 +10305,6 @@ export default function App() {
             title={splitGroupLabel ? t("退出分屏：解散「{0}」（两个会话都保留）", splitGroupLabel) : undefined}>{t("退出分屏")}</button>}
           {/* 十九轮：命令面板入口（⌘K / Ctrl+K 的可发现锚点）。快捷键是 native 域
               能力（demo 域 actions.ts 有 native 门），浏览器里不广告不存在的键 */}
-          <button className="ghost icon-btn" title={inTauri ? t("命令面板（{0}）", formatBinding(keymap.palette, isMacPlatform())) : t("命令面板")} aria-label={t("命令面板")} data-testid="palette-open"
-            onClick={() => setPaletteOpen(true)}><IconCommand size={14} /></button>
           {/* 专注模式小工具栏（用户反馈：连接现有配置主机与文件是最常用的两件事）。
               会话工具栏整条隐藏后，这两个入口在标签条补位；仍不进 .tabbar-admin，
               保持专注态的克制。连接菜单用 .tools-menu，随 zenPin 钉住标签条。 */}
@@ -10109,7 +10363,7 @@ export default function App() {
           )}
           {/* 专注模式保留 tmux 快接（用户反馈：管理入口不能因隐藏工具栏而消失）；
               退出专注已有右侧图标钮 + F11，不再重复放文字钮。 */}
-          {focusMode && current && (
+          {focusMode && current && legacyEnabled(current) && (
             <TmuxQuick
               current={current} sid={sid}
               tmuxMenu={tmuxMenu} setTmuxMenu={setTmuxMenu} tmuxMenuRef={tmuxMenuRef}
@@ -10132,28 +10386,29 @@ export default function App() {
               compact
             />
           )}
-          <button className={"ghost icon-btn" + (focusMode ? " ts-open" : "")} data-testid="focus-toggle"
-            title={focusMode ? t("退出专注模式（{0}）", FOCUS_KEY_LABEL)
-              : zenStripAuto ? t("专注模式（{0}）：隐藏标题栏/主机栏/工具栏并系统全屏，标签条藏为顶缘浮标", FOCUS_KEY_LABEL)
-              : t("专注模式（{0}）：隐藏标题栏/主机栏/工具栏并系统全屏，标签条保持常驻", FOCUS_KEY_LABEL)}
-            aria-pressed={focusMode} aria-label={focusMode ? t("退出专注模式") : t("进入专注模式")}
-            onClick={() => { setTmuxMenu(false); setTabsMenuOpen(false); applyFocus(!focusMode); }}>
-            {focusMode ? <IconMinimize size={14} /> : <IconMaximize size={14} />}
-          </button>
           <div className="st-tools tabbar-admin" ref={tabsMenuRef}>
-            <button className="ghost tab-all" title={t("所有标签")} aria-haspopup="menu" aria-expanded={tabsMenuOpen}
-              onClick={() => setTabsMenuOpen(!tabsMenuOpen)}>{t("标签列表")}<IconChevronDown size={12} /></button>
-            {tabsMenuOpen && (
+            <button className="ghost tab-all" title={t("所有标签")} aria-haspopup={desktopLayout ? "dialog" : "menu"} aria-expanded={tabsMenuOpen}
+              aria-label={t("所有标签")} onClick={() => setTabsMenuOpen(!tabsMenuOpen)}><span>{t("标签列表")}</span><IconChevronDown size={12} /></button>
+            {tabsMenuOpen && (desktopLayout ? (
+              <SessionPicker sessions={sessions} rows={sessionMenuRows}
+                identity={s => [tabNames[s.id], s.host_name, sessionEndpoint(s)].join(" ")}
+                onDismiss={() => {
+                  setTabsMenuOpen(false);
+                  tabsMenuRef.current?.querySelector<HTMLButtonElement>(".tab-all")?.focus({ preventScroll: true });
+                }} />
+            ) : (
               <div className="tools-menu tm-right" role="menu">
                 {sessionMenuRows()}
               </div>
-            )}
+            ))}
           </div>
           {/* 键位随键位表渲染（审查轮二同类修复漏网：此前写死 Ctrl+T，mac 上也显示 Ctrl）；
               tab-new 是 native 门动作，浏览器 demo 不广告不存在的键（同命令面板钮） */}
           <button className="ghost icon-btn tabbar-admin" title={inTauri ? t("新建连接（{0}）", formatBinding(keymap["tab-new"], isMacPlatform())) : t("新建连接")} aria-label={t("新建连接")} onClick={() => { setShowAddHost(!showAddHost); setShowImport(false); setShowQuickConnect(false); setPrefillEntry(null); }}><IconPlus size={14} /></button>
           {/* 十七轮：快速连接——不存主机一次性建连 */}
-          <button className="ghost icon-btn tabbar-admin" title={t("快速连接（不保存主机，临时连接一次）")} aria-label={t("快速连接")} data-testid="quick-connect-open" onClick={() => { setShowQuickConnect(true); setShowAddHost(false); setShowImport(false); }}><IconLink size={14} /></button>
+          {!dockActions && workspaceActions}
+          {desktopLayout && sessionToolbar}
+          {desktopLayout && taskRail}
         </div>
         {connError && (
           <div className="conn-error">
@@ -10179,47 +10434,7 @@ export default function App() {
             confirm-mask(90) 与全部菜单，toast 更高不受影响（恢复完才弹）；故意低于
             hk-mask(100/110)——恢复途中建连弹 TOFU 指纹/双因素门仍可交互，不会死锁。 */}
         <RestoreMask restoring={restoring} cancelRestore={cancelRestore} />
-        {/* 会话工具栏 40（拆分⑤出仓 components/session-toolbar.tsx，零语义变更） */}
-        {current && (
-          <SessionToolbar
-            current={current} cwd={currentCwd} sid={sid} oscTitles={oscTitles}
-            searchOpen={searchOpen} splitMenu={splitMenu} splitPanes={splitPanes}
-            keyHint={(id) => formatBinding(keymap[id], isMacPlatform())}
-            toolsOpen={toolsOpen} toolsRef={toolsRef}
-            dispatchRef={dispatchRef} setSplitMenu={setSplitMenu}
-            setToolsOpen={setToolsOpen} setRightPanel={setRightPanel}
-            exitSplit={exitSplit}
-            rotateSplit={() => {
-              if (splitPanes) rotateSplitGroup(splitPanes.id, splitPanes.dir === "lr" ? "tb" : "lr");
-            }}
-            openSessionDetail={openSessionDetail} toggleSessionLog={toggleSessionLog}
-            requestCloseSession={requestCloseSession}
-            broadcastArmed={broadcastTargets.length} openBroadcast={() => setBroadcastOpen(true)}
-            canForward={remoteOpen}
-            tmuxMenu={tmuxMenu} setTmuxMenu={setTmuxMenu} tmuxMenuRef={tmuxMenuRef}
-            onPickTmux={(name) => pickTmuxSession(current, name)}
-            onPromotePaneToMain={(name) => void promotePaneToMain(current, name)}
-            onAddTmuxPane={(name) => void openTmuxPane(current, name)}
-            onOpenWall={() => { setTmuxMenu(false); setTmuxWallSid(current.id); }}
-            tmuxCreateOpen={tmuxCreateOpen} tmuxCreateName={tmuxCreateName}
-            tmuxCreateErr={tmuxCreateErr} tmuxCreateBusy={tmuxCreateBusy}
-            tmuxCreateTarget={tmuxCreateTarget} onTmuxCreateTarget={setTmuxCreateTarget}
-            onTmuxCreateOpen={() => { setTmuxCreateOpen(true); setTmuxCreateTarget("main"); setTmuxCreateErr(null); }}
-            onTmuxCreateCancel={() => { setTmuxCreateOpen(false); setTmuxCreateName(""); setTmuxCreateErr(null); }}
-            onTmuxCreateName={setTmuxCreateName}
-            onTmuxCreateSubmit={() => void submitTmuxCreate(current)}
-
-            paneNames={(current.panes ?? []).map((p) => p.tmux_session)}
-            paneCapReached={(current.panes ?? []).length >= PANE_MAX}
-            splitActive={!!splitPanes}
-            isViewedElsewhere={(name) => tmuxViewedElsewhere(current, name)}
-            renderTmuxQuick={!focusMode}
-            onRefreshTmux={() => refreshTmuxList(current)}
-            consoleMode={activeConsoleMode}
-            onToggleConsoleMode={toggleConsoleMode}
-            onOpenPersistent={() => openPersistentModal(current)}
-          />
-        )}
+        {!desktopLayout && sessionToolbar}
         <HostKeyDialog hk={hostKeyQueue[0]} hkDlgRef={hkDlgRef} decideHostKey={decideHostKey} restoring={!!restoring} cancelRestore={cancelRestore} />
         <AuthPromptDialog ap={authPromptQueue[0]} authDlgRef={authDlgRef} authAnswer={authAnswer} setAuthAnswer={setAuthAnswer} answerAuthPrompt={answerAuthPrompt} restoring={!!restoring} cancelRestore={cancelRestore} />
         {/* 新建/编辑主机对话框（用户反馈二轮）：主机栏 220px 太挤——居中 560px 大窗，
@@ -10228,6 +10443,7 @@ export default function App() {
           <div className="hk-mask" role="dialog" aria-modal="true" aria-label={editingHost ? t("编辑主机") : t("新建连接")} data-testid="add-host-dialog">
             <div className="hk-dialog add-host-dlg" ref={addHostDlgRef}>
               <div className="dlg-head">
+                {desktopLayout && <IconServer size={18} />}
                 <b>{editingHost ? t("编辑主机") : t("新建连接")}</b>
                 <button className="ghost icon-btn" aria-label={t("关闭")}
                   onClick={closeAddHost}><IconX size={14} /></button>
@@ -10262,6 +10478,7 @@ export default function App() {
           <div className="hk-mask" role="dialog" aria-modal="true" aria-label={t("快速连接")} data-testid="quick-connect-dialog">
             <div className="hk-dialog add-host-dlg" ref={quickDlgRef}>
               <div className="dlg-head">
+                {desktopLayout && <IconLink size={18} />}
                 <b>{t("快速连接")}</b>
                 <button className="ghost icon-btn" aria-label={t("关闭")} onClick={closeQuickConnect}><IconX size={14} /></button>
               </div>
@@ -10281,10 +10498,13 @@ export default function App() {
         )}
         <div className="content">
         <div className="term-col">
-        <div className="term-wrap">
+        <div className="term-wrap"
+          onPointerDownCapture={attachHint ? () => setAttachHint(false) : undefined}
+          onKeyDownCapture={attachHint ? () => setAttachHint(false) : undefined}>
           {!sid && (
             /* 欢迎页（拆分⑤出仓 components/welcome.tsx，零语义变更） */
             <Welcome
+              desktopLayout={desktopLayout}
               onSelectSession={(id) => void attachSession(id)}
               sid={sid} sessions={sessions} hosts={hosts}
               lastSessionHosts={lastSessionHosts} recents={recents} recentsHidden={recentsHidden}
@@ -10338,17 +10558,17 @@ export default function App() {
           }}>
             {/* 分屏⑥轮：可拖拽分割条（退化态随窗格一起消失）。唯一 React 子节点——
                 .term-session 层由 makeTerm 以 appendChild 挂入，互不干扰 */}
-            {splitPanes && !splitDegraded && !splitPanes.maximized && (
+            {visibleSplit && !splitDegraded && !visibleSplit.maximized && (
               <div
                 ref={paneDivRef}
-                className={"pane-div " + (splitPanes.dir === "tb" ? "div-tb" : "div-lr")}
+                className={"pane-div " + (visibleSplit.dir === "tb" ? "div-tb" : "div-lr")}
                 data-testid="pane-div"
                 role="separator"
                 tabIndex={0}
-                aria-orientation={splitPanes.dir === "tb" ? "horizontal" : "vertical"}
+                aria-orientation={visibleSplit.dir === "tb" ? "horizontal" : "vertical"}
                 aria-valuemin={Math.round(SPLIT_FRAC_MIN * 100)}
                 aria-valuemax={Math.round(SPLIT_FRAC_MAX * 100)}
-                aria-valuenow={Math.round(splitPanes.frac * 100)}
+                aria-valuenow={Math.round(visibleSplit.frac * 100)}
                 aria-label={t("分屏分割条")}
                 title={`${t("拖拽调整两格比例（20%~80%）；双击复位对半")} · ${t("方向键调整比例（Shift 加速；Home/End 到两端）")}`}
                 onPointerDown={onDivDown}
@@ -10379,12 +10599,12 @@ export default function App() {
                   role="button"
                   title={t("分屏组：{0}（双击重命名）", splitGroupLabel ?? "")}
                   onPointerDown={(e) => e.stopPropagation()}
-                  onDoubleClick={(e) => { e.stopPropagation(); beginGroupRename(splitPanes.id, splitGroupLabel ?? ""); }}
+                  onDoubleClick={(e) => { e.stopPropagation(); beginGroupRename(visibleSplit.id, splitGroupLabel ?? ""); }}
                   onKeyDown={(e) => {
                     if (e.target !== e.currentTarget) return;
                     if (e.key === "Enter" || e.key === "F2") {
                       e.preventDefault(); e.stopPropagation();
-                      beginGroupRename(splitPanes.id, splitGroupLabel ?? "");
+                      beginGroupRename(visibleSplit.id, splitGroupLabel ?? "");
                       return;
                     }
                     if (e.key === "Escape" && groupRenaming !== null) {
@@ -10437,7 +10657,7 @@ export default function App() {
                     />
                   ) : (
                     <span className="div-group-name"
-                      onDoubleClick={(e) => { e.stopPropagation(); beginGroupRename(splitPanes.id, splitGroupLabel ?? ""); }}
+                      onDoubleClick={(e) => { e.stopPropagation(); beginGroupRename(visibleSplit.id, splitGroupLabel ?? ""); }}
                     >{splitGroupLabel}</span>
                   )}
                 </span>
@@ -10448,7 +10668,7 @@ export default function App() {
             {termDropHint && (() => {
               const sp = splitPanes;
               // 一组一标签：拖拽源恒为独立会话（组成员没有自己的标签），不存在「交换两格」
-              const side = sp?.dir === "tb"
+              const side = sp?.dir === "tb" || sp?.id === autoStackRef.current
                 ? (termDropHint === "t" ? "上" : "下")
                 : (termDropHint === "l" ? "左" : "右");
               const label = !sp
@@ -10485,6 +10705,19 @@ export default function App() {
               inert={modal}
               drafts={streamDrafts.current}
               session={current}
+              contextBar={reading && (
+                <div className="sc-context" data-testid="stream-context">
+                  <bdi>{current.host_name}</bdi>
+                  {currentHost && current.kind === "ssh" &&
+                    <bdi className="mono">{currentHost.username}@{currentHost.address}{currentHost.port === 22 ? "" : ":" + currentHost.port}</bdi>}
+                  <button type="button" className="ghost" data-testid="stream-metrics"
+                    aria-pressed={!collapseStatus} disabled={statusRequired}
+                    title={t("资源监控")} onClick={() => setStreamMetrics(v => !v)}>
+                    <IconGauge size={14} />{current.persistent ? t("持久会话") : sbLeft} · {stateLabel(current.state).text}
+                  </button>
+                </div>
+              )}
+              username={currentHost?.username}
               blocks={blocksList}
               cwd={currentCwd}
               isAltScreen={streamAltScreen}
@@ -10532,6 +10765,23 @@ export default function App() {
           )}
           {persistentModal && (
             <PersistentInstallCard
+              key={persistentModal.sid}
+              preferPersistent={preferredHosts.has(persistentModal.hostId)}
+              setPreferred={enabled => {
+                const next = new Set(preferredHosts);
+                if (enabled) next.add(persistentModal.hostId); else next.delete(persistentModal.hostId);
+                setPreferredHosts(next);
+                try { localStorage.setItem("ui.persistentHosts", JSON.stringify([...next])); } catch { /* private mode */ }
+              }}
+              hostId={persistentModal.hostId}
+              sessions={sessions}
+              onAttach={(ref) => { setPersistentModal(null); void reattachPersistentRef(ref); }}
+              onTerminate={(local, name) => {
+                if (!local.persistent || local.persistent_read_only) return;
+                setPersistentModal(null);
+                setConfirm({ kind: "closeSession", sid: local.id, hostName: name, persistent: true,
+                  paneCount: 0, terminate: local.persistent });
+              }}
               hostName={persistentModal.hostName}
               targetArch={persistentModal.targetArch}
               version={appVersion ?? APP_VERSION}
@@ -10554,18 +10804,19 @@ export default function App() {
                   .catch(() => {});
               }}
               busy={persistentModal.busy}
-              onAuthorize={() => void confirmPersistentSession()}
+              onAuthorize={(name) => void confirmPersistentSession(name)}
               onDecline={() => setPersistentModal(null)}
             />
           )}
           <DisconnectedOverlay
+            legacyTmux={!!current && legacyEnabled(current)}
             current={current}
             splitActive={!!splitPanes}
             tmuxPrefs={tmuxPrefs}
             updateTmuxPrefs={updateTmuxPrefs}
             tmuxBusy={tmuxBusy}
             reconnecting={reconnecting}
-            isPersistent={!!(current && persistentResumeBySid[current.id])}
+            isPersistent={!!current?.persistent}
             restoreTmuxScene={restoreTmuxScene}
             reconnectSession={reconnectSession}
           />
@@ -10576,7 +10827,7 @@ export default function App() {
             sftpPath={sftpPath}
             currentCwd={currentCwd}
           />
-          {attachHint && sid && (
+          {attachHint && sid && !splitPanes && !reading && (
             <div className="attach-hint">
               {current && current.state !== "Connected" && current.state !== "Reconfirming"
                 ? t("会话未连接——用横幅上的「重连恢复」接入")
@@ -10721,6 +10972,11 @@ export default function App() {
           />
           {showSettings && (
             <SettingsPanel
+              legacyTmux={legacyTmux}
+              changeLegacyTmux={(enabled) => {
+                setLegacyTmux(enabled);
+                try { localStorage.setItem("ui.legacyTmux", enabled ? "1" : "0"); } catch { /* private mode */ }
+              }}
               settingsCat={settingsCat}
               switchSettingsCat={switchSettingsCat}
               closeSettings={closeSettings}
@@ -10835,7 +11091,13 @@ export default function App() {
             )}
             <div className="tp-head">
               <b data-testid="tp-title">{rightPanel === "files" ? t("文件") : rightPanel === "forwards" ? t("端口转发") : t("命令块")}</b>
-              {tpFull && <span className="dim" style={{ fontSize: "calc(11px * var(--ui-font-scale))" }}>{t("空间不足——完整视图，终端仍在运行")}</span>}
+              {desktopLayout && current && (
+                <span className="tp-host" title={current.host_name}>
+                  <HostSymbol id={current.host_id} local={current.kind === "local"} />
+                  <bdi>{current.host_name}</bdi>
+                </span>
+              )}
+              {tpFull && <span className="dim tp-full-note">{t("空间不足——完整视图，终端仍在运行")}</span>}
               <span style={{ flex: 1 }} />
               <button className="ghost icon-btn" title={t("关闭面板（再次点「文件」/「工具」项亦可）")} aria-label={t("关闭任务面板")}
                 data-testid="tp-close"
@@ -10851,6 +11113,7 @@ export default function App() {
               sftpPath={sftpPath} sftpPathInput={sftpPathInput}
               sftpEntries={sftpEntries} sftpLoading={sftpLoading} sftpErr={sftpErr}
               sftpSel={sftpSel} sftpHist={sftpHist} sftpFwd={sftpFwd} sftpCursor={sftpCursor}
+              setSftpCursorName={setSftpCursorName}
               sftpEditPath={sftpEditPath} sftpFilter={sftpFilter} sftpShowHidden={sftpShowHidden}
               sftpSaveAs={sftpSaveAs} sftpSort={sftpSort} sftpShown={sftpShown} sftpListW={sftpListW}
               byPathOpen={byPathOpen} downloadPath={downloadPath}
@@ -10894,19 +11157,7 @@ export default function App() {
           </aside>
         )}
         {/* 右缘图标栏（活动栏轮）：任务面板三视图的常驻入口，与左活动栏同视觉语言。 */}
-        <div className="rb-rail" data-testid="rb-rail" aria-label={t("任务面板视图")}>
-          <button className={"rail-btn" + (rightPanel === "files" ? " ts-open" : "")} data-testid="rb-files"
-            title={t("文件")} aria-label={t("文件面板")} aria-pressed={rightPanel === "files"}
-            onClick={() => setRightPanel(rightPanel === "files" ? null : "files")}><IconFolder size={17} /></button>
-          {remoteOpen && (
-            <button className={"rail-btn" + (rightPanel === "forwards" ? " ts-open" : "")} data-testid="rb-forwards"
-              title={t("端口转发")} aria-label={t("端口转发面板")} aria-pressed={rightPanel === "forwards"}
-              onClick={() => setRightPanel(rightPanel === "forwards" ? null : "forwards")}><IconRoute size={17} /></button>
-          )}
-          <button className={"rail-btn" + (rightPanel === "blocks" ? " ts-open" : "")} data-testid="rb-blocks"
-            title={t("命令块")} aria-label={t("命令块面板")} aria-pressed={rightPanel === "blocks"}
-            onClick={() => setRightPanel(rightPanel === "blocks" ? null : "blocks")}><IconBlocks size={17} /></button>
-        </div>
+        {!desktopLayout && taskRail}
         </div>{/* /content */}
 
         {/* R35 S08 §194：传输队列=工作区底部抽屉，默认收起；后台事件只更新
@@ -10928,6 +11179,8 @@ export default function App() {
             不可用（非 Linux 远端/连续失败）时 MetricsBar 整段自隐藏，状态条照常。
             key=sid：切签重置差分基线，避免跨主机算出假速率 */}
         <StatusBar
+          collapsed={!!collapseStatus}
+          desktopLayout={desktopLayout}
           sbLeft={sbLeft}
           sid={sid}
           current={current}

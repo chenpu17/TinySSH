@@ -99,7 +99,7 @@ module.exports = {
     await page.waitForTimeout(500);
     ck.check("点「静林」后 data-theme=quiet-forest",
       (await paletteAttr(page)) === "quiet-forest", await paletteAttr(page));
-    // 还原默认色板（东京夜），不把 eink 泄给后续断言
+    // 切回东京夜，继续验证其他外观设置
     await page.evaluate(() => document.querySelector('[data-testid="chrome-palette-tokyo"]').click());
     await page.waitForTimeout(400);
     ck.check("还原：data-theme 回 tokyo", (await paletteAttr(page)) === "tokyo");

@@ -3,13 +3,32 @@
 // 导航与分组渲染；执行 = onClose 后再 run（避免面板 DOM 残留时切焦点）。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "./i18n";
-import { IconCommand, IconSearch, IconServer, IconSliders, IconTerminal, IconX } from "./icons";
+import {
+  IconBlocks, IconClock, IconCommand, IconCopy, IconEye, IconFolder, IconGauge, IconImport,
+  IconKeyboard, IconLink, IconMaximize, IconPalette, IconPencil, IconRoute, IconSearch,
+  IconServer, IconSliders, IconSplit, IconTerminal, IconX,
+} from "./icons";
+import { HostSymbol } from "./components/host-symbol";
 
-function highlight(text: string, query: string) {
-  const start = query ? text.toLowerCase().indexOf(query) : -1;
-  if (start < 0) return text;
-  const end = start + query.length;
-  return <>{text.slice(0, start)}<mark>{text.slice(start, end)}</mark>{text.slice(end)}</>;
+function highlight(text: string, pattern: RegExp | null) {
+  if (!pattern) return text;
+  return text.split(pattern).map((part, index) => index % 2 ? <mark key={index}>{part}</mark> : part);
+}
+
+const commandIcons: Record<string, typeof IconCommand> = {
+  "quick-connect": IconLink, "dup-tab": IconCopy, "rename-tab": IconPencil,
+  "split-active": IconSplit, "split-exit": IconSplit, "term-search": IconSearch,
+  "panel-files": IconFolder, "open-log": IconFolder, "panel-forwards": IconRoute,
+  "panel-blocks": IconBlocks, "panel-broadcast": IconKeyboard, "close-session": IconX,
+  "open-settings": IconSliders, "cycle-appearance": IconPalette, "toggle-hostbar": IconServer,
+  "toggle-monitor": IconGauge, "toggle-focus": IconMaximize, "toggle-zen-strip": IconEye,
+  "import-sshconfig": IconImport, "restore-scene": IconClock, "reconnect-last": IconClock,
+};
+
+function CommandIcon({ item }: { item: PaletteItem }) {
+  if (item.host) return <HostSymbol {...item.host} />;
+  const Icon = commandIcons[item.id] ?? IconCommand;
+  return <Icon size={16} />;
 }
 
 export interface PaletteItem {
@@ -17,6 +36,7 @@ export interface PaletteItem {
   title: string;
   /** 右侧弱化说明（快捷键提示 / 主机地址 / 会话状态等） */
   hint?: string;
+  host?: { id: string; local: boolean };
   /** 分组标题（会话 / 连接 / 当前会话 / 应用），按首次出现排序 */
   group: string;
   /** 参与匹配的补充词（不放主标题的别名，如 host id、英文别名） */
@@ -44,15 +64,22 @@ export function CommandPalette({ open, items, onClose }: {
   }, [open]);
 
   const query = q.trim().toLowerCase();
+  const words = useMemo(() => query ? [...new Set(query.split(/\s+/))] : [], [query]);
+  const pattern = useMemo(() => {
+    if (!words.length) return null;
+    // 搜索词按字面匹配，长词优先，避免短前缀切断完整主机名。
+    const literals = [...words].sort((a, b) => b.length - a.length)
+      .map(word => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    return new RegExp("(" + literals.join("|") + ")", "iu");
+  }, [words]);
   const filtered = useMemo(() => {
     if (!open) return [];
-    if (!query) return items;
-    const words = query.split(/\s+/);
+    if (!words.length) return items;
     return items.filter(it => {
       const text = [it.title, it.hint, it.keywords, it.group].join(" ").toLowerCase();
       return words.every(word => text.includes(word));
     });
-  }, [items, query, open]);
+  }, [items, words, open]);
 
   const selected = Math.min(sel, Math.max(filtered.length - 1, 0));
   useEffect(() => {
@@ -142,7 +169,7 @@ export function CommandPalette({ open, items, onClose }: {
               <div className="palette-group">
                 {g.name === t("会话") ? <IconTerminal size={14} /> : g.name === t("连接") ? <IconServer size={14} />
                   : g.name === t("应用") ? <IconSliders size={14} /> : <IconCommand size={14} />}
-                {g.name}
+                {g.name}<span className="palette-total" aria-hidden="true">{g.rows.length}</span>
               </div>
               {g.rows.map(({ it, i }) => (
                 <button
@@ -156,8 +183,9 @@ export function CommandPalette({ open, items, onClose }: {
                   onKeyDown={e => { if (e.key === "ArrowDown" || e.key === "ArrowUp") onKeyDown(e); }}
                   onClick={() => run(it)}
                 >
-                  <span className="palette-title">{highlight(it.title, query)}</span>
-                  {it.hint && <span className="palette-hint">{highlight(it.hint, query)}</span>}
+                  <span className="palette-symbol" aria-hidden="true"><CommandIcon item={it} /></span>
+                  <span className="palette-title">{highlight(it.title, pattern)}</span>
+                  {it.hint && <span className="palette-hint">{highlight(it.hint, pattern)}</span>}
                 </button>
               ))}
             </div>

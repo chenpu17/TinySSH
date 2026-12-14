@@ -222,19 +222,20 @@ module.exports = {
     ck.check("色板选择 KV 持久（ui.palette）",
       await page.evaluate(() => localStorage.getItem("ui.palette") === "obsidian"), "");
 
-    // 终端分类：终端行为（6 行）+ 终端外观（7 行）+ 舒适阅读预设（1 行）+ 滚轮与 TUI（1 行）四卡；
+    // 终端分类：终端行为、终端外观、舒适阅读预设、滚轮与 TUI 四卡。
     // 面板盒子尺寸恒定（分类切换只换内容不换盒子——用户反馈跳变）
     await page.click('[data-testid="settings-cat-terminal"]');
     await page.waitForTimeout(400);
-    ck.check("终端分类四卡（行为 6 行 + 外观 7 行 + 预设 1 行 + 滚轮 1 行）",
+    ck.check("终端分类四卡（行为 6 行 + 外观 7 行 + 预设 1 行 + 兼容和滚轮 2 行）",
       (await page.evaluate(() => {
         const cards = [...document.querySelectorAll(".settings-pane .set-card")].filter((e) => e.getClientRects().length > 0);
         if (cards.length !== 4) return false;
         const rows = (c) => c.querySelectorAll(".set-item").length;
         // P2-c 轮：行为卡 3→4（OSC 52 策略）；本地终端一等公民轮 4→5（本地 Shell 下拉）；
         // 启动自动打开本地终端 5→6；主题⑧轮外观卡 6→7（新增行高）、新增舒适阅读预设卡；
-        // KI-004 滚轮卡 1 行
-        return rows(cards[0]) === 6 && rows(cards[1]) === 7 && rows(cards[2]) === 1 && rows(cards[3]) === 1;
+        return rows(cards[0]) === 6 && rows(cards[1]) === 7 && rows(cards[2]) === 1 && rows(cards[3]) === 2 &&
+          !!cards[3].querySelector('[data-testid="term-wheel-rate-select"]') &&
+          !!cards[3].querySelector('[data-testid="legacy-tmux"]');
       })), await page.evaluate(() =>
         [...document.querySelectorAll(".settings-pane .set-card")].map((c) => c.querySelectorAll(".set-item").length).join(",")));
     const boxT = await dlgBox();

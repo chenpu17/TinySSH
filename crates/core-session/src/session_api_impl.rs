@@ -100,6 +100,11 @@ impl SessionApi for SessionManager {
                 (None, None)
             };
             out.push(SessionInfo {
+                persistent_read_only: h.channel.persistent_read_only(),
+                persistent: h
+                    .channel
+                    .persistent_resume_report()
+                    .map(|r| [r.session_id, r.session_epoch]),
                 id: h.id.clone(),
                 host_id: h.host.id.clone(),
                 host_name: h.host.name.clone(),

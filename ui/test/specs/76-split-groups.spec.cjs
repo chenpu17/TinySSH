@@ -134,6 +134,7 @@ const renameChip = async (page, name) => {
 };
 
 module.exports = {
+  legacyTmux: true,
   title: "每标签独立分屏：一组一标签、多组共存、组内状态独立与关闭只影响本组",
   async run({ page, ck }) {
     // ── 准备 4 个会话：demo 预置 prod-1/staging-1 + 连接本机 + 复制本机标签 ──

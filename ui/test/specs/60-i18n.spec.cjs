@@ -4,6 +4,7 @@
 // 持久化落 localStorage（demo 域 persistSetting 落点=LS_KEY 同键）。
 
 module.exports = {
+  legacyTmux: true,
   title: "界面语言（zh 默认 / en 切换即时生效 / 持久化）",
   async run({ page, browser, ck, BASE }) {
     // ── A. 默认 zh：既有形态零扰动（harness 已开好 demo 页）──
@@ -22,6 +23,7 @@ module.exports = {
     // ── B. localStorage 预置 en → 启动即英文（新页 addInitScript 先于应用脚本）──
     const page2 = await browser.newPage();
     await page2.addInitScript(() => localStorage.setItem("ui.v2.locale", "en"));
+    await page2.addInitScript(() => localStorage.setItem("ui.legacyTmux", "1"));
     await page2.goto(BASE, { waitUntil: "domcontentloaded" });
     await page2.waitForTimeout(1200);
     const hostTxt2 = await page2.evaluate(() => document.body.innerText);

@@ -97,7 +97,18 @@ module.exports = {
     ck.eq("无障碍名称", s0?.label, "新建文件夹");
     ck.check("未点开时没有输入行", !(await boxOpen(page)));
     let lay = await navLayout(page);
-    ck.check(`导航行 ${lay.count} 颗方钮同一行（不换行）`, lay.count === 9 && lay.tops.length === 1, `offsetTop=${lay.tops.join(",")}`);
+    ck.check(`导航行 ${lay.count} 颗方钮同一行（不换行）`, lay.count === 8 && lay.tops.length === 1, `offsetTop=${lay.tops.join(",")}`);
+    const edit = page.locator('.sftp-address > button[aria-label="切换路径输入"]');
+    ck.check("第九个按钮与路径居中对齐", await edit.evaluate((el) => {
+      const a = el.getBoundingClientRect(), b = el.parentElement.querySelector(".sftp-crumbs").getBoundingClientRect();
+      return a.width >= 28 && a.left >= b.right && Math.abs((a.top + a.bottom - b.top - b.bottom) / 2) <= 1;
+    }));
+    await edit.click();
+    ck.check("进入编辑时选中整个路径", await page.getByTestId("sftp-path-input").evaluate((el) =>
+      document.activeElement === el && el.value.length > 0 && el.selectionStart === 0 && el.selectionEnd === el.value.length));
+    await page.keyboard.press("Escape");
+    ck.check("Esc 保持目录，并把焦点还给路径按钮", await edit.evaluate((el) =>
+      document.activeElement === el && el.getAttribute("aria-pressed") === "false") && await curCrumb(page) === "nginx");
     ck.eq("面板无横向溢出", lay.overflow, 0);
     await openRow(page);
     ck.check("点开出现输入行", await boxOpen(page));

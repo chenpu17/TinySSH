@@ -104,33 +104,29 @@ module.exports = {
       splitShell.marked && splitShell.shadow === "none", JSON.stringify(splitShell));
     const g1 = await paneGeom(page);
     ck.check("上主/下副两格齐全", !!g1.main && !!g1.second, JSON.stringify(g1));
-    // 子窗口卡片化：3px 卡缝用「页面底」色，卡片外壳 --pane-shell 与内部 --bg 再分一档；
-    // 两格间约 6px 呼吸缝不再与子窗口同色，10px 圆角与终端外框同语言；外框几何仍由
-    // --split-frac 决定（上面 g1 已验）。
+    // 桌面分屏共用终端底面，由一条细线分隔。
     const cardStyle = await page.evaluate(() => {
       const el = document.querySelector(".pane-left, .pane-top");
       const cs = getComputedStyle(el);
       const probe = document.createElement("div");
-      document.body.appendChild(probe);
+      el.parentElement.appendChild(probe);
       probe.style.background = "var(--bg)";
       const inner = getComputedStyle(probe).backgroundColor;
-      probe.style.background = "var(--pane-shell)";
-      const shell = getComputedStyle(probe).backgroundColor;
+      probe.style.background = "var(--edge)";
+      const edge = getComputedStyle(probe).backgroundColor;
+      probe.style.background = "var(--accent)";
+      const accent = getComputedStyle(probe).backgroundColor;
       probe.remove();
       return {
         border: cs.borderTopWidth, radius: cs.borderRadius, overflow: cs.overflow,
-        clip: cs.backgroundClip, color: cs.borderTopColor, bg: cs.backgroundColor, inner, shell,
+        clip: cs.backgroundClip, bg: cs.backgroundColor, inner, edge, accent,
       };
     });
-    ck.check("分屏子窗口卡片化：3px 卡缝 + 10px 圆角 + 外壳底色与内部终端底色微差",
-      cardStyle.border === "3px" && cardStyle.radius === "10px" && cardStyle.overflow === "hidden"
-        && cardStyle.clip === "padding-box"
-        && !/rgba?\(0, 0, 0, 0\)|transparent/.test(cardStyle.color)
-        && cardStyle.color !== cardStyle.bg
-        && cardStyle.bg === cardStyle.shell && cardStyle.shell !== cardStyle.inner,
+    ck.check("分屏无外框和圆角，背景与终端一致，裁剪内容",
+      cardStyle.border === "0px" && cardStyle.radius === "0px" && cardStyle.overflow === "hidden"
+        && cardStyle.clip === "border-box" && cardStyle.bg === cardStyle.inner
+        && cardStyle.bg !== "rgba(0, 0, 0, 0)" && cardStyle.bg !== cardStyle.edge,
       JSON.stringify(cardStyle));
-    // #59：窗格卡片自带 3px 卡缝 + 1px 描边，分割条中线不再常显（与 #56 的
-    // .tmux-div 同一语言）；10px 拖拽热区与拖拽 accent 反馈保留。
     const paneDiv = await page.evaluate(() => {
       const el = document.querySelector(".pane-div");
       if (!el) return null;
@@ -141,12 +137,11 @@ module.exports = {
       document.body.classList.remove("split-dragging");
       return { w: r.width, h: r.height, idle, dragging };
     });
-    ck.check("#59 分割条默认不画隔离线，10px 热区保留",
-      !!paneDiv && (paneDiv.idle === "transparent" || paneDiv.idle === "rgba(0, 0, 0, 0)")
-        && (paneDiv.w >= 10 || paneDiv.h >= 10), JSON.stringify(paneDiv));
+    ck.check("分割线使用轻边线色，10px 拖动热区保留",
+      !!paneDiv && paneDiv.idle === cardStyle.edge && paneDiv.idle !== "rgba(0, 0, 0, 0)"
+        && Math.min(paneDiv.w, paneDiv.h) >= 10, JSON.stringify(paneDiv));
     ck.check("#59 拖动分割条时仍显示 accent 反馈",
-      !!paneDiv && paneDiv.dragging !== "transparent"
-        && paneDiv.dragging !== "rgba(0, 0, 0, 0)", JSON.stringify(paneDiv));
+      !!paneDiv && paneDiv.dragging === cardStyle.accent && paneDiv.dragging !== paneDiv.idle, JSON.stringify(paneDiv));
     const focusRing = await page.evaluate(() => {
       const probe = document.createElement("div");
       probe.style.color = "var(--accent)";
@@ -230,8 +225,8 @@ module.exports = {
       const mount = document.getElementById("term");
       return { marked: mount.classList.contains("has-split-panes"), shadow: getComputedStyle(mount).boxShadow };
     });
-    ck.check("退出分屏恢复普通单终端总框",
-      !restoredShell.marked && restoredShell.shadow !== "none", JSON.stringify(restoredShell));
+    ck.check("退出分屏恢复无外框的单终端",
+      !restoredShell.marked && restoredShell.shadow === "none", JSON.stringify(restoredShell));
     const divGone = await page.evaluate(() => !document.querySelector(".pane-div"));
     ck.check("退出后分割条消失", divGone, "");
     // 方向记忆=上次使用的方向：旋转到左右已把它改写为 lr（与下次点击行为自洽）——
@@ -375,10 +370,14 @@ module.exports = {
     // ⑤ 标签条空白落点：非成员 no-op；组标签（一组一标签）拖空白也 no-op、组保留。
     //    退出分屏改走组标签右键「退出分屏」——组成员已没有独立标签可“拖出”
     const blank = await page.evaluate(() => {
-      const bar = document.querySelector(".tabbar").getBoundingClientRect();
-      const tabs = document.querySelectorAll(".tab");
-      const last = tabs[tabs.length - 1].getBoundingClientRect();
-      return { x: Math.min(last.right + 40, bar.right - 8), y: bar.top + bar.height / 2 };
+      const bar = document.querySelector(".tabbar-row").getBoundingClientRect();
+      const y = bar.top + bar.height / 2;
+      const start = document.querySelector(".tabbar").getBoundingClientRect().right + 16;
+      for (let x = start; x < bar.right; x += 4) {
+        const target = document.elementFromPoint(x, y);
+        if (target?.hasAttribute("data-tauri-drag-region") && !target.closest("button, .tab")) return { x, y };
+      }
+      throw Error("标题栏未找到可拖动的空白位置");
     });
     const tabLabelPoint = (namePart) => page.evaluate((t) => {
       const tab = [...document.querySelectorAll(".tab")].find((el) => el.textContent.includes(t));

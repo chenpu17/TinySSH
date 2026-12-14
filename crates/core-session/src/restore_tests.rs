@@ -325,6 +325,7 @@ async fn corrupt_kv_reads_empty() {
 
 fn entry_of(host: &str, huge: bool) -> RestoreEntry {
     RestoreEntry {
+        persistent: None,
         host_id: host.into(),
         saved_at: "t".into(),
         tmux_session: None,

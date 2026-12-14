@@ -128,6 +128,8 @@ function probeTermFont(fontId: string): FontProbeState {
 }
 
 interface SettingsPanelProps {
+  legacyTmux: boolean;
+  changeLegacyTmux: (enabled: boolean) => void;
   // 呈现框架
   settingsCat: SettingsCat;
   switchSettingsCat: (next: SettingsCat) => void;
@@ -257,6 +259,7 @@ interface SettingsPanelProps {
 }
 
 export function SettingsPanel({
+  legacyTmux, changeLegacyTmux,
   settingsCat, switchSettingsCat, closeSettings, settingsPanelRef, appVersion, buildTime, locale, onChangeLocale,
   updateInfo, diagBusy, onExportDiagnostics, updaterCap, updaterBusy, onAutoUpdate, checkBusy, onCheckUpdate, onOpenUrl,
   appearance, changeAppearance, palette, changePalette, fontSize, changeFontSize, zoomLevel,
@@ -334,6 +337,25 @@ export function SettingsPanel({
     if (credNewOk) clearDraft("credential.label");
   }, [credNewOk]);
 
+  // 自适应色板会随字号变列。移动焦点只预览，不写入偏好。
+  const onPaletteKey = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey ||
+        !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+    const items = Array.from(e.currentTarget.querySelectorAll("button"));
+    const index = items.findIndex(item => item === e.target);
+    if (index < 0) return;
+    e.preventDefault();
+    const columns = items.filter(item => item.offsetTop === items[0].offsetTop).length;
+    const last = items.length - 1;
+    switch (e.key) {
+      case "ArrowDown": items[Math.min(index + columns, last)].focus(); break;
+      case "ArrowUp": items[Math.max(index - columns, 0)].focus(); break;
+      case "ArrowRight": items[index + 1]?.focus(); break;
+      case "ArrowLeft": items[index - 1]?.focus(); break;
+      case "Home": items[0].focus(); break;
+      case "End": items[last].focus(); break;
+    }
+  };
   // 设置分类 tablist 键盘导航（WAI-ARIA tabs）：↑↓/←→ 循环、Home/End 首尾
   const onNavKey = (e: ReactKeyboardEvent<HTMLElement>) => {
     const forward = e.key === "ArrowDown" || e.key === "ArrowRight";
@@ -396,7 +418,7 @@ export function SettingsPanel({
                   </div>
                   </div>
                   <h4>{t("主题")}</h4>
-                  <div className="ts-themes cols3" role="group" aria-label={t("主题")}>
+                  <div className="ts-themes cols3" role="group" aria-label={t("主题")} onKeyDown={onPaletteKey}>
                     {PALETTES.map((p) => (
                       <button
                         key={p.id}
@@ -767,6 +789,11 @@ export function SettingsPanel({
                     远端每条报文都要滚 3~5 行并重绘，频率越高越跟手、也越吃远端与链路。 */}
                 <div className="set-card">
                   <h4>{t("滚轮与 TUI")}</h4>
+                  <label className="set-item">
+                    <span className="set-item-txt">{t("旧版 tmux 兼容模式")}</span>
+                    <input data-testid="legacy-tmux" type="checkbox" checked={legacyTmux}
+                      onChange={e => changeLegacyTmux(e.target.checked)} />
+                  </label>
                   <div className="set-desc">
                     {t("tmux / 全屏 TUI 开启鼠标上报时，滚轮报文按此频率发给远端：频率越高越跟手，远端复制模式的重绘也越重，链路慢或卡顿时调低。普通终端的回滚滚动不受影响。")}
                   </div>

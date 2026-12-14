@@ -81,6 +81,7 @@ const state = (page) => page.evaluate(() => {
 });
 
 module.exports = {
+  legacyTmux: true,
   title: "统一视图语义：主视图 × 只分离 tmux 回 shell，不关标签；不挂 tmux 时无 ×",
   async run({ page, ck }) {
     await page.waitForTimeout(1200);

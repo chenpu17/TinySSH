@@ -408,7 +408,7 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
           <label htmlFor="ah-startup">{t("连接后执行的命令（可选）")}</label>
           <input id="ah-startup" value={startupCmd} data-testid="startup-cmd-input" spellCheck={false}
             onChange={(e) => setStartupCmd(e.target.value)}
-            placeholder="tmux new -A -s work"
+            placeholder="cd ~/projects"
             onKeyDown={enterKey(() => submit())} />
         </div>
       )}

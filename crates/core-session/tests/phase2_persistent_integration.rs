@@ -539,6 +539,25 @@ async fn session_manager_persistent_channel_lifecycle_detach_keeps_pty_alive() {
         .await
         .unwrap();
 
+    let identity = mgr
+        .list_sessions(&actor)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == sid)
+        .unwrap()
+        .persistent
+        .unwrap();
+    assert_eq!(
+        identity,
+        [ch.session_id().to_hex(), ch.session_epoch().to_hex()]
+    );
+    assert!(mgr
+        .terminate_attached_session(&sid, &identity[0], "stale-epoch")
+        .await
+        .is_err());
+    assert_eq!(daemon.live_session_count().await, 1);
+
     // 1. Send keys via SessionApi -> lands in remote PTY -> read_screen observes output!
     mgr.send_keys(
         &actor,

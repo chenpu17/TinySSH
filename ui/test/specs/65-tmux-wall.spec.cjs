@@ -83,6 +83,7 @@ const gridCols = (page) =>
   page.evaluate(() => document.querySelector('[data-testid="tmux-wall"] .tw-body')?.style.gridTemplateColumns ?? "");
 
 module.exports = {
+  legacyTmux: true,
   title: "tmux 会话大屏（监控墙）：抓取契约/入口/网格规格/快照渲染/轮询与关屏停拍/放大与 Esc/进格子/改名跟随/离线遮罩/超九自适应",
   async run({ page, ck }) {
     await page.waitForTimeout(1200);

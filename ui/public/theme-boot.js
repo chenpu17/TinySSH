@@ -3,10 +3,8 @@
 // 避免浅色用户在设置异步读回前先看到一屏深色。CSP 禁内联脚本，故独立文件。
 (function () {
   var root = document.documentElement;
-  // 出厂默认色板 = 东京夜（对应 app-data.ts 的 PALETTE_DEFAULT，改默认时两处同改）。
-  // 先挂上再读存储：没有 data-theme 时 CSS 落回 :root 石墨基底，首次启动会先闪一帧
-  // 石墨青、等 App 挂载才切成东京夜（KI-139）。
-  root.dataset.theme = "tokyo";
+  // 和 app-data.ts 的 PALETTE_DEFAULT 同步，在挂载前直接应用默认色板。
+  root.dataset.theme = "carbon";
   try {
     var chrome = localStorage.getItem("ui.chrome");
     if (chrome !== "light" && chrome !== "dark") {

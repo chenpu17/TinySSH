@@ -10,7 +10,7 @@ fs.mkdirSync(OUT, { recursive: true });
 
 // 主题⑧轮起全量 18 族
 const PALETTES = [
-  "graphite", "ember", "ocean", "violet", "noir",
+  "carbon", "graphite", "ember", "ocean", "violet", "noir",
   "aurora", "celadon", "sakura", "obsidian", "neon",
   "ink", "nord", "gruvbox", "tokyo", "mocha", "eink", "sage", "quiet-forest",
 ];

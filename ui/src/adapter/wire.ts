@@ -72,6 +72,9 @@ export interface SshImportOutcome {
 }
 
 export interface SessionInfo {
+  persistent_read_only?: boolean;
+  /** sessiond identity, never a lease or a takeover token */
+  persistent?: [string, string] | null;
   id: SessionId;
   host_id: HostId;
   host_name: string;
@@ -658,6 +661,8 @@ export type ResyncOutput =
 
 /** P3 会话现场恢复：一条快照（主机身份 + C10 屏幕检查点；加密存于 vault KV，随凭据库同盘）。 */
 export interface RestoreEntry {
+  /** sessiond identity, never a lease or a takeover token */
+  persistent?: [string, string] | null;
   host_id: string;
   /** 快照时刻 RFC3339（恢复按钮与公告行引用） */
   saved_at: string;
@@ -753,6 +758,8 @@ export interface WorkspaceSplit {
 /** 一个面板 = 一条连接上的视图集合：主视图（接着 shell 或某个 tmux 会话）加若干
  * tmux 面板窗格。`layout` 叶子键是 `:main` / tmux 会话名（同 `HostPaneCombo`）。 */
 export interface WorkspacePanel {
+  /** sessiond identity, never a lease or a takeover token */
+  persistent?: [string, string] | null;
   host_id: string;
   /** 成员自定名（同 `RestoreEntry.tab_name`） */
   title?: string | null;

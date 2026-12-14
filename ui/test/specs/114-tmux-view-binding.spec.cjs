@@ -128,6 +128,7 @@ const banner = (page) => page.evaluate(() => document.querySelector(".dead-banne
 const hasRestoreBtn = (page) => page.evaluate(() => !!document.querySelector('[data-testid="tmux-restore-btn"]'));
 
 module.exports = {
+  legacyTmux: true,
   title: "tmux 视图绑定：各归其位/自动恢复只认绑定/新建接入本标签/跨标签标注与拒绝不留痕/被拒仍欠现场/敲键接管/显式分离",
   async run({ page, ck }) {
     await page.waitForTimeout(1200);

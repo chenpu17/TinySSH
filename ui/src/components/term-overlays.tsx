@@ -12,7 +12,7 @@ import { t } from "../i18n";
 export function DisconnectedOverlay({
   current,
   splitActive,
-  tmuxPrefs,
+  legacyTmux, tmuxPrefs,
   updateTmuxPrefs,
   tmuxBusy,
   reconnecting,
@@ -22,6 +22,7 @@ export function DisconnectedOverlay({
 }: {
   current: SessionInfo | undefined;
   splitActive: boolean;
+  legacyTmux: boolean;
   tmuxPrefs: TmuxPrefs;
   updateTmuxPrefs: (fn: (p: TmuxPrefs) => TmuxPrefs) => void;
   tmuxBusy: string | null;
@@ -31,7 +32,7 @@ export function DisconnectedOverlay({
   reconnectSession: (s: SessionInfo) => Promise<unknown>;
 }) {
   if (!current || current.state !== "Disconnected" || splitActive) return null;
-  const tm = current.kind === "ssh" ? (current.tmux ?? null) : null;
+  const tm = legacyTmux && current.kind === "ssh" ? (current.tmux ?? null) : null;
   const bound = current.kind === "ssh" ? (current.tmux_bound ?? null) : null;
   const known = tm?.available === true;
   const listed = known ? (tm?.sessions ?? []) : [];

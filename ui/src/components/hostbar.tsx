@@ -1,7 +1,7 @@
 // 主机栏（App.tsx 拆分⑤）：搜索（非受控+150ms 防抖）、标签筛选、收藏分组主机卡、
 // 导入面板挂载点、设置钮与宽度抓手。从 App.tsx 原样出仓，本文件只收 props 呈现，
 // 零语义变更。过滤/排序/相位文案用 app-data 共享口径（hostMatches/byName/phaseText）。
-import { useEffect, useState, type PointerEvent } from "react";
+import { Fragment, useEffect, useState, type PointerEvent, type ReactNode } from "react";
 import { errMsg } from "../adapter/errors";
 import type { AppAction } from "../actions";
 import type {
@@ -12,10 +12,14 @@ import { t } from "../i18n";
 import { SshConfigImportPanel } from "./ssh-import";
 import { SelfMeterSummary } from "../self-meter";
 import {
-  IconChevronUp, IconLoader, IconMore, IconPlus, IconRotateCcw, IconSearch, IconSliders, IconImport, IconX, IconServer, IconTerminal,
+  IconChevronUp, IconLoader, IconMore, IconPlus, IconRotateCcw, IconSearch, IconSliders, IconImport, IconX,
 } from "../icons";
+import { HostSymbol } from "./host-symbol";
 
 export interface HostbarProps {
+  actions?: ReactNode;
+  hostSessions: (host: Host) => ReactNode;
+  settingsOpen: boolean;
   hostbarWidth: number;
   hosts: Host[];
   sessions: SessionInfo[];
@@ -62,7 +66,7 @@ export interface HostbarProps {
 }
 
 export function Hostbar({
-  hostbarWidth, hosts, sessions, activeHostId, hostsLoaded, hostsError,
+  actions, hostSessions, settingsOpen, hostbarWidth, hosts, sessions, activeHostId, hostsLoaded, hostsError,
   filteredHosts, favHosts, otherHosts, allTags, activeTag,
   localHost, localShells, onLocalShell,
   connectingIds, lastFailed, showImport, showAddHost, attempts,
@@ -209,7 +213,8 @@ export function Hostbar({
                 createSession(h);
               };
               return (
-                <div className="host-card" key={h.id}
+                <Fragment key={h.id}>
+                <div className="host-card"
                   aria-current={activeHostId === h.id || undefined}
                   tabIndex={0}
                   onContextMenu={(e) => {
@@ -243,13 +248,11 @@ export function Hostbar({
                         徽章下移到地址行——hover 操作组只在右侧，名称据此始终可辨
                         （用户走查 P1：224px 侧栏 hover 时名称曾被徽章+按钮挤成 0px） */}
                     <div className="host-line">
-                      <span className="host-symbol" aria-hidden="true">
-                        {isLocal ? <IconTerminal size={15} /> : <IconServer size={15} />}
-                      </span>
+                      <HostSymbol id={h.id} local={isLocal} />
                       <span className="host-name">{h.name}</span>
                       {mine.length > 0 && (
                         <span className={"auth-tag live-tag" + (anyOnline ? " on" : "")}
-                          title={t("已有 {0} 个会话（存活 {1}）——点击主行切换到最近会话", mine.length, live.length)}>● {mine.length}</span>
+                          title={t("已有 {0} 个会话（存活 {1}）——点击主行切换到最近会话", mine.length, live.length)}>● <span className={mine.length === 1 ? "single-count" : undefined}>{mine.length}</span></span>
                       )}
                     </div>
                     <div className="host-sub">
@@ -320,6 +323,8 @@ export function Hostbar({
                     </div>
                   </div>
                 </div>
+                {!isLocal && hostSessions(h)}
+                </Fragment>
               );
             };
             const skeletons = !hostsLoaded ? (<><div className="skeleton" /><div className="skeleton" /></>) : null;
@@ -361,6 +366,7 @@ export function Hostbar({
             );
             // 本地终端一等公民轮：「本机」置顶节——不过滤链（搜索/标签筛选不影响）、
             // 内置条目（卡片无编辑/删除；右键菜单同轮裁剪）。先于收藏组渲染。
+            const localLast = !!actions && !hostQuery && !activeTag;
             const localSection = localHost && (
               <div className="section" data-testid="local-host-section">
                 <h4>{t("本机")}</h4>
@@ -372,7 +378,7 @@ export function Hostbar({
             if (favHosts.length > 0) {
               return (
                 <>
-                  {localSection}
+                  {!localLast && localSection}
                   {firstSection("收藏", favHosts)}
                   {otherHosts.length > 0 && (
                     <div className="section">
@@ -380,23 +386,30 @@ export function Hostbar({
                       {otherHosts.map((c) => renderHostCard(c))}
                     </div>
                   )}
+                  {localLast && localSection}
                 </>
               );
             }
             return (
               <>
-                {localSection}
+                {!localLast && localSection}
                 {firstSection("全部主机", otherHosts)}
+                {localLast && localSection}
               </>
             );
           })()}
         </div>
         <div className="hb-bottom">
           <SelfMeterSummary />
-          <button className="hb-settings" title={t("设置（外观 / 终端 / 凭据）")} aria-label={t("设置")}
-            onClick={() => dispatchRef.current({ id: "settings" })}>
-            <IconSliders size={14} />{t("设置")}
-          </button>
+          <div className={actions ? "workspace-actions" : undefined}>
+            {actions}
+            <button className={"hb-settings" + (actions ? " rail-btn" + (settingsOpen ? " ts-open" : "") : "")}
+              data-testid={actions ? "rail-settings" : undefined}
+              title={t("设置（外观 / 终端 / 凭据）")} aria-label={t("设置")}
+              onClick={() => dispatchRef.current({ id: "settings" })}>
+              <IconSliders size={14} />{!actions && t("设置")}
+            </button>
+          </div>
         </div>
       </aside>
       <div className="hb-grip" role="separator" aria-orientation="vertical"

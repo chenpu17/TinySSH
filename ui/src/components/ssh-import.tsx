@@ -109,7 +109,7 @@ export function SshConfigImportPanel({ onDone, onClose, onManual }: {
                       {" "}
                       <span>· {e.has_identity ? t("密钥") : "Agent"}</span>
                       <span className="sshcfg-endpoint">
-                        {e.user_specified ? `${e.username}@${e.address}:${e.port}` : `@${e.address}:${e.port}`}
+                        {e.user_specified && <>{e.username}<wbr /></>}@{e.address}<wbr />:{e.port}
                       </span>
                     </div>
                     {!imported && unsupportedNote(e)}

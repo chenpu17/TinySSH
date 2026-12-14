@@ -72,6 +72,7 @@ const itemStyle = (page, sel, idx) => page.evaluate(({ sel, idx }) => {
 const clear = (bg) => /rgba\(0, 0, 0, 0\)|transparent/.test(bg);
 
 module.exports = {
+  legacyTmux: true,
   title: "按钮卫生：字体继承、阴影泄漏、悬停陷阱、菜单项/工具栏统一、焦点门控、菜单回夹",
   async run({ page, ck }) {
     // 冻结过渡：悬停底色在 0.12s 过渡中途序列化成 rgba(r,g,b,1)，与目标 rgb() 字符串比不上，
@@ -95,7 +96,7 @@ module.exports = {
       .map((b) => `${(b.textContent || b.getAttribute("aria-label") || "").trim().slice(0, 8)}:${Math.round(b.getBoundingClientRect().height)}`));
     ck.check("工具栏直系钮统一 26px 高（此前 27/28/30 混排）", tbH.length >= 4 && tbH.every((x) => x.endsWith(":26")), tbH.join(" "));
 
-    // ── 工具菜单：项无描边无阴影 28px、危险项红字、悬停有反馈（此前悬停底=菜单底）──
+    // 工具菜单行高跟随桌面密度，危险项红字、悬停有反馈。
     const tools = await page.evaluate(() => {
       const b = [...document.querySelectorAll(".session-toolbar .st-tools > button")].find((x) => /工具/.test(x.textContent || ""));
       const r = b.getBoundingClientRect();
@@ -106,17 +107,18 @@ module.exports = {
     const tm = await page.evaluate(() => {
       const menu = document.querySelector(".session-toolbar .tools-menu");
       const items = [...menu.querySelectorAll("button[role=menuitem]")];
+      const height = menu.closest(".desktop-workspace") && document.documentElement.dataset.density !== "compact" ? 32 : 28;
       const danger = items.find((b) => b.classList.contains("tm-danger"));
       const probe = document.createElement("div"); probe.style.color = "var(--danger)"; document.body.appendChild(probe);
       const dangerColor = getComputedStyle(probe).color; probe.remove();
       return {
         menuBg: getComputedStyle(menu).backgroundColor,
-        bad: items.filter((b) => { const cs = getComputedStyle(b); return cs.borderTopStyle !== "none" && cs.borderTopWidth !== "0px" || cs.boxShadow !== "none" || Math.round(b.getBoundingClientRect().height) !== 28; }).map((b) => b.textContent),
+        bad: items.filter((b) => { const cs = getComputedStyle(b); return cs.borderTopStyle !== "none" && cs.borderTopWidth !== "0px" || cs.boxShadow !== "none" || Math.round(b.getBoundingClientRect().height) !== height; }).map((b) => b.textContent),
         dangerOk: !!danger && getComputedStyle(danger).color === dangerColor,
         sep: !!menu.querySelector(".ctx-menu-sep"),
       };
     });
-    ck.check("工具菜单项：无描边、无阴影、28px 行", tm.bad.length === 0, tm.bad.join(" / ") || "全部合规");
+    ck.check("工具菜单项：无描边、无阴影、行高符合密度", tm.bad.length === 0, tm.bad.join(" / ") || "全部合规");
     ck.check("工具菜单：「关闭会话…」红字且与上方动作有分隔线", tm.dangerOk && tm.sep, JSON.stringify({ dangerOk: tm.dangerOk, sep: tm.sep }));
     const second = await page.evaluate(() => { const r = document.querySelectorAll(".session-toolbar .tools-menu button")[1].getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
     await page.mouse.move(second.x, second.y);

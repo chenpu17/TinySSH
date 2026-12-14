@@ -674,6 +674,7 @@ export const APPEARANCES: { id: Appearance; label: string }[] = [
 // 拾色器如实呈现每族的深浅两副面孔（此前恒示深色面，浅色模式下选板全凭想象）
 export type ChromePalette = { id: string; label: string; dot: [string, string]; lite: [string, string] };
 export const PALETTES: ChromePalette[] = [
+  { id: "carbon", label: "炭灰", dot: ["#161719", "#78d6bc"], lite: ["#ffffff", "#096c62"] },
   { id: "graphite", label: "石墨", dot: ["#0a0e14", "#3ec3d3"], lite: ["#eef1f5", "#0a7280"] },
   { id: "ember", label: "暖烬", dot: ["#17171a", "#e07856"], lite: ["#f3f2f0", "#ad4726"] },
   { id: "ocean", label: "深海", dot: ["#0d1117", "#4c8dff"], lite: ["#eef2f7", "#2464ad"] },
@@ -706,10 +707,9 @@ export const PALETTES: ChromePalette[] = [
   // 夜间暖绿灰、日间暖纸白，正文对比度 7–10:1；同样低饱和保六色相（ANSI 按族生成）
   { id: "quiet-forest", label: "静林", dot: ["#252923", "#a8bd97"], lite: ["#e5e5d9", "#426048"] },
 ];
-// 出厂色板族（2026-10-27 用户拍板）：东京夜——深色面靛夜底×晴空蓝、浅色面蓝墨
-// 水面孔；终端 ANSI 16 色按族从 styles.css --ansi-0..15 派生，切族即整体换装。
+// 出厂色板为炭灰；应用外壳和终端 ANSI 颜色使用同一套主题变量。
 // 首帧默认在 public/theme-boot.js 里同名镜像（首帧脚本读不到本模块），改默认两处同改
-export const PALETTE_DEFAULT = "tokyo";
+export const PALETTE_DEFAULT = "carbon";
 
 // ANSI 16 色基础预设（主题②轮起降级为**回落档**——按族真值在 styles.css 的
 // --ansi-0..15（ansi-gen.mjs 生成、双审计复核），仅某槽未声明时逐键回落到这里。

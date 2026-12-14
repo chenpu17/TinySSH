@@ -70,7 +70,7 @@ module.exports = {
 
     // ── 100% 常规窗口：宽度不放大，维持原设计节奏 ──
     const base = await open(1440, 900, 1);
-    ck.check("100% 常规窗口：卡片宽度维持 470px",
-      Math.abs(base.box.width - 470) <= 2, JSON.stringify(base.box));
+    ck.check("100% 常规窗口：桌面欢迎区宽度 536px",
+      Math.abs(base.box.width - 536) <= 2, JSON.stringify(base.box));
   },
 };

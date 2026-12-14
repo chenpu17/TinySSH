@@ -11,6 +11,8 @@ export interface StreamConsoleProps {
   inert: boolean;
   onPasteLive: (text: string, start: string | null) => void;
   session: SessionInfo;
+  username?: string;
+  contextBar?: React.ReactNode;
   blocks: BlockInfo[];
   cwd: string | null;
   isAltScreen: boolean;
@@ -38,6 +40,7 @@ export function StreamConsole({
   drafts,
   onPasteLive,
   session,
+  username, contextBar,
   blocks,
   cwd,
   isAltScreen,
@@ -121,6 +124,7 @@ export function StreamConsole({
       data-testid="stream-console"
       aria-label={t("流式命令终端")}
     >
+      {contextBar}
       <div ref={listRef} className="sc-feed">
         <div className="sc-feed-inner">
           {resumeReport && (
@@ -187,7 +191,7 @@ export function StreamConsole({
         sessionId={session.id}
         drafts={drafts}
         onPasteLive={onPasteLive}
-        hostName={session.host_name}
+        hostName={username ? `${username}@${session.host_name}` : session.host_name}
         cwd={cwd}
         connected={connected}
         running={running}

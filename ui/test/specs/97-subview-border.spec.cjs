@@ -1,6 +1,6 @@
 // 97 子视图外框（GitHub #48）：第一轮只把 3px --view-seam 改成背景色，
 // 用户 v0.12.19 截图确认仍有双框：#term 自带 1px 总描边/投影与子视图细描边叠加。
-// 多视图去掉 #term 总框，只保留每格 1px --border 与 accent 焦点环；普通单终端总框不变。
+// 桌面单终端无外框，传统多视图仍保留每格 1px --border 与 accent 焦点环。
 // #56：卡片间不再常显额外分隔线，仅保留隐形拖拽热区与悬停/拖动反馈。
 const SID = "s-demo-0001";
 
@@ -55,6 +55,7 @@ const stylesOf = (page) => page.evaluate(() => {
 });
 
 module.exports = {
+  legacyTmux: true,
   title: "子视图外框：多视图去总框，只留子视图细描边与焦点环",
   async run({ page, ck }) {
     await page.waitForTimeout(900);
@@ -67,8 +68,8 @@ module.exports = {
     });
     await page.waitForTimeout(600);
     const plain = await stylesOf(page);
-    ck.check("普通单终端仍保留整体细框，修复不影响单视图",
-      !plain.multi && plain.shellShadow !== "none",
+    ck.check("桌面单终端与多视图均不叠加整体外框",
+      !plain.multi && plain.shellShadow === "none",
       JSON.stringify({ multi: plain.multi, shellShadow: plain.shellShadow }));
     await openQuick(page);
     await page.click('[data-testid="tmux-pane-add-work"]');

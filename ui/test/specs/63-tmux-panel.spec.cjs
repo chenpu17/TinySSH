@@ -215,6 +215,7 @@ const dropHint = (page) =>
   });
 
 module.exports = {
+  legacyTmux: true,
   title: "tmux 面板：网格几何/开格/分流/Ctrl 改投/防呆/右键关格/掉线换装/后台换装 fit/横幅/远端结束/OSC52/上限/分屏互斥/拖拽布局/Ctrl+B 前缀/焦点格指示/前缀后输入法标点还原/改名跟随/新建会话目标（主视图·面板）",
   async run({ page, ck }) {
     await page.waitForTimeout(1200);

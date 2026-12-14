@@ -86,11 +86,12 @@ async function preflight() {
 }
 
 /** 跑一个 spec 函数，统一收尾（关浏览器）并返回结果。 */
-async function runSpec(specName, fn) {
+async function runSpec(specName, fn, { legacyTmux = false } = {}) {
   const ck = new Checker(specName);
   let ctx = null;
   try {
     ctx = await freshContext();
+    if (legacyTmux) await ctx.context.addInitScript(() => localStorage.setItem("ui.legacyTmux", "1"));
     await openDemo(ctx.page);
     await fn({ ...ctx, ck, check: ck.check.bind(ck), BASE });
   } catch (e) {

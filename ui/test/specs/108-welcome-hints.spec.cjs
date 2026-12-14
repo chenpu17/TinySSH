@@ -7,16 +7,16 @@
 //   同一张表：mac ⌘C ⌘V，Windows/Linux Ctrl+Shift+C Ctrl+V；Ctrl+C 有选区才复制、无选区是
 //   SIGINT，键帽不提示，细节在悬停 title）；中文一行且右侧有余量，英文最多两行、按整项折行、
 //   每行不溢出（三项之间只用间距，不用会悬空的「·」；实测 mac 英文一行、Windows/Linux 两行）；
-//   卡片高度回到 360px 以内、宽度仍是设计值 470px（教程删掉后宽度改显式钉满）；
+//   桌面启动区高度限制在 360px 以内，宽度为 536px；
 //   四枚主行动钮与状态句原样保留；触屏平台整行收起。
 //   harness 与 CI 都不在 Windows 上跑，F 组在应用脚本之前改写平台判定来覆盖非 mac 口径。
 // KI-139：theme-boot.js 在没有存储色板时不挂 data-theme，CSS 落回 :root 石墨基底，
-//   首次启动首帧是石墨青、App 挂载后才切东京夜。断言面：全新上下文在
-//   DOMContentLoaded（App 尚未挂载）就是 data-theme=tokyo，外观跟随系统深浅；
-//   首帧与稳定态一致（无闪色）；设置页回显「跟随系统」+「东京夜」；
+//   首次启动首帧是石墨青、App 挂载后才切炭灰。断言面：全新上下文在
+//   DOMContentLoaded（App 尚未挂载）就是 data-theme=carbon，外观跟随系统深浅；
+//   首帧与稳定态一致（无闪色）；设置页回显「跟随系统」+「炭灰」；
 //   用户存过的色板与外观不被出厂默认覆盖。
 
-const TOKYO_BG = { dark: "#14151f", light: "#ffffff" };
+const CARBON_BG = { dark: "#161719", light: "#ffffff" };
 const GRAPHITE_BG = "#0a0e14";
 // 键帽的平台口径：与 17 号 spec 右键菜单的断言同一张表
 const KEYCAPS = (mac) => (mac ? ["Fn+F11", "⌘C", "⌘V"] : ["F11", "Ctrl+Shift+C", "Ctrl+V"]);
@@ -73,7 +73,7 @@ const J = (v) => JSON.stringify(v);
 const slack = (x) => (x.hintRowsGeo[0] ? x.hintsInner - x.hintRowsGeo[0].width : -1);
 
 module.exports = {
-  title: "欢迎页启动提示精简为一行键帽提示；首次启动首帧即东京夜·跟随系统",
+  title: "欢迎页启动提示精简为一行键帽提示；首次启动首帧即炭灰·跟随系统",
   async run({ page, browser, ck, BASE }) {
     // ── A. 欢迎页（harness 默认 1440×900、zh、100% 字号）──
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -108,8 +108,8 @@ module.exports = {
       J(g.actions.map((a) => `${a.text}:${a.height}`)));
     ck.check("状态句原样保留（常规窗口高度下可见）", g.noteDisplay !== "none" && g.note.height > 0, J({ display: g.noteDisplay, note: g.note }));
     ck.check("卡片高度回到 360px 以内（精简前 525px）", g.box.height <= 360, `卡高 ${g.box.height}px`);
-    ck.check("卡片宽度仍是设计值 470px（教程删掉后宽度显式钉满，不随内容缩到 408）",
-      Math.abs(g.box.width - 470) <= 1, `卡宽 ${g.box.width}px`);
+    ck.check("桌面启动区宽度固定为 536px，不随会话内容收缩",
+      Math.abs(g.box.width - 536) <= 1, `卡宽 ${g.box.width}px`);
     ck.check("卡片完整落在可视区内（品牌标与提示行都可见）",
       g.mark.top >= 0 && g.hints?.bottom <= g.vh, J({ mark: g.mark, hints: g.hints, vh: g.vh }));
 
@@ -181,17 +181,17 @@ module.exports = {
     for (const scheme of ["dark", "light"]) {
       const f = await firstLaunch({ colorScheme: scheme });
       const [theme, chrome, bg] = f.boot[0] ?? [];
-      ck.check(`首次启动·系统${scheme === "dark" ? "深色" : "浅色"}：首帧（App 挂载前）已是 data-theme=tokyo`, theme === "tokyo", J(f.boot));
+      ck.check(`首次启动·系统${scheme === "dark" ? "深色" : "浅色"}：首帧（App 挂载前）已是 data-theme=carbon`, theme === "carbon", J(f.boot));
       ck.check(`首次启动·系统${scheme === "dark" ? "深色" : "浅色"}：首帧外观跟随系统（data-chrome=${scheme}）`, chrome === scheme, J(f.boot));
-      ck.check(`首次启动·系统${scheme === "dark" ? "深色" : "浅色"}：首帧底色即东京夜 ${TOKYO_BG[scheme]}，不是石墨基底`,
-        bg === TOKYO_BG[scheme] && bg !== GRAPHITE_BG, `首帧 --bg=${bg}`);
+      ck.check(`首次启动·系统${scheme === "dark" ? "深色" : "浅色"}：首帧底色即炭灰 ${CARBON_BG[scheme]}，不是石墨基底`,
+        bg === CARBON_BG[scheme] && bg !== GRAPHITE_BG, `首帧 --bg=${bg}`);
       ck.check(`首次启动·系统${scheme === "dark" ? "深色" : "浅色"}：稳定态与首帧一致（无闪色）`,
         f.stable.theme === theme && f.stable.chrome === chrome && f.stable.bg === bg,
         J({ stable: [f.stable.theme, f.stable.chrome, f.stable.bg], boot: f.boot }));
       ck.check(`首次启动·系统${scheme === "dark" ? "深色" : "浅色"}：无页面 JS 错误`, f.errs.length === 0, f.errs.slice(0, 3).join(" | "));
 
       if (scheme === "dark") {
-        // 设置页回显：出厂默认 = 跟随系统 + 东京夜（新装 vault 无值时的落点）
+        // 设置页回显：出厂默认 = 跟随系统 + 炭灰（新装 vault 无值时的落点）
         await f.p.evaluate(() => document.querySelector('[data-testid="rail-settings"]')?.click());
         await f.p.waitForSelector(".ts-appearance", { timeout: 8000 });
         await f.p.waitForTimeout(500);
@@ -203,7 +203,7 @@ module.exports = {
           };
         });
         ck.check("设置页回显：应用外观 = 跟随系统", J(picked.appearance) === J(["跟随系统"]), J(picked));
-        ck.check("设置页回显：色板 = 东京夜", J(picked.palettes) === J(["东京夜"]), J(picked));
+        ck.check("设置页回显：色板 = 炭灰", J(picked.palettes) === J(["炭灰"]), J(picked));
       }
       await f.ctx.close();
     }

@@ -1,5 +1,5 @@
 /* ---- 主题色板（2026-10-11，tiny-worker 同源工艺；设置 → 外观 → 主题色板）----
-   data-theme 挂 documentElement（App.tsx changePalette，KV ui.palette 持久化，默认石墨）。
+   data-theme 挂 documentElement（App.tsx changePalette，KV ui.palette 持久化，默认炭灰）。
    每板深浅两态都显式双条件 [data-theme]×[data-chrome]——不与浅色默认块比源顺序，
    深色档在浅色 chrome 下绝不渗漏。板内只写实色档；alpha 淡底/描边/光晕走 ：root 的
    color-mix 派生自动随色；玻璃/遮罩/阴影/滚动条继承 graphite 对应态（中性，通用）。
@@ -637,6 +637,42 @@
   --ansi-4: #34627d; --ansi-5: #715376; --ansi-6: #246764; --ansi-7: #ccccc6;
   --ansi-8: #616157; --ansi-9: #753e3e; --ansi-10: #295734; --ansi-11: #5d4c12;
   --ansi-12: #195371; --ansi-13: #63416a; --ansi-14: #045754; --ansi-15: #fcfcfa;}
+/* 炭灰。终端与外壳共用中性灰阶，薄荷色用于焦点、选择和主要操作。 */
+:root[data-theme="carbon"][data-chrome="dark"] {
+  --bg: #161719; --panel: #202123; --panel2: #27282b; --panel3: #303134;
+  --border: rgba(255, 255, 255, 0.08); --border-hover: rgba(255, 255, 255, 0.17);
+  --text: #eff0f2; --text-sub: #b7babe; --dim: #9b9fa7;
+  --accent: #78d6bc; --accent-hover: #95e5cf; --accent-text: #8bdcc6;
+  --danger: #ff887b; --danger-hover: #ffa095;
+  --ok: #82d3a2; --warn: #eeb969; --warn-text: #eeb969; --warn-hover: #ffcb83;
+  --on-accent: #092821; --on-danger: #2c1010; --on-warn: #251b06;
+  --blue: #8ac1fa; --focus: #95e5cf;
+  --grad-a: #95e5cf; --grad-b: #78d6bc;
+  --mark-grad: linear-gradient(160deg, #22463e, #141b1b);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #27292b; --ansi-1: #c7736c; --ansi-2: #5b985d; --ansi-3: #9f8932;
+  --ansi-4: #4c90c6; --ansi-5: #a779bb; --ansi-6: #099a9a; --ansi-7: #8c8f94;
+  --ansi-8: #484c53; --ansi-9: #e5817a; --ansi-10: #64ad68; --ansi-11: #b59b32;
+  --ansi-12: #52a3e4; --ansi-13: #be89d6; --ansi-14: #16aeaf; --ansi-15: #f2f3f6;}
+:root[data-theme="carbon"][data-chrome="light"] {
+  --bg: #ffffff; --panel: #f4f5f6; --panel2: #fafbfc; --panel3: #e9ebec;
+  --border: rgba(26, 29, 31, 0.09); --border-hover: rgba(26, 29, 31, 0.18);
+  --text: #222528; --text-sub: #51555c; --dim: #646973;
+  --accent: #096c62; --accent-hover: #04584f; --accent-text: #065d52;
+  --accent-fill: #076d61; --accent-fill-hover: #04584f;
+  --danger: #b73731; --danger-hover: #9a302d;
+  --ok: #166b3c; --warn: #80590b; --warn-text: #80590b; --warn-hover: #714e0a;
+  --on-accent: #ffffff; --on-danger: #ffffff; --on-warn: #ffffff;
+  --blue: #235e9a; --focus: #096c62;
+  --grad-a: #096c62; --grad-b: #04584f;
+  --mark-grad: linear-gradient(160deg, #e1f9f3, #f4f5f6);
+
+  /* ANSI 16 按族（主题②轮起）：ui/test/ansi-gen.mjs 生成——手改会被覆盖，重跑生成器 */
+  --ansi-0: #6b6964; --ansi-1: #a65550; --ansi-2: #3d7a40; --ansi-3: #806b05;
+  --ansi-4: #2c71a6; --ansi-5: #885c9b; --ansi-6: #0a7979; --ansi-7: #e7e6e2;
+  --ansi-8: #747166; --ansi-9: #9b3f3c; --ansi-10: #206b28; --ansi-11: #6e5c02;
+  --ansi-12: #076199; --ansi-13: #7b4891; --ansi-14: #056868; --ansi-15: #fcfcfa;}
 /* ---- 主题⑧轮专项：静林 × 专注模式（GitHub #73）----
    专注态浮层不用「半透明 panel + backdrop blur」：雾化会让终端底色透到前景字下面，
    前景落在一张不确定的底上；贴顶条与迷你浮标改实色 --bg（与终端同一底色），边框

@@ -9,7 +9,7 @@ import type { SessionInfo } from "../adapter/wire";
 import { stateLabel, reconfirmNote } from "../app-data";
 import { t } from "../i18n";
 import type { SplitGroup } from "../app-data";
-import { IconChevronDown, IconSearch, IconSplit, IconTerminal, IconBlocks, IconLink, IconInfo, IconFolder, IconRoute, IconKeyboard, IconFile, IconX } from "../icons";
+import { IconMore, IconChevronDown, IconSearch, IconSplit, IconTerminal, IconBlocks, IconClock, IconInfo, IconFolder, IconRoute, IconKeyboard, IconFile, IconX } from "../icons";
 import { TmuxQuick } from "./tmux-quick";
 import { clampIntoView } from "./ctx-menus";
 
@@ -75,6 +75,7 @@ export interface SessionToolbarProps {
   paneCapReached: boolean;
   /** 分屏中：「＋面板」禁用（面板与分屏互斥，先退出分屏） */
   splitActive: boolean;
+  autoStacked: boolean;
   /** 同一主机的另一个标签正在看这个会话（快接菜单标「另一标签」；核心才是权威） */
   isViewedElsewhere?: (name: string) => boolean;
   /** 专注模式里工具栏整条隐藏，快接钮移到标签条渲染——此时这里不再重复挂载 */
@@ -90,7 +91,7 @@ export function SessionToolbar({
   current, cwd, sid, keyHint, oscTitles,
   searchOpen, splitMenu, splitPanes, toolsOpen, toolsRef,
   dispatchRef, setSplitMenu, setToolsOpen, setRightPanel,
-  exitSplit, rotateSplit,
+  exitSplit, rotateSplit, autoStacked,
   openSessionDetail, toggleSessionLog, requestCloseSession,
   broadcastArmed, openBroadcast, canForward,
   tmuxMenu, setTmuxMenu, tmuxMenuRef, onPickTmux, onRefreshTmux,
@@ -110,7 +111,7 @@ export function SessionToolbar({
   const showFilesEntry = window.matchMedia("(max-width: 760px)").matches;
   return (
     <div className="session-toolbar">
-      <div className="st-ident">
+      <div className="st-ident" title={[current.host_name, oscTitles[sid!], cwd].filter(Boolean).join(" · ")}>
         <span className="st-title mono" title={`${current.host_name} · ${sid!.slice(0, 12)}`}>
           {current.host_name}
           {oscTitles[sid!] ? ` · 「${oscTitles[sid!]}」` : ""}
@@ -126,11 +127,11 @@ export function SessionToolbar({
       {sid && current.kind === "ssh" && onOpenPersistent && !splitPanes && (
         <button
           type="button"
-          className="ghost st-mode-toggle"
+          className={"ghost st-mode-toggle" + (current.persistent ? " ts-open" : "")}
           data-testid="persistent-enable-btn"
-          title={t("启用远端原生持久会话（断网/合盖任务不断，需显式授权部署 tinyssh-sessiond）")}
+          data-tool-hint="" aria-label={t("持久会话")}
           onClick={onOpenPersistent}
-        ><IconLink size={14} /><span>{t("持久会话")}</span></button>
+        ><IconClock size={15} /><span>{t("持久会话")}</span></button>
       )}
       {sid && onToggleConsoleMode && !splitPanes && (
         <div className="st-modes" role="group" aria-label={t("终端视图")}>
@@ -140,7 +141,7 @@ export function SessionToolbar({
             return (
               <button key={mode} type="button" className="ghost"
                 data-testid={active ? "console-mode-active" : "console-mode-toggle"}
-                aria-pressed={active} aria-label={label} title={label}
+                aria-pressed={active} aria-label={label} data-tool-hint=""
                 onClick={active ? undefined : onToggleConsoleMode}>
                 {mode === "stream" ? <IconBlocks size={14} /> : <IconTerminal size={14} />}
                 <span>{label}</span>
@@ -152,7 +153,7 @@ export function SessionToolbar({
       {sid && (
         <button
           className={"ghost icon-btn" + (searchOpen ? " ts-open" : "")}
-          title={t("搜索终端内容（{0}）", keyHint("search"))}
+          data-tool-hint="" data-shortcut={keyHint("search")}
           aria-label={t("搜索终端内容")}
           onClick={() => dispatchRef.current({ id: "search" })}
         ><IconSearch size={15} /></button>
@@ -168,7 +169,7 @@ export function SessionToolbar({
           setSplitMenu((v) => !v);
         }}
       ><IconSplit size={15} /></button>
-      {splitPanes && !splitPanes.maximized && (
+      {splitPanes && !autoStacked && !splitPanes.maximized && (
         <button type="button" className="ghost icon-btn" data-testid="split-rotate"
           title={t("改为{0}分屏", splitPanes.dir === "lr" ? t("上下") : t("左右"))}
           aria-label={t("改为{0}分屏", splitPanes.dir === "lr" ? t("上下") : t("左右"))}
@@ -200,8 +201,8 @@ export function SessionToolbar({
       {/* 协作/文件按钮下线（用户反馈：入口重复——右缘 rb-rail 的 rb-collab/rb-files
           是常驻入口、⌘K 也有委托项；工具栏只留 tmux/搜索/分屏/工具）。 */}
       <div className="st-tools" ref={toolsRef}>
-        <button className="ghost" aria-haspopup="menu" aria-expanded={toolsOpen}
-          onClick={() => setToolsOpen(!toolsOpen)}>{t("工具")}<IconChevronDown size={12} /></button>
+        <button className="ghost st-more" data-tool-hint="" aria-label={t("工具")} aria-haspopup="menu" aria-expanded={toolsOpen}
+          onClick={() => setToolsOpen(!toolsOpen)}><span>{t("工具")}<IconChevronDown size={12} /></span><IconMore size={17} /></button>
         {toolsOpen && (
           <div className="tools-menu session-tools-menu" role="menu" ref={clampIntoView}>
             {/* 「连接工具」菜单只放连接详情、远程文件、端口转发、广播、日志开关、

@@ -1,4 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useDialogFocus, friendlyError } from "../app-data";
+import { invoke } from "../adapter/bridge";
+import type { RemoteSessionRef, SessionInfo } from "../adapter/wire";
+import { IconRefresh, IconStop, IconTerminal } from "../icons";
 import { t } from "../i18n";
 
 export interface PersistentInstallCardProps {
@@ -14,7 +18,13 @@ export interface PersistentInstallCardProps {
   onBundleDirChange?: (dir: string) => void;
   onPickBundleDir?: () => void;
   busy?: boolean;
-  onAuthorize: () => void;
+  onAuthorize: (name: string) => void;
+  hostId: string;
+  preferPersistent: boolean;
+  setPreferred: (checked: boolean) => void;
+  sessions: SessionInfo[];
+  onAttach: (ref: RemoteSessionRef, local?: SessionInfo) => void;
+  onTerminate: (local: SessionInfo, name: string) => void;
   onDecline: () => void;
 }
 
@@ -35,23 +45,62 @@ export function PersistentInstallCard({
   onBundleDirChange,
   onPickBundleDir,
   busy = false,
-  onAuthorize,
+  onAuthorize, hostId, preferPersistent, setPreferred, sessions, onAttach, onTerminate,
   onDecline,
 }: PersistentInstallCardProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  useDialogFocus(true, ref);
+  const [name, setName] = useState("");
+  const [revision, setRevision] = useState(0);
+  const [remote, setRemote] = useState<RemoteSessionRef[] | null>(null);
+  const [failure, setFailure] = useState("");
+  useEffect(() => {
+    if (!installed) return;
+    let active = true;
+    setRemote(null);
+    setFailure("");
+    invoke("list_remote_sessions", { hostId }).then(rows => {
+      if (active) setRemote(rows);
+    }).catch(e => { if (active) setFailure(friendlyError(e)); });
+    return () => { active = false; };
+  }, [installed, hostId, revision]);
   const [showOffline, setShowOffline] = useState(false);
   const canProceed = supported || installed || bundleDir.trim().length > 0;
 
   return (
-    <div className="conn-timeline-overlay" data-testid="persistent-install-card">
-      <div className="conn-timeline-card pi-card" role="dialog" aria-modal="true" aria-label={t("安装持久会话助手")}>
+    <div className="conn-timeline-overlay pi-overlay" data-testid="persistent-install-card">
+      <div ref={ref} className="conn-timeline-card pi-card" role="dialog" aria-modal="true" aria-label={installed ? t("持久会话") : t("安装持久会话助手")}>
         <div className="conn-timeline-head">
-          <span className="conn-timeline-host">{t("启用原生持久会话")}</span>
+          <span className="conn-timeline-host">{installed ? t("持久会话") : t("启用原生持久会话")}</span>
           <span className="dim mono">{hostName}</span>
         </div>
+        {installed ? <>
+          <div className="pi-directory-head">
+            <span className="dim">{t("运行中")} · {targetArch}</span>
+            <button className="ghost icon-btn" disabled={busy} title={t("刷新")} aria-label={t("刷新")}
+              onClick={() => setRevision(n => n + 1)}><IconRefresh size={14} /></button>
+          </div>
+          <div className="pi-directory" data-testid="persistent-directory">
+            {failure ? <div role="alert">{failure}</div> : !remote ? t("正在查询远端会话…") :
+              !remote.length ? t("暂无运行中的持久会话") : remote.map(row => {
+                const local = sessions.find(x => x.host_id === hostId && x.persistent?.[0] === row.session_id &&
+                  x.persistent[1] === row.session_epoch);
+                return <div className="pi-row" key={row.session_id + row.session_epoch}>
+                  <IconTerminal size={16} />
+                  <span className="pi-identity"><bdi>{row.name}</bdi>
+                    <small className="mono dim">{row.cols} × {row.rows} · {row.session_id.slice(0, 8)}</small>
+                  </span>
+                  <button type="button" className="ghost" disabled={busy} data-testid="persistent-attach"
+                    onClick={() => onAttach(row, local)}>{local ? t("切换到标签") : t("接回")}</button>
+                  {local?.persistent_read_only ? <small>{t("只读")}</small> : local && <button className="ghost icon-btn pi-stop" title={t("终止远端任务")}
+                    aria-label={t("终止远端任务")} disabled={busy} data-testid="persistent-terminate"
+                    onClick={() => onTerminate(local, row.name)}><IconStop size={14} /></button>}
+                </div>;
+              })}
+          </div>
+        </> : <>
         <p className="pi-desc">
-          {installed
-            ? t("检测到远端已部署 tinyssh-sessiond，可直接通过单条多路复用通道接入持久会话，断网或合盖后任务持续存活。")
-            : t("将在远端用户私有目录部署轻量助手 tinyssh-sessiond，断网或合盖后远端任务与 Claude Code / Codex 会话持续存活。")}
+          {t("将在远端用户私有目录部署轻量助手 tinyssh-sessiond，断网或合盖后远端任务与 Claude Code / Codex 会话持续存活。")}
         </p>
         <dl className="pi-meta mono">
           <dt>{t("目标平台")}</dt>
@@ -106,6 +155,17 @@ export function PersistentInstallCard({
             )}
           </div>
         )}
+        </>}
+        <label className="pi-create">
+          {t("新建持久会话")}
+          <input value={name} disabled={busy} placeholder={hostName} maxLength={64} data-testid="persistent-name"
+            onChange={e => setName(e.currentTarget.value)} />
+        </label>
+        {installed && <label className="pi-default">
+          <input type="checkbox" data-testid="persistent-default" disabled={busy} checked={preferPersistent}
+            onChange={e => setPreferred(e.target.checked)} />
+          {t("此主机默认使用持久会话")}
+        </label>}
         {statusMessage && (
           <div className="pi-status mono" data-testid="persistent-install-status">
             {statusMessage}
@@ -113,13 +173,13 @@ export function PersistentInstallCard({
         )}
         <div className="pi-actions">
           <button type="button" className="ghost" disabled={busy} onClick={onDecline}>
-            {t("暂不安装（继续普通 SSH）")}
+            {installed ? t("关闭") : t("暂不安装（继续普通 SSH）")}
           </button>
           <button
             type="button"
             className="sc-send-btn"
             disabled={busy || !canProceed}
-            onClick={onAuthorize}
+            onClick={() => onAuthorize(name.trim() || hostName)}
           >
             {busy
               ? (statusMessage || t("正在校验并启用…"))

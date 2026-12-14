@@ -13,10 +13,10 @@
 // 工具栏」能叫回来——桌面专注模式不受影响。
 const connectLocal = async (page) => {
   await page.waitForSelector('.host-card:has(.host-name:text-is("本机"))');
-  const card = await page.$('.host-card:has(.host-name:text-is("本机"))');
+  const card = page.locator('.host-card:has(.host-name:text-is("本机"))');
   await card.hover();
   await page.waitForTimeout(200);
-  await (await card.$('button[title^="连接"]')).click();
+  await card.locator('button[title^="连接"]').click();
   await page.waitForTimeout(1300);
 };
 
@@ -863,10 +863,10 @@ module.exports = {
       await p.goto(BASE, { waitUntil: "domcontentloaded" });
       await p.evaluate(() => { document.documentElement.dataset.platform = "android"; });
       await p.waitForSelector('.host-card:has(.host-name:text-is("本机"))');
-      const localCard = await p.$('.host-card:has(.host-name:text-is("本机"))');
+      const localCard = p.locator('.host-card:has(.host-name:text-is("本机"))');
       await localCard.hover();
       await p.waitForTimeout(200);
-      await (await localCard.$('.host-connect-btn')).click();
+      await localCard.locator('.host-connect-btn').click();
       await p.waitForSelector('[data-testid="assist-ball"]', { timeout: 8000 });
       await p.waitForTimeout(500);
       if (cfg.focus) {

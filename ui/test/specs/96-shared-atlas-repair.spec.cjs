@@ -24,6 +24,7 @@ const openPanel = async (page) => {
 };
 
 module.exports = {
+  legacyTmux: true,
   title: "终端共享图集错字：整组清绘制模型后逐像素复原",
   async run({ page, ck }) {
     await page.waitForTimeout(900);

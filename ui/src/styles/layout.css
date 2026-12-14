@@ -139,6 +139,7 @@ button.hb-settings:not(:disabled):hover { background: var(--panel2); color: var(
   padding: 0 10px; border-bottom: 1px solid var(--border); font-size: calc(12px * var(--ui-font-scale));
 }
 .tp-head b { font-size: calc(13px * var(--ui-font-scale)); font-weight: 600; letter-spacing: 0.01em; }
+.tp-full-note { font-size: var(--type-caption); }
 .tp-scroll { flex: 1; overflow-y: auto; padding: 8px 10px; min-height: 0; }
 /* 页脚状态条 26（用户反馈合并两栏）：原「28px 资源监控条 + 24px 状态条」上下两行
    合并为一行——左侧 SSH/编码短标与远端资源采样共用，右侧任务入口。井色底与标签
@@ -299,6 +300,7 @@ button.ghost.attn:not(:disabled):hover { color: var(--warn); background: var(--p
    accent 软底（旧值 panel2 与菜单底同色，等于没标） */
 .tools-menu.tm-right { min-width: 240px; }
 .tools-menu .tm-main > .mono { flex: none; white-space: nowrap; }
+.tools-menu .tm-state { font-size: calc(10px * var(--ui-font-scale)); margin-left: auto; }
 .tools-menu .tm-active { background: var(--accent-soft); }
 /* 专注模式紧凑连接菜单：主机名让位省略、地址右对齐常显、会话数徽标收尾 */
 .tools-menu .focus-host-item { min-width: 0; }

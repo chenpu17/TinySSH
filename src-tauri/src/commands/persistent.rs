@@ -19,6 +19,32 @@ pub(crate) struct PersistentDaemonInfo {
     pub install_requires_explicit_consent: bool,
 }
 
+#[tauri::command]
+pub(crate) async fn list_remote_sessions(
+    state: ApiState<'_>,
+    host_id: HostId,
+) -> CmdResult<Vec<RemoteSessionRef>> {
+    state
+        .api
+        .list_remote_sessions(&Actor::Human, &host_id)
+        .await
+        .map_err(WireError::from)
+}
+
+#[tauri::command]
+pub(crate) async fn terminate_attached_session(
+    state: ApiState<'_>,
+    sid: SessionId,
+    remote_id: String,
+    epoch: String,
+) -> CmdResult<()> {
+    state
+        .api
+        .terminate_attached_session(&sid, &remote_id, &epoch)
+        .await
+        .map_err(WireError::from)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct OpenPersistentResult {
     pub session_id: SessionId,

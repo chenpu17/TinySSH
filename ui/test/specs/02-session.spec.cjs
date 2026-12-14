@@ -13,7 +13,7 @@ module.exports = {
     // 会话工具栏
     ck.check("出现会话工具栏 .session-toolbar", await page.evaluate(() => !!document.querySelector(".session-toolbar")));
     const tools = await page.$$eval(".session-toolbar button", (bs) =>
-      bs.map((b) => (b.getAttribute("title") || b.textContent || "").trim()),
+      bs.map((b) => (b.getAttribute("aria-label") || b.getAttribute("title") || b.textContent || "").trim()),
     );
     // 文件钮下线（2026-11-03 净化轮）：右缘 rb-rail 与 ⌘K 是常驻入口
     ck.check("工具栏已下线文件钮（净化轮）", tools.every((t) => !t.includes("文件")));
@@ -54,9 +54,11 @@ module.exports = {
     await page.click('.session-toolbar button:has-text("工具")');
     await page.waitForTimeout(350);
     const menu = await page.evaluate(() =>
-      [...document.querySelectorAll("button")].map((b) => b.textContent.trim()).filter((t) => ["连接详情…", "端口转发", "命令块", "关闭会话…"].includes(t)),
+      [...document.querySelectorAll('.session-tools-menu [role="menuitem"]')].map((b) => b.textContent.trim()),
     );
-    ck.check("工具菜单含四项（连接详情/端口转发/命令块/关闭会话）", menu.length === 4, `实得 ${menu.join(" / ")}`);
+    for (const action of ["连接详情…", "端口转发", "命令块", "关闭会话…"]) {
+      ck.eq(`工具菜单恰有一个「${action}」`, menu.filter(text => text === action).length, 1);
+    }
     await page.keyboard.press("Escape");
     await page.waitForTimeout(200);
   },

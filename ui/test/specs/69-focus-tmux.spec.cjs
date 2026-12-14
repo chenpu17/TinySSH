@@ -13,6 +13,7 @@ const visible = (page, sel) =>
   }, sel);
 
 module.exports = {
+  legacyTmux: true,
   title: "专注模式：保留 tmux 管理入口，收起标签列表/新建连接/退出专注文字钮",
   async run({ page, ck }) {
     await page.waitForTimeout(1200);
@@ -23,11 +24,11 @@ module.exports = {
       tab?.click();
     });
     await page.waitForTimeout(700);
-    ck.check("2.0 舒适档标签高 28px、圆角 7px", await page.evaluate(() => {
+    ck.check("2.0 舒适档标签高 32px、圆角 7px", await page.evaluate(() => {
       const t = document.querySelector(".tab");
       if (!t) return false;
       const cs = getComputedStyle(t);
-      return Math.round(t.getBoundingClientRect().height) === 28 && cs.borderRadius === "7px";
+      return Math.round(t.getBoundingClientRect().height) === 32 && cs.borderRadius === "7px";
     }), "");
     const pillBounds = await page.evaluate(() => {
       const t = document.querySelector(".tab");

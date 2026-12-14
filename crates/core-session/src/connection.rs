@@ -2,6 +2,14 @@
 
 use super::*;
 
+struct OpeningRemote<'a>(&'a SessionManager, (String, String, String));
+
+impl Drop for OpeningRemote<'_> {
+    fn drop(&mut self) {
+        self.0.persistent_opening.lock().unwrap().remove(&self.1);
+    }
+}
+
 impl SessionManager {
     /// create_session 主体（C1 抽取）：`attempt=None` 即 v1 同步兼容路径，
     /// 行为与抽取前逐字节等价；`attempt=Some` 时相位经事件表达、门感知取消。
@@ -197,17 +205,15 @@ impl SessionManager {
         Ok(sid)
     }
 
-    /// 2.0 原生持久会话接入/新建：按安全上下文 `BridgeKey` 复用 `SshConnectionPool` 与
-    /// `PersistentBridgeRegistry`，挂载 `PersistentChannelHandle` 到 `SessionManager`。
-    /// - `remote_session`: `Some((session_id_hex, session_epoch_hex))` = 接回远端已有会话；
-    ///   `None` = 在远端 `tinyssh-sessiond` 上新建持久会话。
-    pub async fn open_persistent_session(
+    async fn persistent_transport(
         &self,
         ctx: &Actor,
         host_id: &str,
-        remote_session: Option<(&str, &str)>,
-        session_name: Option<&str>,
-    ) -> Result<(SessionId, PersistentResumeReport)> {
+    ) -> Result<(
+        Host,
+        transport_ssh::BridgeKey,
+        Arc<transport_ssh::SshChannel>,
+    )> {
         if host_id == "local" {
             return Err(Error::InvalidInput("本地终端无需远端持久会话".into()));
         }
@@ -222,19 +228,6 @@ impl SessionManager {
                 .ok_or(Error::SessionNotFound)?
         };
 
-        let parsed_existing = match remote_session {
-            Some((sid_hex, ep_hex)) => {
-                let sid = remote_protocol::id::Id128::parse_strict_hex(sid_hex)
-                    .map_err(|e| Error::InvalidInput(format!("无效 session_id: {e}")))?;
-                let ep = remote_protocol::id::Id128::parse_strict_hex(ep_hex)
-                    .map_err(|e| Error::InvalidInput(format!("无效 session_epoch: {e}")))?;
-                Some((sid, ep))
-            }
-            None => None,
-        };
-
-        let cols = 120u16;
-        let rows = 32u16;
         let (jump_hops, _jump_ids) = resolve_jump_hops(&self.center, ctx, None, &host)?;
         let (auth_type, secret) = match self.center.quick_hosts.lock().unwrap().get(&host.id) {
             Some(qh) => (host.auth_type, qh.secret.clone()),
@@ -280,6 +273,119 @@ impl SessionManager {
             .connect_bridge(|| self.build_bridge_key(&host), target)
             .await?;
 
+        Ok((host, bridge_key, ssh))
+    }
+
+    /// Explicit discovery reads the daemon, even when the local vault has no saved refs.
+    pub async fn list_remote_sessions(
+        &self,
+        ctx: &Actor,
+        host_id: &str,
+    ) -> Result<Vec<RemoteSessionRef>> {
+        let (host, key, ssh) = self.persistent_transport(ctx, host_id).await?;
+        let client = self
+            .persistent
+            .connect_over_ssh(
+                key,
+                &ssh,
+                crate::persistent_channel::DEFAULT_REMOTE_BRIDGE_CMD,
+                std::time::Duration::from_secs(15),
+            )
+            .await?;
+        let list = client
+            .list()
+            .await
+            .map_err(|e| Error::ConnectFailed(format!("sessiond list: {e}")))?;
+        Ok(list
+            .entries
+            .into_iter()
+            .filter(|entry| entry.lifecycle == remote_protocol::messages::SessionLifecycle::Running)
+            .map(|entry| RemoteSessionRef {
+                host_id: host.id.clone(),
+                remote_uid: None,
+                session_id: entry.session_id.to_hex(),
+                session_epoch: entry.session_epoch.to_hex(),
+                name: entry.name,
+                cols: entry.geometry.cols,
+                rows: entry.geometry.rows,
+                last_cursor_event: 0,
+                last_cursor_byte: 0,
+            })
+            .collect())
+    }
+
+    /// Only the explicitly confirmed, attached PTY may be terminated.
+    pub async fn terminate_attached_session(
+        &self,
+        sid: &str,
+        remote_id: &str,
+        epoch: &str,
+    ) -> Result<()> {
+        let handle = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(sid)
+            .cloned()
+            .ok_or(Error::SessionNotFound)?;
+        let report = handle
+            .channel
+            .persistent_resume_report()
+            .ok_or(Error::SessionNotFound)?;
+        if !handle.channel.is_persistent()
+            || report.session_id != remote_id
+            || report.session_epoch != epoch
+        {
+            return Err(Error::SessionNotFound);
+        }
+        handle.channel.verify_persistent_writer().await?;
+        handle.channel.terminate_persistent(false).await
+    }
+
+    /// 2.0 原生持久会话接入/新建：按安全上下文 `BridgeKey` 复用 `SshConnectionPool` 与
+    /// `PersistentBridgeRegistry`，挂载 `PersistentChannelHandle` 到 `SessionManager`。
+    /// - `remote_session`: `Some((session_id_hex, session_epoch_hex))` = 接回远端已有会话；
+    ///   `None` = 在远端 `tinyssh-sessiond` 上新建持久会话。
+    pub async fn open_persistent_session(
+        &self,
+        ctx: &Actor,
+        host_id: &str,
+        remote_session: Option<(&str, &str)>,
+        session_name: Option<&str>,
+    ) -> Result<(SessionId, PersistentResumeReport)> {
+        let parsed_existing = match remote_session {
+            Some((sid_hex, ep_hex)) => {
+                let sid = remote_protocol::id::Id128::parse_strict_hex(sid_hex)
+                    .map_err(|e| Error::InvalidInput(format!("无效 session_id: {e}")))?;
+                let ep = remote_protocol::id::Id128::parse_strict_hex(ep_hex)
+                    .map_err(|e| Error::InvalidInput(format!("无效 session_epoch: {e}")))?;
+                Some((sid, ep))
+            }
+            None => None,
+        };
+
+        let _opening = if let Some((id, epoch)) = remote_session {
+            let key = (host_id.to_owned(), id.to_owned(), epoch.to_owned());
+            if !self.persistent_opening.lock().unwrap().insert(key.clone()) {
+                return Err(Error::InvalidInput("该会话正在接入".into()));
+            }
+            let guard = OpeningRemote(self, key);
+            let attached = self.sessions.lock().unwrap().values().any(|h| {
+                h.host.id == host_id
+                    && h.channel
+                        .persistent_resume_report()
+                        .is_some_and(|r| r.session_id == id && r.session_epoch == epoch)
+            });
+            if attached {
+                return Err(Error::InvalidInput("该会话已打开，请切换到原标签".into()));
+            }
+            Some(guard)
+        } else {
+            None
+        };
+        let cols = 120u16;
+        let rows = 32u16;
+        let (host, bridge_key, ssh) = self.persistent_transport(ctx, host_id).await?;
         let label = session_name
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -347,6 +453,7 @@ impl SessionManager {
         &self,
         item: RemoteSessionRef,
     ) -> Result<Vec<RemoteSessionRef>> {
+        let _lock = self.persistent_refs_lock.lock().unwrap();
         let mut refs = self.list_persistent_ref_records();
         refs.retain(|r| !(r.host_id == item.host_id && r.session_id == item.session_id));
         refs.insert(0, item);
@@ -365,6 +472,7 @@ impl SessionManager {
         host_id: &str,
         session_id: &str,
     ) -> Result<Vec<RemoteSessionRef>> {
+        let _lock = self.persistent_refs_lock.lock().unwrap();
         let mut refs = self.list_persistent_ref_records();
         refs.retain(|r| !(r.host_id == host_id && r.session_id == session_id));
         let json = serde_json::to_string(&refs).map_err(|e| Error::Io(e.to_string()))?;

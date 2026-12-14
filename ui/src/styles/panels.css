@@ -313,6 +313,10 @@
 .queue-body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 10px; display: flex; flex-direction: column; gap: 6px; }
 
 /* T41 远程文件浏览器（FR-7）*/
+.sftp-address { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+.sftp-address > button.ghost { flex: none; width: 30px; height: 30px; padding: 0; border-color: transparent; }
+.sftp-address > button.ts-open { color: var(--accent-text); background: var(--accent-soft); }
+.sftp-address > :is(.sftp-crumbs, .sftp-path) { flex: 1; min-width: 0; min-height: 32px; }
 .sftp-path { gap: 4px; }
 .sftp-path input { flex: 1; min-width: 0; }
 .sftp-path button { flex: none; padding: 4px 7px; }
@@ -378,7 +382,7 @@
 /* eink 补偿同待遇：筛选/排序 chip 的 40% 描边在墨水屏上太淡（与隔壁导航行一致换实线 accent） */
 :root[data-theme="eink"] .sftp-tools > button.ghost.ts-open { border-color: var(--accent); }
 .sftp-crumbs {
-  margin-top: 6px; display: flex; align-items: center; white-space: nowrap;
+  display: flex; align-items: center; white-space: nowrap;
   overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
   /* UX 八轮：scrollbar-width 生效时 Chromium 停用 ::-webkit-scrollbar 定制——
      必须给 scrollbar-color 主题化，否则细滚动条是原生灰色，与全应用观感割裂 */
@@ -424,9 +428,12 @@ button.sftp-crumb:not(:disabled):hover { text-decoration: underline; background:
   content: ""; position: absolute; inset: -5px; border-radius: 8px;
 }
 .sftp-selbar {
+  flex-wrap: wrap;
   margin-top: 6px; gap: 6px; padding: 4px 6px; font-size: calc(12px * var(--ui-font-scale));
   border: 1px solid var(--accent); border-radius: 6px; align-items: center;
 }
+.sftp-selection-count { display: grid; margin-right: auto; color: var(--text); font-variant-numeric: tabular-nums; }
+.sftp-hidden-count { color: var(--warn); font-size: var(--type-caption); }
 .sftp-selbar button { flex: none; padding: 2px 6px; font-size: calc(11px * var(--ui-font-scale)); }
 .sftp-list:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: 4px; }
 .sftp-row { -webkit-user-select: none; user-select: none; cursor: default; }
@@ -656,13 +663,11 @@ input::placeholder, textarea::placeholder { color: var(--text-sub); opacity: 1; 
    .term-session 被推出可视区白屏，直到下一条输出触发重排才回来。终端滚动只应发生
    在 .xterm-viewport 内；clip 让 #term 彻底不是滚动容器。 */
 #term { overflow: clip; }
-#term:has(> .term-session.active):not(.has-split-panes, .has-tmux-panes) {
+.app-shell:not(.desktop-workspace) #term:has(> .term-session.active):not(.has-split-panes, .has-tmux-panes) {
   border-radius: 6px; box-shadow: 0 0 0 1px var(--border);
 }
 /* #48 第二轮：多视图只保留各子视图自己的细框。#term 原有的 1px 总描边与投影
-   会和子视图描边叠成两层框；卡缝同色并不能去掉这一层。普通单终端仍保留总框，
-   tmux 网格与普通分屏都移除总框，圆角与 overflow:clip 继续只负责边角裁切。
-   分屏窄窗退化态不加 has-split-panes，唯一的普通终端总框因此保留。 */
+   会和子视图描边叠成两层框。桌面工作区和多视图均不绘制总框。 */
 #term:is(.has-tmux-panes, .has-split-panes) { box-shadow: none; }
 /* 加载占位（精致化 §5.6）：主机列表等首载 skeleton，避免无响应感 */
 .skeleton {

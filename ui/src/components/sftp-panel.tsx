@@ -57,6 +57,7 @@ interface FilesPanelProps {
   sftpHist: string[];
   sftpFwd: string[];
   sftpCursor: number;
+  setSftpCursorName: (name: string) => void;
   sftpEditPath: boolean;
   sftpFilter: string;
   sftpShowHidden: boolean;
@@ -94,7 +95,7 @@ interface FilesPanelProps {
 export function FilesPanel({
   sid, cwd, connected = true, sftpWrapRef, sftpCrumbsRef, sftpListRef, sftpAnchorRef, sftpPathRef, pushToast,
   sftpPath, sftpPathInput, sftpEntries, sftpLoading, sftpErr, sftpSel,
-  sftpHist, sftpFwd, sftpCursor, sftpEditPath, sftpFilter, sftpShowHidden,
+  sftpHist, sftpFwd, sftpCursor, setSftpCursorName, sftpEditPath, sftpFilter, sftpShowHidden,
   sftpSaveAs, sftpSort, sftpShown, sftpListW, byPathOpen, downloadPath,
   setSftpSel, setSftpEditPath, setSftpPathInput, setSftpFilter, setDownloadPath,
   setByPathOpen, setShowHidden, setSftpSaveAs, setSftpSort,
@@ -105,6 +106,9 @@ export function FilesPanel({
   // 触屏长按文件行 → 文件动作菜单（桌面右键的移动端等价物；下载钮等子控件除外）
   const rowLongPress = useLongPress();
   const filterRef = useRef<HTMLInputElement>(null);
+  const editPathRef = useRef<HTMLButtonElement>(null);
+  const hiddenSelected = sftpSel.size && !sftpLoading
+    ? sftpSel.size - sftpShown.reduce((count, row) => count + Number(sftpSel.has(row.name)), 0) : 0;
   // #29 新建文件夹输入行的开合态（面板卸载即复位）；换会话就收起——这一行始终作用
   // 于「当前会话的当前目录」，不跨会话保留半截输入
   const [mkdirOpen, setMkdirOpen] = useState(false);
@@ -122,18 +126,18 @@ export function FilesPanel({
             ) : (
               <>
                 <div className="row sftp-nav">
-                  <button className="ghost" title={t("返回上一位置")} aria-label={t("返回")} disabled={!sftpHist.length || sftpLoading}
+                  <button className="ghost" data-tool-hint={t("返回上一位置")} aria-label={t("返回")} disabled={!sftpHist.length || sftpLoading}
                     onClick={() => void sftpGoBack()}><IconChevronLeft size={13} /></button>
-                  <button className="ghost" title={t("前进")} aria-label={t("前进")} disabled={!sftpFwd.length || sftpLoading}
+                  <button className="ghost" data-tool-hint="" aria-label={t("前进")} disabled={!sftpFwd.length || sftpLoading}
                     onClick={() => void sftpGoFwd()}><IconChevronRight size={13} /></button>
-                  <button className="ghost" title={t("上一级目录")} aria-label={t("上一级")}
+                  <button className="ghost" data-tool-hint={t("上一级目录")} aria-label={t("上一级")}
                     disabled={!sftpPath || pathIsRoot(sftpPath)}
                     onClick={() => {
                       const p = parentPath(sftpPath);
                       if (p) void navigateTo(p);
                     }}
                   ><IconFolderUp size={13} /></button>
-                  <button className="ghost" title={t("刷新当前目录")} aria-label={t("刷新")}
+                  <button className="ghost" data-tool-hint={t("刷新当前目录")} aria-label={t("刷新")}
                     disabled={!sftpPath || sftpLoading} onClick={() => void loadDir(sftpPath)}
                   ><IconRefresh size={13} /></button>
                   <button className="ghost" title={t("定位到终端目录（显式定位；不执行 cd，不自动跟随 shell）")} aria-label={t("定位到终端目录")}
@@ -151,27 +155,29 @@ export function FilesPanel({
                     disabled={!sftpPath || sftpLoading}
                     onClick={() => void pickAndUpload()}
                   ><IconUpload size={13} /></button>
-                  <button className={"ghost" + (byPathOpen ? " ts-open" : "")} title={t("按远端路径下载（保留 §246 入口）")} aria-label={t("按路径下载")}
+                  <button className={"ghost" + (byPathOpen ? " ts-open" : "")} data-tool-hint="" aria-label={t("按路径下载")}
                     data-testid="sftp-by-path-btn" aria-pressed={byPathOpen}
                     onClick={() => setByPathOpen(!byPathOpen)}
                   ><IconDownload size={13} /></button>
-                  <span style={{ flex: 1 }} />
-                  <button className={"ghost" + (sftpEditPath ? " ts-open" : "")} title={sftpEditPath ? t("切换为面包屑") : t("编辑路径框")}
-                    aria-label={t("切换路径输入")} aria-pressed={sftpEditPath}
-                    onClick={() => { if (sftpEditPath) setSftpEditPath(false); else { setSftpPathInput(sftpPath); setSftpEditPath(true); } }}
-                  ><IconPencil size={13} /></button>
                 </div>
+                <div className="sftp-address">
                 {sftpEditPath ? (
                   <div className="row sftp-path">
                     <input
-                      className="mono" autoFocus data-testid="sftp-path-input"
+                      className="mono" autoFocus data-testid="sftp-path-input" aria-label={t("编辑路径框")} spellCheck={false}
+                      onFocus={(event) => event.currentTarget.select()}
                       placeholder={t("远端目录（绝对路径，回车进入）")}
                       value={sftpPathInput}
                       onChange={(e) => setSftpPathInput(e.target.value)}
                       onKeyDown={(e) => {
                         if (isImeComposing(e)) return;
                         if (e.key === "Enter") void navigateTo(sftpPathInput).then((ok) => { if (ok) setSftpEditPath(false); });
-                        else if (e.key === "Escape") { setSftpEditPath(false); setSftpPathInput(sftpPath); }
+                        else if (e.key === "Escape") {
+                          e.stopPropagation();
+                          setSftpEditPath(false);
+                          setSftpPathInput(sftpPath);
+                          editPathRef.current?.focus({ preventScroll: true });
+                        }
                       }}
                     />
                   </div>
@@ -193,10 +199,29 @@ export function FilesPanel({
                     })() : <span className="dim">{t("未浏览——点「定位到终端目录」或 ✎ 输入绝对路径")}</span>}
                   </div>
                 )}
+                  <button className={"ghost icon-btn" + (sftpEditPath ? " ts-open" : "")} data-tool-hint={sftpEditPath ? t("切换为面包屑") : t("编辑路径框")}
+                    ref={editPathRef} aria-label={t("切换路径输入")} aria-pressed={sftpEditPath}
+                    onClick={() => { if (sftpEditPath) setSftpEditPath(false); else { setSftpPathInput(sftpPath); setSftpEditPath(true); } }}
+                  >{sftpEditPath ? <IconX size={15} /> : <IconPencil size={14} />}</button>
+                </div>
                 <div className="row sftp-tools">
                   <div className="sftp-search">
                     <IconSearch size={13} />
                     <input ref={filterRef} className="sftp-filter" placeholder={t("筛选名称")} aria-label={t("按名称筛选")}
+                      onKeyDown={ev => {
+                        if (isImeComposing(ev)) return;
+                        if (ev.key === "Escape" && sftpFilter) {
+                          ev.stopPropagation();
+                          ev.preventDefault();
+                          setSftpFilter("");
+                        } else if (ev.key === "ArrowDown" && sftpShown.length && sftpListRef.current) {
+                          ev.preventDefault();
+                          const name = sftpShown[0].name;
+                          setSftpCursorName(name);
+                          sftpAnchorRef.current = name;
+                          sftpListRef.current.focus({ preventScroll: true });
+                        }
+                      }}
                       spellCheck={false} value={sftpFilter} onChange={(e) => setSftpFilter(e.target.value)} />
                     {sftpFilter && <button className="ghost icon-btn" title={t("清空搜索")} aria-label={t("清空搜索")}
                       onClick={() => { setSftpFilter(""); filterRef.current?.focus(); }}><IconX size={13} /></button>}
@@ -305,7 +330,10 @@ export function FilesPanel({
                 {/* 选择条在列表下方（R31）：上方插入会使列表下移、双击第二击落空 */}
                 {sftpSel.size > 0 && (
                   <div className="row sftp-selbar" data-testid="sftp-selbar">
-                    <span className="dim">{t("已选 {0} 项", sftpSel.size)}</span>
+                    <span className="sftp-selection-count" role="status">
+                      {t("已选 {0} 项", sftpSel.size)}
+                      {hiddenSelected > 0 && <span className="sftp-hidden-count">{t("其中 {0} 项未显示", hiddenSelected)}</span>}
+                    </span>
                     <button className="ghost" data-testid="sftp-sel-download" disabled={sftpLoading}
                       onClick={() => void sftpDownloadSelected()}
                     ><IconDownload size={12} /> {t("下载所选")}</button>

@@ -211,6 +211,7 @@ const openQuickMenu = async (page) => {
 };
 
 module.exports = {
+  legacyTmux: true,
   title: "标签活跃度：输出光环、前台回显静默、久未输出空心点、分屏组与 tmux 格子（terminal/activity.ts）",
   async run({ page, browser, ck, BASE }) {
     await page.waitForTimeout(1200);
@@ -582,6 +583,7 @@ module.exports = {
 
     // ── H. 英文界面：时长提示的文案 ──
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
+    await ctx.addInitScript(() => localStorage.setItem("ui.legacyTmux", "1"));
     const p = await ctx.newPage();
     const errs = [];
     p.on("pageerror", (e) => errs.push(String(e)));

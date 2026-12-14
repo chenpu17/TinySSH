@@ -19,6 +19,7 @@ const SLOT = new Set(["main", "second"]);
 /** 写入时刻的运行态快照，已按标签序。App 负责把 tab 序与各 ref 读成这个形状。 */
 export interface ArchivePanelInput {
   hostId: string;
+  persistent?: WorkspacePanel["persistent"];
   /** 自定名；null = 未改名 */
   title: string | null;
   /** 主视图接着的 tmux 会话名；null = 普通 shell */
@@ -100,6 +101,7 @@ const normPanel = (p: WorkspacePanel): WorkspacePanel => {
   const tmux = p.tmux && !panes.includes(p.tmux) ? p.tmux : null;
   return {
     host_id: p.host_id,
+    ...(p.persistent ? { persistent: p.persistent } : {}),
     title: normTitle(p.title),
     tmux,
     panes,
@@ -125,6 +127,7 @@ export function buildWorkspaceTabs(input: ArchiveInput, now: number): WorkspaceT
     const panels = (tab.panels ?? []).slice(0, 2)
       .map((p): WorkspacePanel => normPanel({
         host_id: p.hostId,
+        persistent: p.persistent,
         title: p.title,
         tmux: p.tmux ?? null,
         panes: p.panes,
@@ -162,7 +165,11 @@ export function sanitizeWorkspaceTabs(raw: unknown): WorkspaceTabs | null {
       if (!p || typeof p !== "object") continue;
       const pan = p as Record<string, unknown>;
       if (typeof pan.host_id !== "string" || !pan.host_id) continue;
+      if (pan.persistent != null && (!Array.isArray(pan.persistent) || pan.persistent.length !== 2 ||
+          !pan.persistent.every(x => typeof x === "string" && /^[a-f0-9]{32}$/.test(x)) ||
+          pan.host_id === "local" || pan.tmux || (Array.isArray(pan.panes) && pan.panes.length))) continue;
       panels.push(normPanel({
+        persistent: pan.persistent as WorkspacePanel["persistent"],
         host_id: pan.host_id,
         title: normTitle(pan.title),
         tmux: typeof pan.tmux === "string" && pan.tmux ? pan.tmux : null,

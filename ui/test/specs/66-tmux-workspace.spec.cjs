@@ -123,6 +123,7 @@ const mouseDrag = async (page, from, to) => {
 };
 
 module.exports = {
+  legacyTmux: true,
   title: "tmux 工作空间：组合落盘（attach+开格+拖布局）/防抖补写/关格清空/一键全量恢复（布局播种+Gone 跳过+attach 恢复）",
   async run({ page, ck }) {
     await page.waitForTimeout(1200);

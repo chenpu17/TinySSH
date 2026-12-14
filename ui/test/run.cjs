@@ -57,7 +57,7 @@ async function main() {
   for (const f of files) {
     const spec = require(path.join(SPEC_DIR, f));
     console.log(`\n── ${f}  ${spec.title || ""}`);
-    const r = await runSpec(f, spec.run);
+    const r = await runSpec(f, spec.run, spec);
     all.push({ file: f, ...r });
   }
 

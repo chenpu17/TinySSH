@@ -56,6 +56,7 @@ const connectLocal = async (page) => {
 };
 
 module.exports = {
+  legacyTmux: true,
   title: "终端最终销毁：四条路径均显式释放 WebGL context（#52）",
   async run({ page, ck }) {
     await clickTab(page, "prod-1");

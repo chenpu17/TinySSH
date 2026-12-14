@@ -1202,25 +1202,56 @@ impl ChannelHandle for PersistentChannelHandle {
         true
     }
 
+    fn persistent_read_only(&self) -> bool {
+        self.stream.try_lock().is_ok_and(|st| {
+            st.control_epoch == 0
+                || st
+                    .renew_task
+                    .as_ref()
+                    .is_some_and(|task| task.is_finished())
+        })
+    }
+
+    async fn verify_persistent_writer(&self) -> Result<()> {
+        let st = self.stream.lock().await;
+        if st.control_epoch == 0 || !self.alive.load(Ordering::SeqCst) {
+            return Err(Error::InvalidInput("只读或离线会话不能终止远端任务".into()));
+        }
+        st.client
+            .renew_writer(st.stream_id, st.attachment_id, st.control_epoch)
+            .await
+            .map_err(|e| Error::Io(format!("sessiond writer: {e}")))?;
+        Ok(())
+    }
+
     fn persistent_resume_report(&self) -> Option<PersistentResumeReport> {
         self.last_report.lock().unwrap().clone()
     }
 
     async fn terminate_persistent(&self, force: bool) -> Result<()> {
-        self.alive.store(false, Ordering::SeqCst);
-        self.close_forwards().await;
-        self.remote_exited.store(true, Ordering::SeqCst);
+        use remote_protocol::messages::TerminateOutcome;
         let mut st = self.stream.lock().await;
-        st.abort_tasks();
         let policy = if force {
             TerminationPolicy::ForceKill
         } else {
             TerminationPolicy::GracefulThenKill
         };
-        let _ = self
+        let result = self
             .registry
             .terminate_session(&st.client, self.session_id, self.session_epoch, policy)
-            .await;
+            .await
+            .map_err(|e| Error::Io(format!("sessiond terminate: {e}")))?;
+        if result.session_id != self.session_id
+            || result.session_epoch != self.session_epoch
+            || result.outcome == TerminateOutcome::Unknown
+        {
+            return Err(Error::Io("无法确认远端终止请求，请刷新会话列表".into()));
+        }
+        self.remote_exited.store(true, Ordering::SeqCst);
+        self.alive.store(false, Ordering::SeqCst);
+        st.abort_tasks();
+        drop(st);
+        self.close_forwards().await;
         Ok(())
     }
 }
