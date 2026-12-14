@@ -3411,6 +3411,13 @@ export default function App() {
   // （单 pane 的 inset:0 与分屏的类几何原样生效）。用户没拖过=自动平铺（defaultLayout，
   // 最大化钮换装：zoom 态钮=还原图标+文案，常态钮=最大化图标+文案。建格时默认
   // 常态；掉线换装重建的格子（新 DOM 默认态）与跨标签切换的对齐都在排版后由此统一刷
+  // 浏览器会把 SVG 的自闭合元素序列化为成对标签，不能用 innerHTML 与原串比较。
+  // 在按下与松开之间替换图标会让浏览器丢弃 click，尤其是后台会话刷新时。
+  const syncZoomIcon = (button: HTMLButtonElement, on: boolean) => {
+    if ((button.dataset.zoomed === "true") === on) return;
+    button.dataset.zoomed = String(on);
+    button.innerHTML = on ? PANE_ZOOM_ON_SVG : PANE_ZOOM_OFF_SVG;
+  };
   const syncAllZoomBtns = () => {
     const z = viewStateRef.current.zoom;
     const active = sidRef.current;
@@ -3420,8 +3427,7 @@ export default function App() {
       const title = on ? t("还原主视图（回到网格）") : t("最大化主视图（保留标题栏）");
       if (main.zoomBtn.title !== title) main.zoomBtn.title = title;
       if (main.zoomBtn.getAttribute("aria-label") !== title) main.zoomBtn.setAttribute("aria-label", title);
-      const svg = on ? PANE_ZOOM_ON_SVG : PANE_ZOOM_OFF_SVG;
-      if (main.zoomBtn.innerHTML !== svg) main.zoomBtn.innerHTML = svg;
+      syncZoomIcon(main.zoomBtn, on);
     }
     for (const e of paneTermsRef.current.values()) {
       const on = z != null && z.sid === e.sid && z.viewId === e.viewId;
@@ -3431,8 +3437,7 @@ export default function App() {
       // layoutTmuxPanes 时，5 格满配=每帧 5 次 SVG 重解析纯 churn
       if (e.zoomBtn.title !== title) e.zoomBtn.title = title;
       if (e.zoomBtn.getAttribute("aria-label") !== title) e.zoomBtn.setAttribute("aria-label", title);
-      const svg = on ? PANE_ZOOM_ON_SVG : PANE_ZOOM_OFF_SVG;
-      if (e.zoomBtn.innerHTML !== svg) e.zoomBtn.innerHTML = svg;
+      syncZoomIcon(e.zoomBtn, on);
     }
   };
 
@@ -6104,7 +6109,7 @@ export default function App() {
   }, sessionSid: string, g: SplitGroup | null) => {
     const slot = g ? slotOf(g, sessionSid) : null;
     const maxOn = !!g && g.maximized === slot;
-    e.splitMaxBtn.innerHTML = maxOn ? PANE_ZOOM_ON_SVG : PANE_ZOOM_OFF_SVG;
+    syncZoomIcon(e.splitMaxBtn, maxOn);
     e.splitMaxBtn.title = maxOn ? t("还原双窗格") : t("最大化此窗格");
     e.splitMaxBtn.setAttribute("aria-label", e.splitMaxBtn.title);
     e.splitSwapBtn.title = t("交换两个窗格");

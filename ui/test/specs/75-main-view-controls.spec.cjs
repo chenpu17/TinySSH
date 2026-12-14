@@ -109,7 +109,15 @@ module.exports = {
       JSON.stringify({ cell: s.cellCard, head: s.cellHeadRadius, body: s.cellBodyRadius }));
 
     // 放大主视图：格子暂隐、主视图占满、钮换装还原
-    await page.click('[data-testid="main-zoom"]');
+    // 模拟按住按钮跨越一次后台会话刷新。松手前 SVG 被替换会丢失原本的点击。
+    const zoom = page.locator('.term-session.active [data-testid="main-zoom"]');
+    await zoom.hover();
+    const icon = await zoom.locator("svg").elementHandle();
+    await page.mouse.down();
+    await page.waitForTimeout(3300);
+    const retained = await icon.evaluate(el => el.isConnected);
+    await page.mouse.up();
+    ck.check("按住放大钮时布局刷新保留原图标", retained, "");
     await page.waitForTimeout(500);
     s = await state(page);
     ck.check("放大后主视图全幅", s.mainFull, JSON.stringify(s));
