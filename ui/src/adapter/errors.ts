@@ -19,6 +19,7 @@ export const WIRE_ERROR_KINDS = [
   "invalid_input",
   "storage",
   "io",
+  "input_unconfirmed",
   // r03-contracts §11 ADR-15 前向预留
   "shell_integration_unavailable",
   "identity_in_use",

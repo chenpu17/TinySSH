@@ -560,6 +560,7 @@ const EN: Record<string, string> = {
   "多行内容将发送到运行中的程序。": "Multiple lines will be sent to the running process.",
   "粘贴检查失败，未发送": "Paste check failed. Nothing sent.",
   "交互已切换，未发送": "The active command changed. Nothing sent.",
+  "输入未确认，远端可能已执行。请先核对结果，避免重复操作。": "Input unconfirmed. The remote command may have run. Check the result before retrying.",
   "输入发送失败": "Could not send input",
   "人机协同 SSH 工作台": "Next-gen native SSH workbench",
   "流式视图": "Stream",

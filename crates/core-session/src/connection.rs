@@ -1756,7 +1756,12 @@ pub(crate) fn spawn_pump(h: Arc<SessionHandle>, rx: tokio::sync::broadcast::Rece
         let mut decoder = charset::CharsetDecoder::new(h.host.charset);
         // 持久通道直接写入核心，泵只监测存活。丢弃原始字节订阅，避免拷贝和重复解析。
         let mut rx = (!h.channel.is_persistent()).then_some(rx);
+        let mut reinject = false;
         loop {
+            // 直连重注入会等待首个提示符，只有这个泵能把它送到 screen。
+            // 在同一个任务里同时推进读取与注入。断开后取消本轮等待，防止旧任务改写状态。
+            let injection = h.reinject_integration();
+            tokio::pin!(injection);
             loop {
                 let recv = async {
                     match &mut rx {
@@ -1764,7 +1769,22 @@ pub(crate) fn spawn_pump(h: Arc<SessionHandle>, rx: tokio::sync::broadcast::Rece
                         None => std::future::pending().await,
                     }
                 };
-                match tokio::time::timeout(std::time::Duration::from_millis(500), recv).await {
+                let read = tokio::time::timeout(std::time::Duration::from_millis(500), recv);
+                let received = if reinject {
+                    tokio::select! {
+                        _ = &mut injection => {
+                            reinject = false;
+                            continue;
+                        }
+                        result = read => result,
+                    }
+                } else {
+                    read.await
+                };
+                if h.pump_gen.load(std::sync::atomic::Ordering::SeqCst) != my_gen {
+                    return;
+                }
+                match received {
                     Ok(Ok(data)) => {
                         let data = decoder.feed(&data);
                         // 线性化点内部完成 seq/重放环/订阅广播（C10）
@@ -1794,7 +1814,8 @@ pub(crate) fn spawn_pump(h: Arc<SessionHandle>, rx: tokio::sync::broadcast::Rece
                             .await
                             .flush_stale_capture(std::time::Duration::from_millis(300));
                         h.log_flush();
-                        if !h.channel.is_alive().await {
+                        // 沿用注入期间的就绪窗口，避免旧通道的死亡状态造成重连循环。
+                        if !reinject && !h.channel.is_alive().await {
                             break;
                         }
                     }
@@ -1835,8 +1856,10 @@ pub(crate) fn spawn_pump(h: Arc<SessionHandle>, rx: tokio::sync::broadcast::Rece
             // 无订阅者窗口（broadcast 无接收者即丢——并发回归中标记迟到 10s 的根因）
             if rx.is_some() {
                 rx = Some(h.channel.subscribe_output());
+                reinject = true;
+            } else {
+                h.reinject_integration().await;
             }
-            h.reinject_integration().await;
             // 外层循环：以新订阅继续泵
         }
     });

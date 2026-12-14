@@ -926,13 +926,21 @@ impl ChannelHandle for PersistentChannelHandle {
             st.next_input_id = 1;
         }
 
-        for chunk in data.chunks(MAX_DATA_BODY_LEN) {
+        for (index, chunk) in data.chunks(MAX_DATA_BODY_LEN).enumerate() {
+            // 大段粘贴已经写入前缀时，即使后续帧被明确拒绝，也不能建议重发整段。
+            let failure = |reason: String| {
+                if index == 0 {
+                    Error::Io(reason)
+                } else {
+                    Error::InputUnconfirmed
+                }
+            };
             let input_id = st.next_input_id;
             let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
             let res = loop {
                 let notified = self.gap_resync_notify.notified();
                 if !self.alive.load(Ordering::SeqCst) {
-                    return Err(Error::Io("persistent INPUT failed: stream closed".into()));
+                    return Err(failure("persistent INPUT failed: stream closed".into()));
                 }
                 let gen_before = self.gap_resync_gen.load(Ordering::SeqCst);
                 match st
@@ -962,23 +970,23 @@ impl ChannelHandle for PersistentChannelHandle {
                             || (self.gap_resync_gen.load(Ordering::SeqCst) == gen_before
                                 && tokio::time::timeout_at(deadline, notified).await.is_err())
                         {
-                            return Err(Error::Io(
+                            return Err(failure(
                                 "persistent INPUT failed: stream remained gapped".into(),
                             ));
                         }
                     }
-                    Err(e) => {
-                        return Err(Error::Io(format!("persistent INPUT failed: {e}")));
+                    Err(e @ ClientError::Remote(_)) => {
+                        return Err(failure(format!("persistent INPUT failed: {e}")));
                     }
+                    Err(_) => return Err(Error::InputUnconfirmed),
                 }
             };
 
             // WIRE-SPEC §7 fail-stop: NEVER auto-replay Unknown or Partial input!
-            if !matches!(res.status, InputStatus::Written) {
-                return Err(Error::Io(format!(
-                    "persistent INPUT {} ended with status {:?}",
-                    input_id, res.status
-                )));
+            match res.status {
+                InputStatus::Written => {}
+                InputStatus::Rejected => return Err(failure("persistent INPUT rejected".into())),
+                InputStatus::Partial | InputStatus::Unknown => return Err(Error::InputUnconfirmed),
             }
         }
         Ok(())

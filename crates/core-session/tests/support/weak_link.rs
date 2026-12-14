@@ -18,6 +18,7 @@ async fn pipe(
     mut src: OwnedReadHalf,
     mut dst: OwnedWriteHalf,
     active: Arc<AtomicBool>,
+    lose_replies: Option<Arc<AtomicBool>>,
 ) -> io::Result<()> {
     let (tx, mut rx) = mpsc::channel::<(Instant, Vec<u8>)>(16);
     let read = async move {
@@ -44,6 +45,12 @@ async fn pipe(
             if due > Instant::now() {
                 sleep_until(due).await;
             }
+            if lose_replies
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+            {
+                continue;
+            }
             dst.write_all(&bytes).await?;
         }
         dst.shutdown().await
@@ -52,7 +59,12 @@ async fn pipe(
     Ok(())
 }
 
-pub async fn start(target: u16, active: Arc<AtomicBool>, mut cut: watch::Receiver<bool>) -> u16 {
+pub async fn start(
+    target: u16,
+    active: Arc<AtomicBool>,
+    mut cut: watch::Receiver<bool>,
+    lose_replies: Arc<AtomicBool>,
+) -> u16 {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -61,6 +73,9 @@ pub async fn start(target: u16, active: Arc<AtomicBool>, mut cut: watch::Receive
             if *cut.borrow_and_update() {
                 continue;
             }
+            // 只丢弃故障前建立的 SSH 链路下行数据，保持上行与 TCP 连接。
+            // 重连新建的流不继承故障。
+            let old_link = (!lose_replies.load(Ordering::Acquire)).then(|| lose_replies.clone());
             let mut closed = cut.clone();
             let active = active.clone();
             tokio::spawn(async move {
@@ -71,7 +86,7 @@ pub async fn start(target: u16, active: Arc<AtomicBool>, mut cut: watch::Receive
                 let (c, d) = down.into_split();
                 tokio::select! {
                     _ = closed.changed() => {}
-                    _ = async { tokio::try_join!(pipe(a, d, active.clone()), pipe(c, b, active)) } => {}
+                    _ = async { tokio::try_join!(pipe(a, d, active.clone(), old_link), pipe(c, b, active, None)) } => {}
                 }
             });
         }

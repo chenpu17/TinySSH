@@ -1462,6 +1462,9 @@ pub enum Error {
     Storage(String),
     #[error("IO 错误: {0}")]
     Io(String),
+    /// 已提交到持久会话，但无法确认整段输入是否写入。绝不附带输入内容。
+    #[error("远端可能已收到部分或全部输入。请先核对终端，再决定是否重试。")]
+    InputUnconfirmed,
     /// C4（R30）：远端路径不存在（SFTP NO_SUCH_FILE——与权限拒绝可区别）。
     #[error("远端路径不存在: {path}")]
     SftpPathNotFound { path: String },
@@ -1545,6 +1548,7 @@ impl Error {
             ),
             E::Storage(_) => ("storage", None),
             E::Io(_) => ("io", None),
+            E::InputUnconfirmed => ("input_unconfirmed", None),
             E::SftpPathNotFound { path } => (
                 "sftp_path_not_found",
                 Some(serde_json::json!({ "path": path })),

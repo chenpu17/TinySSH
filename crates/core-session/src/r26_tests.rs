@@ -342,6 +342,30 @@ async fn manual_reconnect_success_enters_reconfirming_with_event() {
     assert_eq!(*h.state.lock().await, SessionState::Reconfirming);
 }
 
+/// 重连注入等待的提示符标记必须由自动重连泵自己消费，不能直接 feed_output。
+#[tokio::test]
+async fn auto_reconnect_reads_prompt_during_injection() {
+    let m = mgr();
+    let channel = OkReconnectChannel::new();
+    let h = hand_install(&m, "ssh", channel.clone());
+    let mut events = m.center.state_tx.subscribe();
+    let (old, rx) = tokio::sync::broadcast::channel(1);
+    drop(old);
+    spawn_pump(h.clone(), rx);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        channel.wrote.notified().await;
+        channel
+            .tx
+            .send(b"\x1b]133;A\x07READY\x1b]133;B\x07".to_vec())
+            .unwrap();
+        while events.recv().await.unwrap().state != SessionState::Reconfirming {}
+    })
+    .await
+    .expect("reconnect blocked waiting for its own output pump");
+    assert!(h.screen.lock().await.prompt_ready());
+    assert_eq!(channel.writes(), 1);
+}
+
 /// KI-002：重连后人类在终端里敲命令并回车（`send_keys` 路径，非命令框 exec）
 /// 即退出 Reconfirming，且必须发 Connected 事件——旧修复只覆盖 exec 白名单，
 /// 普通终端输入会永远停在琥珀色「待核实」。

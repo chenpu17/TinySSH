@@ -615,6 +615,21 @@ export default function App() {
     // 返回 id 供调用方在「被后续 toast 取代」时自行撤下（传输开始提示 → 完成提示）。
     return id;
   }, []);
+  // 发送后失联时，服务器可能已执行输入。按原会话提示，绝不展示输入内容。
+  const inputWarningAt = useRef(new Map<string, number>());
+  const warnUnconfirmed = useCallback((target: string, error: unknown) => {
+    if (parseWireError(error).kind !== "input_unconfirmed") return false;
+    const recent = inputWarningAt.current;
+    const now = Date.now();
+    for (const [id, at] of recent) if (now - at >= 6000) recent.delete(id);
+    if (recent.has(target)) return true;
+    recent.set(target, now);
+    const host = sessionsRef.current.find(s => s.id === target)?.host_name;
+    const name = tabStateRef.current.names[target];
+    const label = [host, name && name !== host ? name : null].filter(Boolean).join(" · ") || target;
+    pushToast("err", label + " · " + t("输入未确认，远端可能已执行。请先核对结果，避免重复操作。"), undefined, 9000);
+    return true;
+  }, [pushToast]);
   // 打开外部链接的唯一入口（KI-063）：失败不再静默吞掉——没有浏览器、被系统拒绝
   // 或链接非法时弹「打开链接失败」，与终端浮条的文案同一句。Android 侧后端已把
   // 隐式 ACTION_VIEW 包成选择器（用户决定用哪个应用打开）。
@@ -764,7 +779,7 @@ export default function App() {
         }
         bcastWarnedRef.current.delete(bSid);
         activityRef.current.keyed(bSid); // 落点看得到时（同组分屏）回显同样不算输出
-        void invoke("send_keys", { sid: bSid, keys }).catch(() => {});
+        void invoke("send_keys", { sid: bSid, keys }).catch(e => { warnUnconfirmed(bSid, e); });
       }
     };
   }, []);
@@ -1854,7 +1869,7 @@ export default function App() {
       } else {
         activityRef.current.keyed(sessionSid); // 人发的命令与键盘输入同口径：随后的回显不算输出
         void invoke("send_keys", { sid: sessionSid, keys: cmd + "\r" })
-          .catch(() => pushToast("err", t("重跑发送失败")));
+          .catch(e => { if (!warnUnconfirmed(sessionSid, e)) pushToast("err", t("重跑发送失败")); });
       }
     };
     if (pasteGuardRef.current && PASTE_DANGER_PREFILTER.test(cmd)) {
@@ -3027,6 +3042,7 @@ export default function App() {
       else if (chord) scheduleTmuxProbeFollow(sessionSid, TMUX_FOLLOW_CHORD);
       if (keys) activityRef.current.keyed(sessionSid); // 标签活跃度：本地输入的回显不算输出
       invoke("send_keys", { sid: sessionSid, keys }).catch((e) => {
+        if (warnUnconfirmed(sessionSid, e)) return;
         term.write(`\r\n\x1b[31m✕ ${errMsg(e)}\x1b[0m\r\n`);
       });
       // 广播扇出（P2-a）：主发之后复制到勾选会话（目标逐会话过离线闸，见 broadcastSendRef）
@@ -3634,7 +3650,7 @@ export default function App() {
           const s0 = sidRef.current;
           if (!s0 || (() => { const st = sessionsRef.current.find((x) => x.id === s0)?.state; return !st || inputBlockedState(st); })()) return;
           activityRef.current.keyed(s0);
-          void invoke("send_keys", { sid: s0, keys: seq }).catch(() => {});
+          void invoke("send_keys", { sid: s0, keys: seq }).catch(e => { warnUnconfirmed(s0, e); });
           broadcastSendRef.current(s0, seq);
           return;
         }
@@ -3750,7 +3766,7 @@ export default function App() {
         // 死会话分支不在此列：吞的是直发，action 照常解析（Ctrl+W 关死标签是正道）。
         ev.stopImmediatePropagation();
         activityRef.current.keyed(s);
-        void invoke("send_keys", { sid: s, keys: cc }).catch(() => {});
+        void invoke("send_keys", { sid: s, keys: cc }).catch(e => { warnUnconfirmed(s, e); });
         broadcastSendRef.current(s, cc);
         // 主视图只在确知 attach 了 tmux 时武装（手动敲的 tmux 无从得知，宁缺不错：
         // 非 tmux 下 C-b 是 readline 光标左移，紧随其后打的中文标点是真文本）
@@ -10927,7 +10943,7 @@ export default function App() {
               onSubmitCommand={(cmd) => rerunCommand(current.id, cmd)}
               onRerunCommand={(cmd) => rerunCommand(current.id, cmd)}
               onSendRawKeys={(keys) => {
-                void invoke("send_keys", { sid: current.id, keys }).catch(() => pushToast("err", t("输入发送失败")));
+                void invoke("send_keys", { sid: current.id, keys }).catch(e => { if (!warnUnconfirmed(current.id, e)) pushToast("err", t("输入发送失败")); });
               }}
               onPasteLive={(text, start) => {
                 const term = termsRef.current.get(current.id)?.term;
@@ -10960,7 +10976,7 @@ export default function App() {
                 })();
               }}
               onInterrupt={() => {
-                void invoke("send_keys", { sid: current.id, keys: "\x03" }).catch(() => {});
+                void invoke("send_keys", { sid: current.id, keys: "\x03" }).catch(e => { warnUnconfirmed(current.id, e); });
               }}
               onSwitchClassic={switchClassic}
             />
@@ -11106,7 +11122,7 @@ export default function App() {
               if (pasteConfirm.kind === "rerun") {
                 activityRef.current.keyed(pasteConfirm.sid);
                 void invoke("send_keys", { sid: pasteConfirm.sid, keys: pasteConfirm.text + "\r" })
-                  .catch(() => pushToast("err", t("重跑发送失败")));
+                  .catch(e => { if (!warnUnconfirmed(pasteConfirm.sid, e)) pushToast("err", t("重跑发送失败")); });
               } else {
                 bcastSuppressRef.current = true;
                 try {

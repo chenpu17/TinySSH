@@ -54,6 +54,36 @@ async fn exec_fresh_str(m: &SessionManager, sid: &str, cmd: &str) -> String {
     res.stdout
 }
 
+// 直连 SSH 与持久桥独立重连。每轮都要求直连进入重确认，再用人工命令验证。
+async fn confirm_direct_reconnect(m: &SessionManager, sid: &str, phase: &str) {
+    let start = Instant::now();
+    loop {
+        let sessions = m.list_sessions(&human()).await.unwrap();
+        let state = sessions.iter().find(|s| s.id == sid).unwrap().state;
+        if state == SessionState::Reconfirming {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{phase}: direct SSH state {state:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let cmd = format!("printf 'DIRECT_%s_OK\\n' '{phase}'\r");
+    m.send_keys(&human(), sid.to_owned(), &cmd).await.unwrap();
+    wait_screen_contains(
+        m,
+        sid,
+        &format!("DIRECT_{phase}_OK"),
+        Duration::from_secs(5),
+    )
+    .await;
+    eprintln!(
+        "[{phase}] direct SSH reconfirmed after {} ms additional wait",
+        start.elapsed().as_millis()
+    );
+}
+
 async fn wait_screen_contains(
     m: &SessionManager,
     sid: &str,
@@ -83,6 +113,7 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
         return;
     };
 
+    let lose_replies = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (cut, network) = tokio::sync::watch::channel(false);
     let weak = env_req("TINYSSH_CONTAINER_WEAK_LINK").as_deref() == Some("1");
     let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -122,7 +153,7 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
             .and_then(|v| v.parse().ok())
             .unwrap_or(22);
         let port = if weak {
-            weak_link::start(port, active.clone(), network).await
+            weak_link::start(port, active.clone(), network, lose_replies.clone()).await
         } else {
             port
         };
@@ -615,6 +646,48 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
                 start.elapsed().as_millis()
             );
         }
+
+        confirm_direct_reconnect(&m, &direct_sid, "CUT").await;
+
+        // 单向静默故障：远端已执行命令，但客户端收不到 INPUT_RESULT。
+        // 不主动断开 TCP，不手动接回，等待 SSH 保活自行检测故障。
+        let start = Instant::now();
+        lose_replies.store(true, std::sync::atomic::Ordering::Release);
+        let unknown = tokio::time::timeout(
+            Duration::from_secs(25),
+            m.send_keys(
+                &human(),
+                sid2.clone(),
+                "lost=$((lost+1)); printf 'UNCONFIRMED_%s\\n' \"$lost\"\r",
+            ),
+        )
+        .await
+        .expect("input remained blocked on silent link");
+        assert!(
+            matches!(unknown, Err(Error::InputUnconfirmed)),
+            "a dropped acknowledgment must not report success"
+        );
+        eprintln!(
+            "[silent link] input unconfirmed after {} ms",
+            start.elapsed().as_millis()
+        );
+        wait_screen_contains(&m, &sid2, "UNCONFIRMED_1", Duration::from_secs(30)).await;
+        for (i, sid) in sessions.iter().enumerate() {
+            let cmd = "printf 'VERIFIED_%s_%s_END\\n' \"$saved\" \"${lost:-0}\"\r";
+            m.send_keys(&human(), (*sid).clone(), cmd).await.unwrap();
+            wait_screen_contains(
+                &m,
+                sid,
+                &format!("VERIFIED_{i}_{i}_END"),
+                Duration::from_secs(10),
+            )
+            .await;
+        }
+        eprintln!(
+            "[silent link] both shells recovered, command executed once in {} ms",
+            start.elapsed().as_millis()
+        );
+        confirm_direct_reconnect(&m, &direct_sid, "SILENT").await;
     }
 
     // Phase G: 优雅收尾清理远端测试会话 + 核对 ~/.bashrc / ~/.zshrc 零侵入
