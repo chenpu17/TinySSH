@@ -2,7 +2,7 @@
 
 import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { inTauri } from "../adapter/bridge";
-import type { Host, SessionInfo, UpdateCheck } from "../adapter/wire";
+import type { SessionInfo, UpdateCheck } from "../adapter/wire";
 import { isMacPlatform, isWindowsPlatform } from "../actions";
 import { APP_VERSION, type SettingsCat } from "../app-data";
 import { formatBinding, type Binding, type KeyActionId } from "../keymap";
@@ -148,7 +148,7 @@ export function StatusBar({
   sbLeft,
   sid,
   current,
-  hosts,
+  username,
   focusMode,
   broadcastTargetsCount,
   broadcastOpen,
@@ -168,7 +168,7 @@ export function StatusBar({
   sbLeft: string;
   sid: string | null;
   current: SessionInfo | undefined;
-  hosts: Host[];
+  username?: string;
   focusMode: boolean;
   broadcastTargetsCount: number;
   broadcastOpen: boolean;
@@ -192,7 +192,7 @@ export function StatusBar({
           key={sid}
           sid={sid}
           kind={current.kind}
-          user={hosts.find((h) => h.id === current.host_id)?.username}
+          user={username}
           hostName={current.host_name}
           focusMode={focusMode}
         />

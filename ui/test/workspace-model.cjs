@@ -632,5 +632,33 @@ eq("已不在的视图摘掉，权重让给兄弟（一格 Gone 不连坐整棵�
 eq("摘空 → null（整树作废，回自动平铺）", mapLayoutKeys({ key: "v-gone", w: 1 }, nameOf), null);
 eq("叶子翻不出名字 → null", mapLayoutKeys({ key: "v-x", w: 1 }, nameOf), null);
 
+{
+  const { restoreDestination } = load("workspace/restore.ts");
+  const a = {hostId:"A"}, b = {hostId:"B"}, old = {hostId:"B"}, recent = {hostId:"B"};
+  const plan = {active:0, tabs:[
+    {tabId:"pair", panels:[a,b], split:{focus:"main", maximized:"second"}},
+    {tabId:null, panels:[old]}, {tabId:"last", panels:[recent]},
+  ]};
+  const visits = [{host:"B",tab:"last"}];
+  eq("按主机恢复最大化窗格", restoreDestination(plan, () => true, visits).panel === b, true);
+  eq("按主机不误投存活的另一格", restoreDestination(plan, p => p === a, visits), {panel:undefined, emptyHost:"B"});
+  eq("同主机按访问顺序回退", restoreDestination(plan, p => p !== b, visits).panel === recent, true);
+  eq("旧标签无稳定身份仍能回退到同机", restoreDestination(plan, p => p === old, []).panel === old, true);
+  eq("全局布局保留另一格回退规则", restoreDestination(plan, p => p !== b, null).panel === a, true);
+}
+{
+  const { hostHints, endpointText, distinctLabels } = load("workspace/identity.ts");
+  const h = {id:"a", name:"edge", username:"ops", address:"::1", port:22};
+  const k = {...h,id:"b", name:"EDGE"};
+  eq("单台主机保持简洁", hostHints([h]).size, 0);
+  eq("IPv6 端点保留端口边界", endpointText(h), "ops@[::1]:22");
+  eq("同名同账号按端口区分", hostHints([h,{...k,port:2222}]).get("b"), ":2222");
+  eq("同名同账号按地址区分", hostHints([h,{...k,address:"::2"}]).get("b"), "::2");
+  eq("同地址多账号常显账号", hostHints([h,{...k,name:"test",username:"root"}]).get("b"), "root");
+  const names = new Map([["a","日志"],["b","日志"]]);
+  const labels = distinctLabels([{id:"a",host_id:"A"},{id:"b",host_id:"B"}], names, new Map());
+  eq("跨主机同名标签不加后缀", [...labels.values()], ["日志","日志"]);
+}
+
 console.log(`\nworkspace-model: ${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

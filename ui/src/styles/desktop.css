@@ -178,6 +178,8 @@
   font-size: var(--type-label); font-weight: var(--weight-heading);
 }
 .host-context bdi { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.host-context:has(.host-context-hint) { max-width: min(18vw, 240px); line-height: 1.15; }
+.host-context-hint { color: var(--text-sub); font-size: var(--type-caption); font-weight: 450; }
 .host-alert { color: var(--warn); font-size: 9px; margin-inline-start: auto; }
 .host-empty {
   position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
@@ -226,13 +228,15 @@
 .desktop-workspace .host-card:is(:hover,:focus-within) .host-sub { min-height: 14px; margin: 0; }
 .desktop-workspace .host-card:is(:hover,:focus-within) .host-addr { line-height: 1.25; }
 .desktop-workspace .host-card[aria-current=true] .host-name { font-weight: 560; }
-.desktop-workspace .host-card:not(:hover,:focus-within,:has(.host-fail,.host-connect-btn:disabled)) .host-sub { display: none; }
+.desktop-workspace .host-card:not(:hover,:focus-within,[data-disambiguate],:has(.host-fail,.host-connect-btn:disabled)) .host-sub { display: none; }
 .desktop-workspace .host-card .auth-tag.live-tag { background: transparent; border: 0; padding: 0; }
 .desktop-workspace .live-tag .single-count { display: none; }
 .desktop-workspace .host-card .auth-tag.live-tag.on { color: var(--ok); }
 .desktop-workspace .host-card[aria-current=true] { background: var(--select); }
 .desktop-workspace .host-card[aria-current=true] .host-name { color: var(--text); }
 .desktop-workspace .host-card[aria-current=true] .host-symbol { background: color-mix(in srgb, var(--tone) 17%, transparent); }
+.desktop-workspace .host-card[data-disambiguate] .host-sub .auth-tag { display: none; }
+.desktop-workspace .host-card[data-disambiguate] .host-addr { color: var(--text-sub); }
 .desktop-workspace .host-card .host-addr { font-size: var(--type-caption); }
 /* 舒适模式常显地址，操作按钮出现时不重排两行内容。 */
 @media (min-height: 690px) {

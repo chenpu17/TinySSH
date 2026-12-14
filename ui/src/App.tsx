@@ -81,6 +81,8 @@ import { PersistentInstallCard } from "./console/PersistentInstallCard";
 import { isTurnRunning } from "./console/types";
 import { useSessionConsole } from "./console/useSessionConsole";
 import { useTabOverflow } from "./workspace/useTabOverflow";
+import { distinctLabels, endpointText, hostHints } from "./workspace/identity";
+import { useSessionEndpoints } from "./workspace/useSessionEndpoints";
 import { hostTabs, hostMember, readVisits, recentSession, recordVisit, sessionNumbers } from "./workspace/host-tabs";
 import { isMonitorPaused, setMonitorPaused as setStoreMonitorPaused, setMonEnabled, syncMonitorTargets } from "./monitor-store";
 import {
@@ -144,8 +146,8 @@ import {
   type ArchiveInput, type ArchivePanelInput, type ArchiveTabInput,
 } from "./workspace/archive";
 import {
-  planPanelCount, planSceneRestore, planWorkspaceRestore,
-  type RestorePanelSpec, type RestorePlan, type RestoreTabSpec,
+  planPanelCount, planSceneRestore, planWorkspaceRestore, restoreDestination, restoredPanel,
+  type RestorePanelSpec, type RestorePlan,
 } from "./workspace/restore";
 import { planLiveRehydrate } from "./workspace/rehydrate";
 import { createViewState, mapLayoutKeys, type ViewState } from "./workspace/view-state";
@@ -163,6 +165,7 @@ import { CtxMenus } from "./components/ctx-menus";
 import { ConnDetail } from "./components/conn-detail";
 import { Hostbar } from "./components/hostbar";
 import { HostPersistent } from "./components/host-persistent";
+import { resumeStatus } from "./console/resume";
 import { localForRemote, remoteKey } from "./workspace/persistent";
 import { HostSymbol } from "./components/host-symbol";
 import { ToolHint } from "./components/tool-hint";
@@ -435,6 +438,8 @@ export default function App() {
     try { return localStorage.getItem("ui.hostTabs") === "1"; } catch { return false; }
   });
   const [selectedHost, setSelectedHost] = useState<string | null>(null);
+  // 恢复时会逐格临时切换终端。只有组装结束后的真实目标才能写回访问顺序。
+  const [assembling, setAssembling] = useState(false);
   const [visits] = useState(readVisits);
   const visitsRef = useRef(visits);
   const byHost = wideDesktop && !isMobilePlatform() && hostLayout;
@@ -456,14 +461,14 @@ export default function App() {
     hostMember(e, scopeId, entryFocusSid(e, viewStateRef.current.groupFocus));
   const activeTabId = sid ? tabEntityOfSid(tabStateRef.current, sid)?.id : undefined;
   useLayoutEffect(() => {
-    if (!scopeId || !activeTabId || !sid) return;
+    if (assembling || !scopeId || !activeTabId || !sid) return;
     setSelectedHost(scopeId);
     visitsRef.current = recordVisit(visitsRef.current, { host: scopeId, tab: activeTabId, sid });
     // 仅持久化主机与标签身份，运行期连接 ID 和输入都不写入。
     try {
       localStorage.setItem("ui.hostTabVisits", JSON.stringify(visitsRef.current.map(({ host, tab }) => ({ host, tab }))));
     } catch { /* 隐私模式只在本窗口内记忆 */ }
-  }, [scopeId, activeTabId, sid]);
+  }, [assembling, scopeId, activeTabId, sid]);
   const visibleIds = useMemo(() => new Set(barEntries.map(e => e.tabId)), [barEntries]);
   const collapsedCount = barEntries.filter(e => e.collapsed).length;
   // 标签活跃度的节拍定时器要读最新条目（terminal/activity.ts 的 tick）：渲染期同步，免得为它再开一条依赖链
@@ -1746,8 +1751,17 @@ export default function App() {
         } : cur);
       });
   }, []);
+  // 三个持久入口统一遵守前台导航。列表与存档照常更新，迟到的连接不能接管键盘。
+  const finishPersistentOpen = useCallback(async (id: string, navigation: number) => {
+    await Promise.all([refreshLists(), refreshPersistentRefs()]);
+    if (navigation !== focusGenRef.current || document.hidden || !document.hasFocus() ||
+      hostKeyQueueRef.current.length || authPromptQueueRef.current.length) return false;
+    await attachSessionRef.current(id);
+    return true;
+  }, [refreshLists, refreshPersistentRefs]);
   const confirmPersistentSession = useCallback(async (name: string) => {
     if (!persistentModal || persistentModal.busy) return;
+    const navigation = ++focusGenRef.current;
     setPersistentModal((cur) => cur ? {
       ...cur,
       busy: true,
@@ -1773,15 +1787,14 @@ export default function App() {
       setPersistentModal(null);
       commitTabRename(res.session_id, name);
       void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
-      await refreshLists();
-      await refreshPersistentRefs();
-      await attachSessionRef.current(res.session_id);
-      pushToast("ok", res.report.detail || t("已启用原生持久会话"));
+      await finishPersistentOpen(res.session_id, navigation);
+      const status = resumeStatus(res.report.quality);
+      pushToast(status.ok ? "ok" : "err", name + " · " + status.text);
     } catch (e) {
       setPersistentModal((cur) => cur ? { ...cur, busy: false, statusMessage: null } : cur);
       pushToast("err", friendlyError(e));
     }
-  }, [persistentModal, pushToast, refreshPersistentRefs]);
+  }, [persistentModal, pushToast, finishPersistentOpen]);
   const attachingRef = useRef(new Set<string>());
   const [attaching, setAttaching] = useState<ReadonlySet<string>>(new Set());
   const reattachPersistentRef = useCallback(async (ref: RemoteSessionRef) => {
@@ -1802,25 +1815,16 @@ export default function App() {
       commitTabRename(res.session_id, ref.name);
       void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
       setPersistentResumeBySid((prev) => ({ ...prev, [res.session_id]: res.report }));
-      await refreshLists();
-      await refreshPersistentRefs();
-      if (focusGenRef.current === navigation) await attachSessionRef.current(res.session_id);
-      const qLabel =
-        res.report.quality === "exact_warm"
-          ? t("热续流精确恢复")
-          : res.report.quality === "remote_authoritative_snapshot"
-          ? t("远端权威快照恢复（Route B）")
-          : res.report.quality === "degraded_gap"
-          ? t("存在回放缺口，请核对画面")
-          : t("已重新接入持久会话");
-      pushToast("ok", `${ref.name} · ${qLabel}`);
+      await finishPersistentOpen(res.session_id, navigation);
+      const status = resumeStatus(res.report.quality);
+      pushToast(status.ok ? "ok" : "err", ref.name + " · " + status.text);
     } catch (e) {
       pushToast("err", friendlyError(e));
     } finally {
       attachingRef.current.delete(key);
       setAttaching(new Set(attachingRef.current));
     }
-  }, [pushToast, refreshPersistentRefs]);
+  }, [pushToast, finishPersistentOpen]);
 
   // 最近失败块（blocks 数组内下标；exit 已知且非 0）——「跳到最近失败」的高亮与跳转目标
   const blocksFailIdx = blocksList.reduce(
@@ -6941,6 +6945,12 @@ export default function App() {
     }
     if (!dead.length) return;
     const deadSet = new Set(dead);
+    setPersistentResumeBySid(prev => {
+      if (!dead.some(id => prev[id])) return prev;
+      const next = { ...prev };
+      for (const id of dead) delete next[id];
+      return next;
+    });
     // 任何成员死亡 → 该组解散；幸存者（若也还活着）优先接管焦点
     const affected = tabStateRef.current.groups.filter((g) => deadSet.has(g.main) || deadSet.has(g.second));
     const survivor = affected.flatMap((g) => [g.main, g.second]).find((id) => !deadSet.has(id)) ?? null;
@@ -7327,7 +7337,7 @@ export default function App() {
   // R21（§6.3）：焦点代际推进——浮层「打开沿」推进（关闭不推进：用户刚回到当前
   // 会话属已知意图，此后完成的连接仍不得从当前会话抢焦点，代际已含开浮层那跳）。
   // 门卡（TOFU/2FA）不入列——它们属于连接自身流程，置位会误伤前台「信任后落终端」
-  const overlayOpen = searchOpen || showSettings || showAddHost || showImport
+  const overlayOpen = searchOpen || paletteOpen || broadcastOpen || !!persistentModal || monitorOpen || !!tmuxWallSid || showSettings || showAddHost || showImport
     || toolsOpen || tabsMenuOpen || focusHostMenu || rightPanel !== null || !!confirm || !!pendingDrop;
   const overlayPrevRef = useRef(overlayOpen);
   useEffect(() => {
@@ -8258,13 +8268,16 @@ export default function App() {
     }
     pendingHostsRef.current.add(lockId);
     if (!observer && !direct && !draft && !intoSplit && host.id !== "local" && preferredHosts.has(host.id)) {
+      const navigation = ++focusGenRef.current;
       try {
         const res = await invoke("open_persistent_session", { hostId: host.id, sessionName: host.name });
         setPersistentResumeBySid(prev => ({ ...prev, [res.session_id]: res.report }));
         wsArmRef.current();
         void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
-        await refreshLists();
-        await attachSessionRef.current(res.session_id);
+        const foreground = await finishPersistentOpen(res.session_id, navigation);
+        const status = resumeStatus(res.report.quality);
+        if (!status.ok) pushToast("err", host.name + " · " + status.text);
+        else if (!foreground) pushToast("ok", t("已连接 {0}", host.name));
         return true;
       } catch (e) {
         pushToast("err", friendlyError(e));
@@ -8474,6 +8487,7 @@ export default function App() {
   const runRestore = async (plan: RestorePlan, mode: "scene" | "workspace"): Promise<Set<RestoreEntry> | null> => {
     if (restoringRef.current) return null;
     restoringRef.current = true;
+    setAssembling(true);
     restoreCancelRef.current = false;
     wsSuspendRef.current++;
     const masked = mode === "scene";
@@ -8583,6 +8597,8 @@ export default function App() {
         void invoke("set_view_id", { sid: res.session_id, viewId: vid }).catch(() => {});
         setPersistentResumeBySid(prev => ({ ...prev, [res.session_id]: res.report }));
         await refreshLists();
+        const status = resumeStatus(res.report.quality);
+        if (!status.ok) pushToast("err", (title || hostId) + " · " + status.text);
         return { sid: res.session_id, timedOut: false };
       } catch (e) {
         pushToast("err", friendlyError(e));
@@ -8749,17 +8765,6 @@ export default function App() {
         // 实体表按这个序摆（新会话补实体），身份稍后按计划回填
         seedTabOrder(tabStateRef.current, tabStateRef.current.groups, order);
         setSessions((cur) => carrySessionsSnapAt(cur, applyTabOrder(cur)));
-        // 落焦格：分屏取最大化格（没有则取上次落焦格），单面板标签就是它自己；选中的
-        // 那格没恢复出来时退到同标签里恢复出来的那格
-        const focusSid = (tab: RestoreTabSpec): string | null => {
-          const first = tab.split
-            ? tab.panels[(tab.split.maximized ?? tab.split.focus) === "second" ? 1 : 0]
-            : tab.panels[0];
-          if (!first) return null;
-          if (live(first)) return sidOf(first);
-          const other = tab.panels.find((p) => p !== first && live(p));
-          return other ? sidOf(other) : null;
-        };
         for (const tab of plan.tabs) {
           const [a, b] = tab.panels;
           if (!tab.split || !a || !b || !live(a) || !live(b)) continue;
@@ -8769,7 +8774,7 @@ export default function App() {
           const g = createGroup(sidOf(a)!, sidOf(b)!, tab.split.dir, tab.split.frac);
           if (!g) continue;
           patchGroup(g.id, { name: tab.title, maximized: tab.split.maximized });
-          viewStateRef.current.groupFocus.set(g.id, focusSid(tab) ?? sidOf(a)!);
+          viewStateRef.current.groupFocus.set(g.id, sidOf(restoredPanel(tab, live) ?? a)!);
         }
         // 没组装成分屏的标签（单面板，或分屏只恢复出一半）：身份落到成功的那一格
         for (const tab of plan.tabs) {
@@ -8788,13 +8793,14 @@ export default function App() {
         }
         applyPanes();
         fitTerminal();
-        // 活动标签：计划记得的那张（它的面板都在）→ 否则计划序里最后一张有面板成功的
-        const tabOk = (tab: RestoreTabSpec) => tab.panels.some(live);
-        const wanted = plan.active !== null ? plan.tabs[plan.active] : undefined;
-        const targetTab = wanted && tabOk(wanted) ? wanted : [...plan.tabs].reverse().find(tabOk);
-        const target = targetTab ? focusSid(targetTab) : null;
+        const { panel, emptyHost } = restoreDestination(plan, live, byHost ? visitsRef.current : null);
+        const target = panel && sidOf(panel);
         const gatesBusy = hostKeyQueueRef.current.length > 0 || authPromptQueueRef.current.length > 0;
-        if (target && focusGenRef.current === navGen && !document.hidden && document.hasFocus() && !gatesBusy) {
+        const mayFocus = focusGenRef.current === navGen && !document.hidden && document.hasFocus() && !gatesBusy;
+        if (mayFocus && emptyHost && roaming) {
+          detach(true);
+          setSelectedHost(emptyHost);
+        } else if (mayFocus && target) {
           await attachSession(target);
           askKeepaliveNotifPermission();
           applyPanes();
@@ -8812,6 +8818,7 @@ export default function App() {
       }
       wsSuspendRef.current--;
       restoringRef.current = false;
+      setAssembling(false);
       restoreAttemptsRef.current.clear();
       if (masked) setRestoring(null);
     }
@@ -9720,24 +9727,28 @@ export default function App() {
   // 会话清单行：桌面「标签列表」与移动端紧凑切换器共用（GitHub #45 把标签按钮行
   // 收成一颗下拉）。切换走 attachSession；关闭走 requestCloseSession，与标签 ✕
   // 同一确认契约（活动会话先确认影响）。
+  const hints = useMemo(() => hostHints(hosts), [hosts]);
+  const endpoints = useSessionEndpoints(sessions);
   const sessionEndpoint = (s: SessionInfo) => {
-    const host = hosts.find(h => h.id === s.host_id);
-    if (!host || s.kind === "local") return s.host_name;
-    return `${host.username}@${host.address}:${host.port}`;
+    const endpoint = endpoints.get(s.id);
+    return endpoint ? endpointText(endpoint) : s.kind === "local" ? s.host_name : "";
   };
+  const actual = sid ? endpoints.get(sid) : undefined;
+  const changedHost = actual && workspaceHost && endpointText(actual) !== endpointText(workspaceHost);
+  const contextHint = changedHost ? endpointText(actual) : scopeId && hints.get(scopeId);
   const previousNumbers = useRef(new Map<string, number>());
   const numbers = useMemo(() => sessionNumbers(sessions, previousNumbers.current), [sessions]);
   useLayoutEffect(() => { previousNumbers.current = numbers; }, [numbers]);
   const sessionLabels = useMemo(() => {
     const labels = new Map<string, string>();
-    if (!byHost) return labels;
+
     for (const s of sessions) {
       const remote = s.persistent && persistentRefs.find(r => r.host_id === s.host_id &&
         r.session_id === s.persistent?.[0] && r.session_epoch === s.persistent[1]);
-      labels.set(s.id, remote?.name || t("终端 {0}", numbers.get(s.id)!));
+      labels.set(s.id, tabNames[s.id] || remote?.name || t("终端 {0}", numbers.get(s.id)!));
     }
-    return labels;
-  }, [byHost, sessions, numbers, persistentRefs, locale]);
+    return distinctLabels(sessions, labels, numbers);
+  }, [tabNames, sessions, numbers, persistentRefs, locale]);
   const switchLayout = (enabled: boolean) => {
     setHostLayout(enabled);
     if (!enabled) setSelectedHost(null);
@@ -9748,7 +9759,7 @@ export default function App() {
       {sessions.length === 0 && <div className="dim" style={{ padding: "6px 10px" }}>{t("暂无会话")}</div>}
       {visible.map((s) => {
         const st = stateLabel(s.state);
-        const label = byHost ? s.host_name + " · " + (tabNames[s.id] ?? sessionLabels.get(s.id))
+        const label = byHost ? s.host_name + " · " + sessionLabels.get(s.id)
           : tabNames[s.id] ?? s.host_name;
         const source = desktopLayout ? sessionEndpoint(s) : "";
         // KI-144：菜单行同步标签活跃度——久未输出改报「N 分钟无输出」+ 空心点 + 非当前行
@@ -9948,6 +9959,7 @@ export default function App() {
             onLayout={desktopLayout ? switchLayout : undefined}
             onOpenHost={byHost ? openHost : undefined}
             alerts={bellSids}
+            hints={hints}
             actions={dockActions ? workspaceActions : undefined}
             hostSessions={h => {
               const preferred = preferredHosts.has(h.id);
@@ -10070,8 +10082,9 @@ export default function App() {
           inert={monitorOpen || !!tmuxWallSid} data-tauri-drag-region>
           {scopeId && (
             <span className="host-context" data-testid="host-context"
-              title={current ? sessionEndpoint(current) : workspaceHost?.name}>
+              title={current ? sessionEndpoint(current) : workspaceHost && endpointText(workspaceHost)}>
               <bdi>{current?.host_name ?? workspaceHost?.name}</bdi>
+              {contextHint && <bdi className="host-context-hint">{contextHint}</bdi>}
             </span>
           )}
           {/* 移动端紧凑标签切换（GitHub #45）：桌面式标签按钮行在手机上白占一整行，
@@ -10173,8 +10186,8 @@ export default function App() {
               // 收纳态只显示前两个字，完整名称在悬停提示与可访问名称里
               const peer = scopeId && members.find(m => m.host_id !== scopeId);
               const label = group ? (byHost && !group.name && peer
-                ? t("与 {0} 分屏", peer.host_name) : splitGroupLabelOf(group)) : tabNames[sess!.id]
-                ?? sessionLabels.get(sess!.id) ?? sess!.host_name;
+                ? t("与 {0} 分屏", peer.host_name) : splitGroupLabelOf(group)) : byHost ? sessionLabels.get(sess!.id)!
+                : tabNames[sess!.id] ?? sess!.host_name;
               const shortLabel = tabShortLabel(label);
               const bellLit = members.some((m) => bellSids.has(m.id));
               // 久未输出（terminal/activity.ts）：全部成员都闲置才算组标签闲置，报最近
@@ -10553,7 +10566,7 @@ export default function App() {
               aria-label={byHost ? t("全部会话") : t("所有标签")} onClick={() => setTabsMenuOpen(!tabsMenuOpen)}><span>{t("标签列表")}</span><IconChevronDown size={12} /></button>
             {tabsMenuOpen && (desktopLayout ? (
               <SessionPicker sessions={sessions} rows={sessionMenuRows}
-                identity={s => [tabNames[s.id] ?? sessionLabels.get(s.id), s.host_name, sessionEndpoint(s)].join(" ")}
+                identity={s => [sessionLabels.get(s.id), s.host_name, sessionEndpoint(s)].join(" ")}
                 onDismiss={() => {
                   setTabsMenuOpen(false);
                   tabsMenuRef.current?.querySelector<HTMLButtonElement>(".tab-all")?.focus({ preventScroll: true });
@@ -10901,7 +10914,7 @@ export default function App() {
                   </button>
                 </div>
               )}
-              username={currentHost?.username}
+              username={current.kind === "local" ? currentHost?.username : actual?.username}
               blocks={blocksList}
               cwd={currentCwd}
               isAltScreen={streamAltScreen}
@@ -11361,7 +11374,7 @@ export default function App() {
           sbLeft={sbLeft}
           sid={sid}
           current={current}
-          hosts={hosts}
+          username={current?.kind === "local" ? currentHost?.username : actual?.username}
           focusMode={focusMode}
           broadcastTargetsCount={broadcastTargets.length}
           broadcastOpen={broadcastOpen}
@@ -11437,7 +11450,8 @@ export default function App() {
         popRef={broadcastPopRef}
         sessions={sessions}
         sid={sid}
-        tabNames={tabNames}
+        labels={sessionLabels}
+        endpoint={sessionEndpoint}
         broadcastTargets={broadcastTargets}
         toggleBroadcast={toggleBroadcast}
         clearBroadcast={clearBroadcast}

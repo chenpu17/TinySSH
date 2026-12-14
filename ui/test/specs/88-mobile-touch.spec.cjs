@@ -36,6 +36,12 @@ module.exports = {
   title: "移动端触屏终端：长按选词/拖动扩选/浮条动作、返回键、链接浮条",
   async run({ page, ck }) {
     await connectLocal(page);
+    // 改 dataset 本身不会触发 React。开合一次主机栏渲染移动布局，否则弹浮条时
+    // 才卸下桌面侧栏，拖动与复制会沿用偏了数列的旧坐标。
+    await page.evaluate(() => { document.documentElement.dataset.platform = "android"; });
+    await page.getByTestId("rail-hosts").click();
+    await page.getByTestId("rail-hosts").click();
+    await page.getByTestId("m-tabswitch").waitFor({ timeout: 4000 });
     await page.evaluate(() => {
       const live = [...window.__t_terms.values()].find((t) =>
         t.element && t.element.isConnected && t.element.getBoundingClientRect().height > 0);
@@ -43,9 +49,6 @@ module.exports = {
       live.write("hello world alpha\r\nsee https://example.com/tiny for details\r\n");
     });
     await page.waitForTimeout(350);
-    // 进入移动端世界（行为裁剪读 dataset；宽度仍 1440，不触发窄屏布局断点）
-    await page.evaluate(() => { document.documentElement.dataset.platform = "android"; });
-    await page.waitForTimeout(200);
     const g = await page.evaluate(() => {
       const t = window.__t_terms && [...window.__t_terms.values()].find((x) =>
         x.element && x.element.isConnected && x.element.getBoundingClientRect().height > 0);

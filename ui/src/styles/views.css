@@ -79,11 +79,15 @@ button.palette-item.palette-sel:not(:disabled):hover { background: var(--accent-
 
 /* ---- P2-a：广播输入目标浮层（状态栏 chip / 工具菜单 / ⌘K 打开） ---- */
 .broadcast-pop {
-  position: fixed; right: 12px; bottom: 40px; width: min(380px, calc(100vw - 24px)); max-height: 52vh;
+  position: fixed; right: 12px; bottom: 40px; width: min(380px, calc(100vw - 24px)); max-height: min(520px, calc(100dvh - 58px));
   display: flex; flex-direction: column; gap: 8px;
   background: var(--panel2); border: 1px solid var(--border); border-radius: 10px;
   padding: 12px; z-index: 60;
   box-shadow: var(--shadow-menu);
+}
+/* 广播勾选即时生效，通知不能遮住取消和完成。 */
+@media (min-width: 760px) {
+  body:has(.broadcast-pop) .toast-stack { right: 408px; }
 }
 .bp-title { font-weight: 600; }
 .bp-note { font-size: calc(12px * var(--ui-font-scale)); color: var(--dim); line-height: 1.55; }
@@ -92,8 +96,13 @@ button.palette-item.palette-sel:not(:disabled):hover { background: var(--accent-
   display: flex; align-items: center; gap: 8px; padding: 5px 6px;
   border-radius: 6px; cursor: pointer;
 }
+.bp-row input[type=checkbox] { accent-color: var(--accent); }
 .bp-row:hover { background: var(--accent-soft); }
-.bp-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp-row:has(input:checked) { background: var(--select); }
+.bp-row:focus-within { outline: 1px solid var(--accent); outline-offset: -1px; }
+.bp-target { flex: 1; min-width: 0; line-height: 1.4; }
+.bp-source { color: var(--dim); font-size: var(--type-caption); }
+.bp-name, .bp-source { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bp-state { flex: none; font-size: calc(11px * var(--ui-font-scale)); }
 .bp-empty { color: var(--dim); font-size: calc(12px * var(--ui-font-scale)); padding: 8px 4px; }
 .bp-foot { display: flex; justify-content: flex-end; gap: 8px; }

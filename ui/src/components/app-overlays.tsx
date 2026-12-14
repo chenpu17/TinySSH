@@ -44,7 +44,8 @@ export function BroadcastPopover({
   popRef,
   sessions,
   sid,
-  tabNames,
+  labels,
+  endpoint,
   broadcastTargets,
   toggleBroadcast,
   clearBroadcast,
@@ -54,7 +55,8 @@ export function BroadcastPopover({
   popRef: RefObject<HTMLDivElement | null>;
   sessions: SessionInfo[];
   sid: string | null;
-  tabNames: Record<string, string>;
+  labels: ReadonlyMap<string, string>;
+  endpoint: (s: SessionInfo) => string;
   broadcastTargets: string[];
   toggleBroadcast: (id: string) => void;
   clearBroadcast: () => void;
@@ -71,11 +73,16 @@ export function BroadcastPopover({
         <div className="bp-list">
           {sessions.map((s) => {
             const stl = stateLabel(s.state);
+            const source = endpoint(s);
+            const name = s.host_name + " · " + labels.get(s.id);
             return (
               <label key={s.id} className="bp-row" data-testid="broadcast-row" data-sid={s.id} data-state={s.state}>
                 <input type="checkbox" data-testid="broadcast-check" checked={broadcastTargets.includes(s.id)}
                   onChange={() => toggleBroadcast(s.id)} />
-                <span className="bp-name">{tabNames[s.id] ?? s.host_name}{sid === s.id ? t("（当前）") : ""}</span>
+                <span className="bp-target" title={[name, source].filter(Boolean).join(" · ")}>
+                  <span className="bp-name"><bdi>{name}</bdi>{sid === s.id ? t("（当前）") : ""}</span>
+                  {source && source !== s.host_name && <bdi className="bp-source mono">{source}</bdi>}
+                </span>
                 <span className={"bp-state " + stl.cls}>{stl.text}</span>
               </label>
             );

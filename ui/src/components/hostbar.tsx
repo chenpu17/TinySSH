@@ -1,7 +1,7 @@
 // 主机栏（App.tsx 拆分⑤）：搜索（非受控+150ms 防抖）、标签筛选、收藏分组主机卡、
 // 导入面板挂载点、设置钮与宽度抓手。从 App.tsx 原样出仓，本文件只收 props 呈现，
 // 零语义变更。过滤/排序/相位文案用 app-data 共享口径（hostMatches/byName/phaseText）。
-import { Fragment, useEffect, useState, type PointerEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { errMsg } from "../adapter/errors";
 import type { AppAction } from "../actions";
 import type {
@@ -14,12 +14,14 @@ import { SelfMeterSummary } from "../self-meter";
 import {
   IconChevronUp, IconLoader, IconMore, IconPlus, IconRotateCcw, IconSearch, IconSliders, IconImport, IconX,
 } from "../icons";
+import { endpointText } from "../workspace/identity";
 import { HostSymbol } from "./host-symbol";
 
 export interface HostbarProps {
   onLayout?: (byHost: boolean) => void;
   onOpenHost?: (host: Host) => void;
   alerts?: ReadonlySet<string>;
+  hints: ReadonlyMap<string, string>;
   actions?: ReactNode;
   hostSessions: (host: Host) => ReactNode;
   settingsOpen: boolean;
@@ -69,7 +71,7 @@ export interface HostbarProps {
 }
 
 export function Hostbar({
-  onLayout, onOpenHost, alerts,
+  onLayout, onOpenHost, alerts, hints,
   actions, hostSessions, settingsOpen, hostbarWidth, hosts, sessions, activeHostId, hostsLoaded, hostsError,
   filteredHosts, favHosts, otherHosts, allTags, activeTag,
   localHost, localShells, onLocalShell,
@@ -80,6 +82,15 @@ export function Hostbar({
   setHostMenu, attachSession, createSession,
   cancelConnect, pushToast, refreshLists,
 }: HostbarProps) {
+  // 全局查找、快捷键和跨主机分屏都能从侧栏之外选中主机。
+  // 只在目标切换或解除过滤时滚动，后台轮询不打断用户浏览。
+  const list = useRef<HTMLDivElement>(null);
+  const byHost = !!onOpenHost;
+  useLayoutEffect(() => {
+    if (!byHost || !activeHostId) return;
+    const host = list.current?.querySelector<HTMLElement>('.host-card[aria-current="true"]');
+    host?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [byHost, activeHostId, activeTag, hostQuery, hostsLoaded]);
   // 输入框是非受控组件，过滤值则由宿主持有。栏收起再展开时以 hostQuery 回显，
   // 避免“输入框为空、列表却仍按旧词过滤”；本地值只决定清除钮是否出现。
   const [searchValue, setSearchValue] = useState(hostQuery);
@@ -186,7 +197,7 @@ export function Hostbar({
             ))}
           </div>
         )}
-        <div className="hb-scroll">
+        <div className="hb-scroll" ref={list}>
           {showImport && (
             <SshConfigImportPanel
               onDone={refreshLists}
@@ -214,6 +225,8 @@ export function Hostbar({
             const renderHostCard = (h: Host, isLocal = false) => {
               // 该主机的现有会话（五人走查·林姐：误点已连主机静默开重复会话）。
               // 在线徽章 + 点击切到最近会话；显式另开走右侧「连接」钮
+              const hint = onOpenHost && hints.get(h.id);
+              const openLabel = t("打开主机工作区 {0}", hint ? h.name + " · " + endpointText(h) : h.name);
               const mine = sessions.filter((s) => s.host_id === h.id);
               const live = mine.filter((s) => s.state !== "Disconnected");
               const anyOnline = mine.some((s) => s.state === "Connected");
@@ -228,7 +241,7 @@ export function Hostbar({
               };
               return (
                 <Fragment key={h.id}>
-                <div className="host-card"
+                <div className="host-card" data-disambiguate={hint ? true : undefined}
                   aria-current={activeHostId === h.id || undefined}
                   tabIndex={0}
                   onContextMenu={(e) => {
@@ -238,7 +251,7 @@ export function Hostbar({
                     setHostMenu({ x: e.clientX, y: e.clientY, hostId: h.id });
                   }}
                   role="button"
-                  aria-label={onOpenHost ? t("打开主机工作区 {0}", h.name) : latest
+                  aria-label={onOpenHost ? openLabel : latest
                     ? t("主机 {0}（{1}）——Enter 切换到最近会话", h.name, `${h.username}@${h.address}:${h.port}`)
                     : t("主机 {0}（{1}）——Enter 连接", h.name, `${h.username}@${h.address}:${h.port}`)}
                   onKeyDown={(e) => {
@@ -252,7 +265,7 @@ export function Hostbar({
                     : `${h.username}@${h.address}:${h.port}\n${t("指纹：")}${h.fingerprint ?? t("首次连接时确认")}\n${t("编码：")}${h.charset === "gbk" ? t("GBK（中文 Windows / 老旧设备）") : "UTF-8"}`}>
                   {/* R8：高频动作（连接）拿主区大点击目标；编辑/删除在右侧 hover 操作组 */}
                   <div className="host-card-main" style={{ cursor: !onOpenHost && connectingIds.has(h.id) ? "default" : "pointer" }}
-                    title={onOpenHost ? t("打开主机工作区 {0}", h.name) : latest
+                    title={onOpenHost ? openLabel : latest
                       ? (isLocal
                         ? t("已有 {0} 个本地终端——点击切换到最近会话，右侧「连接」可另开", mine.length)
                         : `${t("该主机已有会话——点击切换到最近会话，右侧「连接」可另开新会话")}\n${h.username}@${h.address}:${h.port}\n${t("指纹：")}${h.fingerprint ?? t("首次连接时确认")}\n${t("编码：")}${h.charset === "gbk" ? t("GBK（中文 Windows / 老设备）") : "UTF-8"}`)
@@ -272,7 +285,7 @@ export function Hostbar({
                       )}
                     </div>
                     <div className="host-sub">
-                      <span className="host-addr mono">{isLocal ? `${t("本地 shell ·")} ${h.username}` : `${h.username}@${h.address}:${h.port}`}</span>
+                      <span className="host-addr mono">{hint || (isLocal ? `${t("本地 shell ·")} ${h.username}` : `${h.username}@${h.address}:${h.port}`)}</span>
                       {h.charset === "gbk" && <span className="auth-tag" title={t("远端编码：GBK")}>GBK</span>}
                       {isLocal
                         ? <span className="auth-tag" title={t("本机 PTY——内置条目，不可编辑或删除")}>{t("本地")}</span>

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BlockInfo, PersistentResumeReport, SessionInfo } from "../adapter/wire";
 import { t } from "../i18n";
+import { resumeStatus } from "./resume";
 import { CommandComposer } from "./CommandComposer";
 import { TurnCard } from "./TurnCard";
 import { TurnWindow } from "./TurnWindow";
@@ -118,6 +119,7 @@ export function StreamConsole({
     return null;
   }
 
+  const status = resumeReport && resumeStatus(resumeReport.quality);
   return (
     <section
       inert={inert}
@@ -129,25 +131,12 @@ export function StreamConsole({
       {recovery}
       <div ref={listRef} className="sc-feed" data-pinned={atBottom}>
         <div className="sc-feed-inner">
-          {resumeReport && (
+          {resumeReport && status && (
             <div
-              className={
-                "sc-banner-info sc-resume-banner " +
-                (resumeReport.quality === "degraded_gap" || resumeReport.quality === "lost"
-                  ? "sc-resume-warn"
-                  : "sc-resume-ok")
-              }
+              className={"sc-banner-info sc-resume-banner " + (status.ok ? "sc-resume-ok" : "sc-resume-warn")}
               data-testid="persistent-resume-banner"
             >
-              <span>
-                {resumeReport.quality === "exact_warm"
-                  ? t("原生持久会话 · 已接入")
-                  : resumeReport.quality === "remote_authoritative_snapshot"
-                    ? t("原生持久会话 · 已由远端权威快照恢复（Route B）")
-                    : resumeReport.quality === "degraded_gap"
-                      ? t("原生持久会话 · 存在回放缺口，请核对远端状态")
-                      : t("原生持久会话已接入")}
-              </span>
+              <span>{status.text}</span>
               <span className="dim mono">{resumeReport.session_id.slice(0, 8)}</span>
             </div>
           )}

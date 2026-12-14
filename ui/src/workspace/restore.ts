@@ -221,3 +221,38 @@ export function planWorkspaceRestore(arch: WorkspaceTabs | null): RestorePlan | 
 export function planPanelCount(plan: RestorePlan): number {
   return plan.tabs.reduce((n, tab) => n + tab.panels.length, 0);
 }
+
+function primaryPanel(tab: RestoreTabSpec) {
+  return tab.panels[tab.split && (tab.split.maximized ?? tab.split.focus) === "second" ? 1 : 0];
+}
+
+// 恢复组内焦点，原目标失效时仍保留能够显示的另一格。
+export function restoredPanel(tab: RestoreTabSpec, live: (panel: RestorePanelSpec) => boolean) {
+  const primary = primaryPanel(tab);
+  return primary && live(primary) ? primary : tab.panels.find(live);
+}
+
+// 组内可见面板与整个窗口的键盘目标分开选。按主机时，失效目标只可回退到
+// 同一台主机。无可用面板时返回这台主机的空态，避免把输入导向另一台服务器。
+export function restoreDestination(
+  plan: RestorePlan, live: (p: RestorePanelSpec) => boolean,
+  visits: readonly {host: string; tab: string}[] | null,
+) {
+  const wanted = plan.active === null ? undefined : plan.tabs[plan.active];
+  const primary = wanted && primaryPanel(wanted);
+  if (visits && primary && !live(primary)) {
+    const host = primary.hostId;
+    const candidates = new Map<string, RestorePanelSpec>();
+    let first: RestorePanelSpec | undefined;
+    for (const tab of plan.tabs) {
+      const panel = tab.panels.find(p => p.hostId === host && live(p));
+      if (!panel) continue;
+      first ??= panel;
+      if (tab.tabId) candidates.set(tab.tabId, panel);
+    }
+    const recent = visits.find(v => v.host === host && candidates.has(v.tab));
+    return { panel: recent ? candidates.get(recent.tab) : first, emptyHost: first ? null : host };
+  }
+  const tab = wanted?.panels.some(live) ? wanted : [...plan.tabs].reverse().find(t => t.panels.some(live));
+  return { panel: tab && restoredPanel(tab, live), emptyHost: null };
+}

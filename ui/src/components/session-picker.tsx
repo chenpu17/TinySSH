@@ -16,6 +16,7 @@ export function SessionPicker({ sessions, identity, rows, onDismiss }: Props) {
   const [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const results = useRef<HTMLDivElement>(null);
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const matches = !words.length ? sessions : sessions.filter(s => {
     const key = identity(s).toLowerCase();
@@ -33,7 +34,7 @@ export function SessionPicker({ sessions, identity, rows, onDismiss }: Props) {
     return () => window.removeEventListener("resize", position);
   }, []);
   useLayoutEffect(() => {
-    if (menu.current) menu.current.scrollTop = 0;
+    if (results.current) results.current.scrollTop = 0;
   }, [query]);
   const clear = () => { setQuery(""); input.current?.focus(); };
   return (
@@ -70,7 +71,7 @@ export function SessionPicker({ sessions, identity, rows, onDismiss }: Props) {
         {query && <button className="ghost icon-btn" type="button" data-tool-hint=""
           aria-label={t("清空搜索")} onClick={clear}><IconX size={14} /></button>}
       </div>
-      <div role="menu" aria-label={t("所有标签")} className="session-results">
+      <div role="menu" aria-label={t("所有标签")} className="session-results" ref={results}>
         {matches.length ? rows(matches, words.length > 0) :
           <div className="dim session-no-match" role="status">{t("没有匹配的会话")}</div>}
       </div>
