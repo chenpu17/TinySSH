@@ -157,15 +157,15 @@
 .desktop-workspace .rb-rail { border-left: 1px solid var(--edge); padding-left: 4px; }
 .desktop-workspace .hostbar { border: none; background: transparent; }
 .desktop-workspace .hb-top { padding: 10px 12px; }
-.desktop-workspace .hb-search { border-radius: 7px; min-height: 34px; background: var(--quiet); }
+.desktop-workspace .hb-search { border-radius: var(--radius-control); min-height: 34px; background: var(--quiet); }
 .desktop-workspace .hb-search input { font-size: var(--type-label); }
 .host-layout {
   display: grid; grid-template-columns: 1fr 1fr; flex: none; margin: 0 12px 8px;
-  background: var(--quiet); border-radius: 8px; padding: 3px; gap: 2px;
+  background: var(--quiet); border-radius: var(--radius-control); padding: 3px; gap: 2px;
 }
 .host-layout button.ghost {
   color: var(--text-sub); padding: 3px; font-size: var(--type-control);
-  border: 1px solid transparent; border-radius: 6px; min-height: 26px;
+  border: 1px solid transparent; border-radius: calc(var(--radius-control) - 3px); min-height: 26px;
 }
 .host-layout button.ghost[aria-pressed=true] {
   background: var(--panel2); color: var(--text); border-color: var(--edge);
@@ -173,7 +173,7 @@
 }
 :root[data-theme="eink"] .host-layout button.ghost[aria-pressed=true] { border-color: var(--text); }
 .host-context {
-  min-width: 0; max-width: min(16vw, 210px); flex: 0 2 auto;
+  min-width: 0; max-width: min(13vw, 210px); flex: none;
   padding-inline: 10px; border-right: 1px solid var(--border);
   font-size: var(--type-label); font-weight: var(--weight-heading);
 }
@@ -193,7 +193,7 @@
 .desktop-workspace .hb-scroll .section h4 {
   margin: 0; padding: 7px 10px; color: var(--dim); font-size: var(--type-control); font-weight: 530;
 }
-.desktop-workspace .host-card { padding: 8px; border-radius: 8px; margin-bottom: 2px; }
+.desktop-workspace .host-card { padding: 8px; border-radius: var(--radius-control); margin-bottom: 2px; }
 .desktop-workspace .host-symbol {
   --tone: var(--accent-text);
   align-items: center;
@@ -576,9 +576,8 @@ body:not(.split-dragging) .desktop-workspace .pane-div:not(:hover,:focus-visible
   margin: 2px var(--reading-pad) 2px 0;
 }
 .desktop-workspace .sc-root:has(.sc-hist-popover) .sc-scroll-bottom { visibility: hidden; }
-.desktop-workspace :is(.settings-wide, .pi-card, .confirm-dialog, .hk-dialog, .tools-menu, .ctx-menu, .split-menu) {
-  border-radius: 8px;
-}
+.desktop-workspace :is(.settings-wide, .pi-card, .confirm-dialog, .hk-dialog) { border-radius: var(--radius-dialog); }
+.desktop-workspace :is(.tools-menu, .ctx-menu, .split-menu, .tm-right) { border-radius: var(--radius-menu); }
 :root:not([data-theme="eink"]) .desktop-workspace :is(.tools-menu,.ctx-menu,.split-menu) {
   padding: 5px;
   border: 1px solid var(--edge);

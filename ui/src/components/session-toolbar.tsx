@@ -9,7 +9,7 @@ import type { SessionInfo } from "../adapter/wire";
 import { stateLabel, reconfirmNote } from "../app-data";
 import { t } from "../i18n";
 import type { SplitGroup } from "../app-data";
-import { IconMore, IconChevronDown, IconSearch, IconSplit, IconTerminal, IconBlocks, IconClock, IconInfo, IconFolder, IconRoute, IconKeyboard, IconFile, IconX } from "../icons";
+import { IconMore, IconChevronDown, IconSearch, IconSplit, IconTerminal, IconBlocks, IconPersistent, IconInfo, IconFolder, IconRoute, IconKeyboard, IconFile, IconX } from "../icons";
 import { TmuxQuick } from "./tmux-quick";
 import { clampIntoView } from "./ctx-menus";
 
@@ -131,7 +131,7 @@ export function SessionToolbar({
           data-testid="persistent-enable-btn"
           data-tool-hint="" aria-label={t("持久会话")}
           onClick={onOpenPersistent}
-        ><IconClock size={15} /><span>{t("持久会话")}</span></button>
+        ><IconPersistent size={16} /><span>{t("持久会话")}</span></button>
       )}
       {sid && onToggleConsoleMode && !splitPanes && (
         <div className="st-modes" role="group" aria-label={t("终端视图")}>

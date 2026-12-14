@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useDialogFocus, friendlyError } from "../app-data";
 import { invoke } from "../adapter/bridge";
 import type { RemoteSessionRef, SessionInfo } from "../adapter/wire";
-import { IconRefresh, IconStop, IconTerminal } from "../icons";
+import { IconDetach, IconPersistent, IconRefresh, IconSearch, IconStop, IconTerminal } from "../icons";
+import { localForRemote, remoteKey } from "../workspace/persistent";
 import { t } from "../i18n";
 
 export interface PersistentInstallCardProps {
@@ -23,6 +24,8 @@ export interface PersistentInstallCardProps {
   preferPersistent: boolean;
   setPreferred: (checked: boolean) => void;
   sessions: SessionInfo[];
+  activeSid: string | null;
+  onDetach: (local: SessionInfo) => void;
   onAttach: (ref: RemoteSessionRef, local?: SessionInfo) => void;
   onTerminate: (local: SessionInfo, name: string) => void;
   onDecline: () => void;
@@ -46,7 +49,7 @@ export function PersistentInstallCard({
   onPickBundleDir,
   busy = false,
   onAuthorize, hostId, preferPersistent, setPreferred, sessions, onAttach, onTerminate,
-  onDecline,
+  onDecline, activeSid, onDetach,
 }: PersistentInstallCardProps) {
   const ref = useRef<HTMLDivElement>(null);
   useDialogFocus(true, ref);
@@ -54,14 +57,22 @@ export function PersistentInstallCard({
   const [revision, setRevision] = useState(0);
   const [remote, setRemote] = useState<RemoteSessionRef[] | null>(null);
   const [failure, setFailure] = useState("");
+  const [filter, setFilter] = useState("");
+  const [loading, setLoading] = useState(false);
+  const needle = filter.trim().toLowerCase();
+  const visible = remote?.filter(row => !needle ||
+    (row.name + " " + row.session_id).toLowerCase().includes(needle))
+    .map(row => ({ row, local: localForRemote(sessions, row) }))
+    .sort((a, b) => Number(b.local?.id === activeSid) - Number(a.local?.id === activeSid));
   useEffect(() => {
     if (!installed) return;
     let active = true;
-    setRemote(null);
+    setLoading(true);
     setFailure("");
     invoke("list_remote_sessions", { hostId }).then(rows => {
       if (active) setRemote(rows);
-    }).catch(e => { if (active) setFailure(friendlyError(e)); });
+    }).catch(e => { if (active) setFailure(friendlyError(e)); })
+      .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [installed, hostId, revision]);
   const [showOffline, setShowOffline] = useState(false);
@@ -71,33 +82,48 @@ export function PersistentInstallCard({
     <div className="conn-timeline-overlay pi-overlay" data-testid="persistent-install-card">
       <div ref={ref} className="conn-timeline-card pi-card" role="dialog" aria-modal="true" aria-label={installed ? t("持久会话") : t("安装持久会话助手")}>
         <div className="conn-timeline-head">
+          <span className="pi-symbol"><IconPersistent size={19} /></span>
           <span className="conn-timeline-host">{installed ? t("持久会话") : t("启用原生持久会话")}</span>
-          <span className="dim mono">{hostName}</span>
+          <bdi className="dim mono" title={hostName}>{hostName}</bdi>
         </div>
         {installed ? <>
           <div className="pi-directory-head">
-            <span className="dim">{t("运行中")} · {targetArch}</span>
-            <button className="ghost icon-btn" disabled={busy} title={t("刷新")} aria-label={t("刷新")}
+            <span>{t("运行中")}{remote && !failure && ` · ${remote.length}`}</span>
+            <small className="dim">{targetArch} · {t("已安装")}</small>
+            <button className="ghost icon-btn" disabled={busy || loading} title={t("刷新")} aria-label={t("刷新")}
               onClick={() => setRevision(n => n + 1)}><IconRefresh size={14} /></button>
           </div>
-          <div className="pi-directory" data-testid="persistent-directory">
+          {remote && (remote.length > 3 || filter) && (
+            <label className="pi-filter">
+              <IconSearch size={14} />
+              <input type="search" value={filter} placeholder={t("搜索会话名称或 ID")} aria-label={t("搜索会话名称或 ID")}
+                data-testid="persistent-filter" onChange={e => setFilter(e.target.value)} />
+            </label>
+          )}
+          <div className="pi-directory" data-testid="persistent-directory" aria-busy={loading}>
             {failure ? <div role="alert">{failure}</div> : !remote ? t("正在查询远端会话…") :
-              !remote.length ? t("暂无运行中的持久会话") : remote.map(row => {
-                const local = sessions.find(x => x.host_id === hostId && x.persistent?.[0] === row.session_id &&
-                  x.persistent[1] === row.session_epoch);
-                return <div className="pi-row" key={row.session_id + row.session_epoch}>
-                  <IconTerminal size={16} />
-                  <span className="pi-identity"><bdi>{row.name}</bdi>
+              !remote.length ? t("暂无运行中的持久会话") : !visible?.length ? t("未找到匹配的持久会话") : visible.map(({ row, local }) => {
+                const current = local?.id === activeSid;
+                return <div className="pi-row" key={remoteKey(row)} aria-current={current || undefined}>
+                  {local ? <IconTerminal size={16} /> : <IconPersistent size={16} />}
+                  <span className="pi-identity"><bdi title={row.name}>{row.name}</bdi>
                     <small className="mono dim">{row.cols} × {row.rows} · {row.session_id.slice(0, 8)}</small>
                   </span>
-                  <button type="button" className="ghost" disabled={busy} data-testid="persistent-attach"
-                    onClick={() => onAttach(row, local)}>{local ? t("切换到标签") : t("接回")}</button>
-                  {local?.persistent_read_only ? <small>{t("只读")}</small> : local && <button className="ghost icon-btn pi-stop" title={t("终止远端任务")}
-                    aria-label={t("终止远端任务")} disabled={busy} data-testid="persistent-terminate"
-                    onClick={() => onTerminate(local, row.name)}><IconStop size={14} /></button>}
+                  <div className="pi-row-actions">
+                    {local?.persistent_read_only && <small>{t("只读")}</small>}
+                    <button type="button" className="ghost pi-attach" disabled={busy || loading} data-testid="persistent-attach"
+                      onClick={() => onAttach(row, local)}>{current ? t("当前会话") : local ? t("切换到标签") : t("接回")}</button>
+                    {local && <button type="button" className="ghost icon-btn" title={t("分离会话")}
+                      aria-label={t("分离会话")} disabled={busy || loading} data-testid="persistent-detach"
+                      onClick={() => onDetach(local)}><IconDetach size={16} /></button>}
+                    {local && !local.persistent_read_only && <button className="ghost icon-btn pi-stop" title={t("终止远端任务")}
+                      aria-label={t("终止远端任务")} disabled={busy || loading} data-testid="persistent-terminate"
+                      onClick={() => onTerminate(local, row.name)}><IconStop size={14} /></button>}
+                  </div>
                 </div>;
               })}
           </div>
+          {remote?.length && !failure ? <p className="pi-note">{t("分离后任务继续运行，终止将结束远端任务。")}</p> : null}
         </> : <>
         <p className="pi-desc">
           {t("将在远端用户私有目录部署轻量助手 tinyssh-sessiond，断网或合盖后远端任务与 Claude Code / Codex 会话持续存活。")}

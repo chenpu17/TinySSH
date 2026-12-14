@@ -134,6 +134,20 @@ export const IconRefresh = (p: IconProps) => (
   <Svg {...p}><path d="M3 12a9 9 0 0 1 15-6.7L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-15 6.7L3 16" /><path d="M3 21v-5h5" /></Svg>
 );
 
+// 终端窗口与回转箭头，和历史记录的时钟区分。
+export const IconPersistent = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M10 20H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v4M6 8l3 3-3 3" />
+    <path d="M13 16a4.5 4.5 0 1 1 1.3 4.3M13 12.5V16h3.5" />
+  </Svg>
+);
+
+export const IconDetach = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h7M9 12h12m-4-4 4 4-4 4" />
+  </Svg>
+);
+
 export const IconClock = (p: IconProps) => (
   <Svg {...p}><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></Svg>
 );

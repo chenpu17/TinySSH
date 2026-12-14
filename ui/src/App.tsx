@@ -86,7 +86,7 @@ import { isMonitorPaused, setMonitorPaused as setStoreMonitorPaused, setMonEnabl
 import {
   IconSliders, IconPlus, IconX, IconChevronUp, IconChevronDown,
   IconDownload, IconFolder, IconMaximize, IconMinimize,
-  IconServer, IconBlocks, IconGauge, IconTerminal,
+  IconServer, IconBlocks, IconGauge,
   IconCommand, IconLink, IconRoute, IconPalette,
 } from "./icons";
 
@@ -162,6 +162,8 @@ import { Welcome } from "./components/welcome";
 import { CtxMenus } from "./components/ctx-menus";
 import { ConnDetail } from "./components/conn-detail";
 import { Hostbar } from "./components/hostbar";
+import { HostPersistent } from "./components/host-persistent";
+import { localForRemote, remoteKey } from "./workspace/persistent";
 import { HostSymbol } from "./components/host-symbol";
 import { ToolHint } from "./components/tool-hint";
 import { SessionPicker } from "./components/session-picker";
@@ -1702,16 +1704,18 @@ export default function App() {
   const [persistentResumeBySid, setPersistentResumeBySid] = useState<
     Record<string, import("./adapter/wire").PersistentResumeReport>
   >({});
-  useEffect(() => {
-    invoke("list_persistent_refs")
-      .then((rows) => { if (Array.isArray(rows)) setPersistentRefs(rows); })
-      .catch(() => {});
-  }, [sid]);
+  const refRevision = useRef(0);
+  const refreshPersistentRefs = useCallback(async () => {
+    const token = ++refRevision.current;
+    const rows = await invoke("list_persistent_refs").catch(() => null);
+    if (token === refRevision.current && Array.isArray(rows)) setPersistentRefs(rows);
+  }, []);
+  useEffect(() => { void refreshPersistentRefs(); }, [sid, refreshPersistentRefs]);
   const dismissPersistentRef = useCallback((ref: RemoteSessionRef) => {
     void invoke("remove_persistent_ref", { hostId: ref.host_id, sessionId: ref.session_id })
-      .then((rows) => { if (Array.isArray(rows)) setPersistentRefs(rows); })
-      .catch(() => {});
-  }, []);
+      .then(refreshPersistentRefs)
+      .catch(e => pushToast("err", friendlyError(e)));
+  }, [refreshPersistentRefs, pushToast]);
   const openPersistentModal = useCallback((sess: SessionInfo) => {
     setPersistentModal({
       sid: sess.id,
@@ -1729,7 +1733,7 @@ export default function App() {
       .then((probe) => {
         setPersistentModal((cur) => cur && cur.sid === sess.id ? {
           ...cur,
-          targetArch: `${probe.target_os}/${probe.target_arch} (${probe.target_abi})${probe.installed ? " · 已安装" : ""}`,
+          targetArch: `${probe.target_os}/${probe.target_arch} (${probe.target_abi})`,
           installed: probe.installed,
           supported: probe.supported,
           detail: probe.detail,
@@ -1770,19 +1774,24 @@ export default function App() {
       commitTabRename(res.session_id, name);
       void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
       await refreshLists();
-      const refs = await invoke("list_persistent_refs").catch(() => null);
-      if (Array.isArray(refs)) setPersistentRefs(refs);
+      await refreshPersistentRefs();
       await attachSessionRef.current(res.session_id);
       pushToast("ok", res.report.detail || t("已启用原生持久会话"));
     } catch (e) {
       setPersistentModal((cur) => cur ? { ...cur, busy: false, statusMessage: null } : cur);
       pushToast("err", friendlyError(e));
     }
-  }, [persistentModal, pushToast]);
+  }, [persistentModal, pushToast, refreshPersistentRefs]);
+  const attachingRef = useRef(new Set<string>());
+  const [attaching, setAttaching] = useState<ReadonlySet<string>>(new Set());
   const reattachPersistentRef = useCallback(async (ref: RemoteSessionRef) => {
+    const key = remoteKey(ref);
+    if (attachingRef.current.has(key)) return;
+    const navigation = ++focusGenRef.current;
+    attachingRef.current.add(key);
+    setAttaching(new Set(attachingRef.current));
     try {
-      const existing = sessionsRef.current.find(x => x.host_id === ref.host_id && x.persistent?.[0] === ref.session_id &&
-        x.persistent[1] === ref.session_epoch);
+      const existing = localForRemote(sessionsRef.current, ref);
       if (existing) { await attachSessionRef.current(existing.id); return; }
       const res = await invoke("open_persistent_session", {
         hostId: ref.host_id,
@@ -1794,9 +1803,8 @@ export default function App() {
       void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
       setPersistentResumeBySid((prev) => ({ ...prev, [res.session_id]: res.report }));
       await refreshLists();
-      const refs = await invoke("list_persistent_refs").catch(() => null);
-      if (Array.isArray(refs)) setPersistentRefs(refs);
-      await attachSessionRef.current(res.session_id);
+      await refreshPersistentRefs();
+      if (focusGenRef.current === navigation) await attachSessionRef.current(res.session_id);
       const qLabel =
         res.report.quality === "exact_warm"
           ? t("热续流精确恢复")
@@ -1808,8 +1816,11 @@ export default function App() {
       pushToast("ok", `${ref.name} · ${qLabel}`);
     } catch (e) {
       pushToast("err", friendlyError(e));
+    } finally {
+      attachingRef.current.delete(key);
+      setAttaching(new Set(attachingRef.current));
     }
-  }, [pushToast]);
+  }, [pushToast, refreshPersistentRefs]);
 
   // 最近失败块（blocks 数组内下标；exit 已知且非 0）——「跳到最近失败」的高亮与跳转目标
   const blocksFailIdx = blocksList.reduce(
@@ -9941,23 +9952,9 @@ export default function App() {
             hostSessions={h => {
               const preferred = preferredHosts.has(h.id);
               const rows = persistentRefs.filter(r => r.host_id === h.id);
-              if (!preferred && !rows.length) return null;
-              return <div className="host-persistent">
-                {rows.map(row => {
-                  const local = sessions.find(s => s.host_id === h.id && s.persistent?.[0] === row.session_id &&
-                    s.persistent[1] === row.session_epoch);
-                  return <button key={row.session_id} className="ghost" data-testid="host-persistent-session"
-                    title={row.name + " · " + row.session_id.slice(0, 8)}
-                    onClick={() => void reattachPersistentRef(row)}>
-                    <IconTerminal size={13} /><bdi>{local && tabNames[local.id] || row.name}</bdi>
-                    <small>{local ? t("切换到标签") : t("接回")}</small>
-                  </button>;
-                })}
-                {preferred && <button className="ghost" data-testid="host-direct"
-                  onClick={() => void createSession(h, false, undefined, undefined, true, undefined, true)}>
-                  <IconPlus size={13} />{t("新建普通 SSH")}
-                </button>}
-              </div>;
+              return <HostPersistent rows={rows} names={tabNames} current={sid} sessions={sessions}
+                selected={!byHost || h.id === scopeId} pending={attaching} onOpen={reattachPersistentRef}
+                onDirect={preferred ? () => void createSession(h, false, undefined, undefined, true, undefined, true) : undefined} />;
             }}
             settingsOpen={showSettings}
             hostbarWidth={hostbarWidth} hosts={hosts} activeHostId={scopeId ?? current?.host_id}
@@ -10679,8 +10676,8 @@ export default function App() {
               <bdi className="mono">{workspaceHost.id === "local" ? workspaceHost.username
                 : `${workspaceHost.username}@${workspaceHost.address}:${workspaceHost.port}`}</bdi>
               {persistentRefs.filter(r => r.host_id === workspaceHost.id).map(r =>
-                <button key={r.session_id} className="ghost" onClick={() => void reattachPersistentRef(r)}>
-                  {t("接回")} · {r.name}
+                <button key={remoteKey(r)} className="ghost" disabled={attaching.has(remoteKey(r))} onClick={() => void reattachPersistentRef(r)}>
+                  {attaching.has(remoteKey(r)) ? t("接回中…") : t("接回")} · {r.name}
                 </button>)}
               <button data-testid="host-empty-connect" disabled={connectingIds.has(workspaceHost.id)}
                 onClick={() => void createSession(workspaceHost)}>
@@ -10962,6 +10959,8 @@ export default function App() {
               }}
               hostId={persistentModal.hostId}
               sessions={sessions}
+              activeSid={sid}
+              onDetach={local => { setPersistentModal(null); requestCloseSession(local); }}
               onAttach={(ref) => { setPersistentModal(null); void reattachPersistentRef(ref); }}
               onTerminate={(local, name) => {
                 if (!local.persistent || local.persistent_read_only) return;

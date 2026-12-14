@@ -52,6 +52,8 @@
 }
 .desktop-workspace .add-host-dlg .form-note { color: var(--text-sub); }
 .desktop-workspace .add-host > .err { padding: 0 24px 12px; }
+/* 窄窗底部的非交互成功通知会遮挡授权按钮，错误与含动作的通知仍保留。 */
+body:has(.pi-overlay) .toast-stack .toast.ok:not(:has(.toast-act)) { visibility: hidden; }
 .desktop-workspace .pi-card {
   max-width: 560px;
   padding: 20px 24px;
@@ -59,7 +61,7 @@
   border: 1px solid var(--edge);
 }
 .desktop-workspace .pi-card .conn-timeline-head {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   margin-bottom: 16px;
 }
 .desktop-workspace .pi-card .conn-timeline-host { font-size: calc(15px * var(--ui-font-scale)); }
@@ -80,6 +82,9 @@
 .desktop-workspace .pi-row > svg { color: var(--accent-text); }
 @media (max-height: 700px) {
   .desktop-workspace .pi-card { padding-block: 14px; }
+  .desktop-workspace .pi-card .conn-timeline-head { margin-bottom: 8px; }
+  .desktop-workspace .pi-card .pi-create { margin-block: 9px; }
+  .desktop-workspace .pi-card .pi-actions { margin-top: 10px; padding-top: 10px; }
   .desktop-workspace .add-host-dlg :is(.dlg-head, .form-actions) { padding-block: 10px; }
   .desktop-workspace .add-host-dlg .connection-fields { padding-block: 12px; row-gap: 2px; }
   .desktop-workspace .connection-options { margin-top: 6px; padding-top: 6px; row-gap: 2px; }
