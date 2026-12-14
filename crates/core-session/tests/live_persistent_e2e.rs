@@ -83,6 +83,7 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
         return;
     };
 
+    let (cut, network) = tokio::sync::watch::channel(false);
     let weak = env_req("TINYSSH_CONTAINER_WEAK_LINK").as_deref() == Some("1");
     let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     if weak {
@@ -121,7 +122,7 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
             .and_then(|v| v.parse().ok())
             .unwrap_or(22);
         let port = if weak {
-            weak_link::start(port, active.clone()).await
+            weak_link::start(port, active.clone(), network).await
         } else {
             port
         };
@@ -577,6 +578,44 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
     assert!(slowest < 2000, "Ctrl-C recovery took {slowest} ms");
 
     // -----------------------------------------------------------------------
+    // 在清理前切断临时容器的所有 TCP 流。两个 PTY 都要保留原来的 shell，
+    // 且必须收到断线期间的输出。分段拼接标记，防止把命令回显当结果。
+    if weak {
+        let sessions = [&sid1_gap, &sid2];
+        for (i, sid) in sessions.iter().enumerate() {
+            let cmd = format!("saved={i}; turns=$((turns+1)); printf 'ARMED_%s\\n' \"$saved\"; sleep 2; printf 'OFFLINE_%s\\n' \"$saved\"\r");
+            m.send_keys(&human(), (*sid).clone(), &cmd).await.unwrap();
+            wait_screen_contains(&m, sid, &format!("ARMED_{i}"), Duration::from_secs(5)).await;
+        }
+        cut.send(true).unwrap();
+        tokio::time::sleep(Duration::from_millis(2300)).await;
+        for (i, sid) in sessions.iter().enumerate() {
+            let screen = m.read_screen(&human(), (*sid).clone()).await.unwrap();
+            assert!(
+                !screen.text.contains(&format!("OFFLINE_{i}")),
+                "output arrived before reconnection"
+            );
+        }
+        let start = Instant::now();
+        cut.send(false).unwrap();
+        for (i, sid) in sessions.iter().enumerate() {
+            wait_screen_contains(&m, sid, &format!("OFFLINE_{i}"), Duration::from_secs(20)).await;
+            let cmd = "printf 'RECONNECTED_%s_%s\\n' \"$saved\" \"$turns\"\r";
+            m.send_keys(&human(), (*sid).clone(), cmd).await.unwrap();
+            wait_screen_contains(
+                &m,
+                sid,
+                &format!("RECONNECTED_{i}_1"),
+                Duration::from_secs(5),
+            )
+            .await;
+            eprintln!(
+                "[weak reconnect] PTY {i} confirmed in {} ms",
+                start.elapsed().as_millis()
+            );
+        }
+    }
+
     // Phase G: 优雅收尾清理远端测试会话 + 核对 ~/.bashrc / ~/.zshrc 零侵入
     // -----------------------------------------------------------------------
     let _ = m

@@ -6,6 +6,7 @@ use std::sync::{
     Arc,
 };
 use std::time::Duration;
+use tokio::sync::watch;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{tcp::OwnedReadHalf, tcp::OwnedWriteHalf, TcpListener, TcpStream},
@@ -51,11 +52,16 @@ async fn pipe(
     Ok(())
 }
 
-pub async fn start(target: u16, active: Arc<AtomicBool>) -> u16 {
+pub async fn start(target: u16, active: Arc<AtomicBool>, mut cut: watch::Receiver<bool>) -> u16 {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((down, _)) = listener.accept().await {
+            // 断网期间拒绝新连接，恢复后只接收新的 TCP 流。
+            if *cut.borrow_and_update() {
+                continue;
+            }
+            let mut closed = cut.clone();
             let active = active.clone();
             tokio::spawn(async move {
                 let up = TcpStream::connect(("127.0.0.1", target)).await.unwrap();
@@ -63,7 +69,10 @@ pub async fn start(target: u16, active: Arc<AtomicBool>) -> u16 {
                 down.set_nodelay(true).unwrap();
                 let (a, b) = up.into_split();
                 let (c, d) = down.into_split();
-                let _ = tokio::try_join!(pipe(a, d, active.clone()), pipe(c, b, active));
+                tokio::select! {
+                    _ = closed.changed() => {}
+                    _ = async { tokio::try_join!(pipe(a, d, active.clone()), pipe(c, b, active)) } => {}
+                }
             });
         }
     });

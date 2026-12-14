@@ -64,7 +64,7 @@ container=$(docker run -d --init --platform "linux/$platform" -p 127.0.0.1::22 \
 port=$(docker port "$container" 22/tcp)
 [[ $port =~ ^127\.0\.0\.1:([0-9]+)$ ]]
 export TINYSSH_LIVE_PORT="${BASH_REMATCH[1]}"
-for ((i=0;i<90;i++)); do
+for ((i=0;i<240;i++)); do
   if docker logs "$container" 2>&1 | grep -q 'Server listening'; then break; fi
   if [[ $(docker inspect --format '{{.State.Running}}' "$container") != true ]]; then
     docker logs "$container" >&2
@@ -73,7 +73,7 @@ for ((i=0;i<90;i++)); do
   fi
   sleep 1
 done
-if ((i == 90)); then docker logs "$container"; exit 1; fi
+if ((i == 240)); then docker logs "$container"; exit 1; fi
 [[ $(docker exec "$container" uname -m) == "$1" ]]
 # The second case depends on the helper installed by the first.
 for test in g2_live_linux_server_persistent_session_full_matrix g2_live_maxsessions_multiplex_and_real_tui_vim_htop; do
