@@ -68,6 +68,14 @@ module.exports = {
     ck.check("文件提示在右缘向内收，不截获点击", await hint.evaluate(el =>
       el.textContent === "文件面板" && el.getBoundingClientRect().right <= innerWidth - 8 &&
       getComputedStyle(el).pointerEvents === "none"));
+    await page.mouse.move(2, 2);
+    await hint.waitFor({ state: "hidden" });
+    const style = await page.addStyleTag({ content: ".tool-hint { width: 78.375px }" });
+    await page.getByTestId("rb-files").hover();
+    await hint.waitFor({ timeout: 2000 });
+    const inset = await hint.evaluate(el => innerWidth - el.getBoundingClientRect().right);
+    ck.check("小数像素宽度也保留至少 8px 边距", inset >= 8, String(inset));
+    await style.evaluate(el => el.remove());
     await page.getByTestId("rb-files").click();
     await page.getByTestId("tp-title").waitFor();
     ck.eq("文件面板打开即清除提示", await hint.count(), 0);

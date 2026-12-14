@@ -46,10 +46,12 @@ export function ToolHint() {
     const el = tip.current;
     if (!el || !anchor) return;
     const box = anchor.getBoundingClientRect();
-    const left = box.left + (box.width - el.offsetWidth) / 2;
+    // 字体度量会出现小数像素，offsetWidth 取整会吃掉窗口边缘的留白。
+    const { width, height } = el.getBoundingClientRect();
+    const left = box.left + (box.width - width) / 2;
     const below = box.bottom + 8;
-    el.style.left = Math.max(8, Math.min(left, innerWidth - el.offsetWidth - 8)) + "px";
-    el.style.top = Math.max(8, below + el.offsetHeight <= innerHeight - 8 ? below : box.top - el.offsetHeight - 8) + "px";
+    el.style.left = Math.max(8, Math.floor(Math.min(left, innerWidth - width - 8))) + "px";
+    el.style.top = Math.max(8, below + height <= innerHeight - 8 ? below : box.top - height - 8) + "px";
     const observer = new ResizeObserver(() => {
       if (!anchor.getClientRects().length) setAnchor(null);
     });
