@@ -37,27 +37,55 @@ fn interrupt_needs_snapshot(
     negotiated: bool,
     status: InputStatus,
     backlog: u64,
+    available: u64,
 ) -> bool {
-    interrupt
-        && negotiated
-        && status == InputStatus::Written
-        && backlog > remote_protocol::MAX_SINGLE_STREAM_CREDIT as u64
+    // 256 KiB 是协议上限，1 Mbps 下仅传这些字节就需两秒以上。
+    // 可直接发送的输出继续交付。信用暂时耗尽时至少保留初始窗口，
+    // 避免每次中断少量输出都丢失滚动历史。
+    let budget = available.max(remote_protocol::DEFAULT_SINGLE_STREAM_CREDIT_INITIAL as u64);
+    interrupt && negotiated && status == InputStatus::Written && backlog > budget
 }
 
 #[test]
 fn snapshot_only_after_a_confirmed_interrupt_over_the_window() {
-    let limit = remote_protocol::MAX_SINGLE_STREAM_CREDIT as u64;
+    let limit = remote_protocol::DEFAULT_SINGLE_STREAM_CREDIT_INITIAL as u64;
     let written = InputStatus::Written;
-    assert!(interrupt_needs_snapshot(true, true, written, limit + 1));
-    assert!(!interrupt_needs_snapshot(true, true, written, limit));
-    assert!(!interrupt_needs_snapshot(false, true, written, limit + 1));
-    assert!(!interrupt_needs_snapshot(true, false, written, limit + 1));
+    assert!(interrupt_needs_snapshot(true, true, written, limit + 1, 0));
+    assert!(!interrupt_needs_snapshot(true, true, written, limit, 0));
+    assert!(!interrupt_needs_snapshot(
+        true,
+        true,
+        written,
+        limit * 2,
+        limit * 2
+    ));
+    assert!(interrupt_needs_snapshot(
+        true,
+        true,
+        written,
+        limit * 2 + 1,
+        limit * 2
+    ));
+    assert!(!interrupt_needs_snapshot(
+        false,
+        true,
+        written,
+        limit + 1,
+        0
+    ));
+    assert!(!interrupt_needs_snapshot(
+        true,
+        false,
+        written,
+        limit + 1,
+        0
+    ));
     for status in [
         InputStatus::Partial,
         InputStatus::Unknown,
         InputStatus::Rejected,
     ] {
-        assert!(!interrupt_needs_snapshot(true, true, status, limit + 1));
+        assert!(!interrupt_needs_snapshot(true, true, status, limit + 1, 0));
     }
 }
 
@@ -137,11 +165,17 @@ where
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<InternalEvent>();
     let mut read_buf = vec![0u8; 32 * 1024];
     let mut fatal_close = false;
+    let mut result = Ok(());
 
     while !fatal_close {
         // Drain any ready stream events allowed by credit into DRR scheduler and flush wire.
         pump_streams(&daemon, &mut streams, &mut credit, &mut scheduler).await;
-        flush_scheduler(&mut writer, &mut scheduler).await?;
+        // SSH 断开时 BrokenPipe 可能先于读端 EOF 到达。保留写错误，
+        // 仍要走统一 detach，否则写租约会一直占用到超时。
+        if let Err(err) = flush_scheduler(&mut writer, &mut scheduler).await {
+            result = Err(err);
+            break;
+        }
 
         tokio::select! {
             read_res = reader.read(&mut read_buf) => {
@@ -346,7 +380,7 @@ where
             .detach(st.session_id, st.session_epoch, st.attachment_id)
             .await;
     }
-    Ok(())
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -793,6 +827,7 @@ async fn handle_message(
                             remote_screen_negotiated,
                             receipt.result.status,
                             receipt.current.byte().saturating_sub(st.read_cursor.byte()),
+                            credit.available(stream_id),
                         )
                     {
                         // 写入已经确认。明确报告本流跳过的积压，其他订阅者仍可读完整的 ring。

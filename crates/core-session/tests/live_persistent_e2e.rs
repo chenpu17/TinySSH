@@ -528,14 +528,15 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
         active.store(true, std::sync::atomic::Ordering::Release);
     }
     let mut slowest = 0;
-    for round in 0..rounds {
-        m.send_keys(
-            &human(),
-            sid2.clone(),
-            &format!("yes 'FLOOD_LINE_''{round}_ABCDEFGHIJKLMNOPQRSTUVWXYZ'\r"),
-        )
-        .await
-        .unwrap();
+    // 加测有限突发。限速链路可能积压数秒的输出，却没有冲破协议的信用上限。
+    for round in 0..rounds + usize::from(weak) {
+        let command = if round == rounds {
+            eprintln!("[T22] bounded burst: 320 KiB before PTY newline conversion");
+            format!("yes 'FLOOD_LINE_''{round}_ABCDEFGHIJKLMNOPQRSTUVWXYZ' | head -c 327680; sleep 10\r")
+        } else {
+            format!("yes 'FLOOD_LINE_''{round}_ABCDEFGHIJKLMNOPQRSTUVWXYZ'\r")
+        };
+        m.send_keys(&human(), sid2.clone(), &command).await.unwrap();
         // 引号拆开标记，避免 shell 回显被当作本轮已经开始输出。
         wait_screen_contains(
             &m,

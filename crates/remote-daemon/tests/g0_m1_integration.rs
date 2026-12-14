@@ -652,6 +652,87 @@ async fn t16_ipc_rejects_symlink_and_insecure_permissions() {
     ));
 }
 
+/// 让服务端下一次写入稳定地返回 BrokenPipe，读方向仍保持连接。
+/// 无接管令牌的另一个客户端必须在桥退出后立即拿到写权，不等 15 秒租约。
+#[tokio::test]
+async fn broken_bridge_output_releases_writer_without_killing_pty() {
+    let daemon = spawn_session_manager(DaemonConfig {
+        shell_override: Some(("/bin/sh".into(), vec![])),
+        ..Default::default()
+    });
+    let (client_tx, server_rx) = tokio::io::duplex(65536);
+    let (server_tx, mut relay_rx) = tokio::io::duplex(65536);
+    let (mut relay_tx, client_rx) = tokio::io::duplex(65536);
+    let (cut, mut stop) = tokio::sync::oneshot::channel::<()>();
+    let relay = tokio::spawn(async move {
+        tokio::select! {
+            _ = &mut stop => {},
+            _ = tokio::io::copy(&mut relay_rx, &mut relay_tx) => panic!("premature bridge close"),
+        }
+        relay_tx
+    });
+    let bridge = tokio::spawn(serve_bridge_connection(
+        server_rx,
+        server_tx,
+        daemon.clone(),
+    ));
+    let client = BridgeClient::connect(client_rx, client_tx, Duration::from_secs(5))
+        .await
+        .unwrap();
+    let geometry = Geometry::new(80, 24);
+    let created = client
+        .create(
+            Id128::random(),
+            "broken-output",
+            geometry,
+            TerminalProfile::default(),
+        )
+        .await
+        .unwrap();
+    let req = Attach {
+        session_id: created.session_id,
+        session_epoch: created.session_epoch,
+        resume_cursor: Some(Cursor::ZERO),
+        baseline_kind: BaselineKind::Initial,
+        baseline_geometry: Some(geometry),
+    };
+    let (sid, first, _rx) = client.attach(req.clone()).await.unwrap();
+    let lease = client
+        .acquire_writer(sid, first.attachment_id, None, None)
+        .await
+        .unwrap();
+    let other = daemon.attach(req).await.unwrap();
+    let acquire = || {
+        daemon.acquire_writer(
+            created.session_id,
+            created.session_epoch,
+            other.attached.attachment_id,
+            None,
+            None,
+        )
+    };
+    assert_eq!(
+        acquire().await.unwrap_err().into_payload().code,
+        ErrorCode::WriterBusy
+    );
+    cut.send(()).unwrap();
+    let _keep_open = relay.await.unwrap();
+    client.send_credit(sid, first.attachment_id, 65536).unwrap();
+    // 不依赖 shell 启动时是否有提示符，LIST 一定需要返回响应。
+    let request = tokio::spawn(async move { client.list().await });
+    let error = tokio::time::timeout(Duration::from_secs(2), bridge)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    request.abort();
+    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    let new_lease = acquire().await.unwrap();
+    assert!(new_lease.control_epoch > lease.control_epoch.value());
+    assert_eq!(daemon.live_session_count().await, 1);
+    daemon.shutdown().await;
+}
+
 #[tokio::test]
 async fn t22_multistream_isolation_and_mobile_credit_zero_silence() {
     let daemon = spawn_session_manager(DaemonConfig {
