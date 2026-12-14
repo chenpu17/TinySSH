@@ -32,8 +32,6 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 libc = { workspace = true }
-
-[dev-dependencies]
 tempfile = { workspace = true }
 
 # 桌面主密钥托管（OS 钥匙串）。keyring 没有 iOS/Android 后端，故按目标平台

@@ -707,7 +707,7 @@ pub fn backup_to(db_path: &Path, out: &Path) -> Result<()> {
 /// 拷主文件，WAL 下后者会漏已提交内容）→ `rename` 原子替换目标库 → 清掉目标库可能残留
 /// 的 `-wal`/`-shm`（否则会与旧内容拼接）。
 ///
-/// 注：`<db>.pre-restore.bak` **只保留最近一次**恢复前的状态（每次恢复先删旧的）。
+/// 注：`<db>.pre-restore.bak` **只保留最近一次**恢复前的状态（新副本生成成功后替换旧副本）。
 ///
 /// **返回来源备份的 schema 版本**（在**私有副本**上读出，见 [`restore_from_snapshot`]）。
 /// 调用方据此报告「版本 N → M」即可，**不要**再去 [`read_schema_version`] 预探测原始
@@ -725,13 +725,13 @@ pub fn restore_from(db_path: &Path, from: &Path) -> Result<u32> {
             )));
         }
     }
-    // R44 审核 N-1：从来源的**副本**读，绝不在来源旁写任何东西。
-    let src_copy = with_suffix(db_path, ".restore.src");
-    let r = restore_from_snapshot(db_path, from, &src_copy);
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(with_suffix(&src_copy, suffix));
-    }
-    r
+    // 同一文件系统下的独立目录保证原子替换。验证失败也清理临时库与侧车，
+    // 不再先删除可能恰好是用户备份的同名 .restore.src 或 .restore.tmp。
+    let dir = tempfile::Builder::new()
+        .prefix(".tinyssh-restore-")
+        .tempdir_in(db_path.parent().unwrap_or(Path::new(".")))
+        .map_err(|e| Error::Storage(format!("创建恢复临时目录失败：{e}")))?;
+    restore_from_snapshot(db_path, from, &dir.path().join("source.db"))
 }
 
 /// [`restore_from`] 的实际工作体：把 `from` 拷成 `src_copy` 并从副本读。
@@ -789,10 +789,7 @@ fn restore_from_snapshot(db_path: &Path, from: &Path, src_copy: &Path) -> Result
     }
     // R44 审核 F2：**先在临时副本上完整验证，再动目标库**——原先「先覆盖、后验证」
     // （CLI 在 rename 之后才 `SessionManager::open` 试迁移），迁移失败时真库已被换掉。
-    let mut tmp_os = db_path.as_os_str().to_os_string();
-    tmp_os.push(".restore.tmp");
-    let tmp = std::path::PathBuf::from(tmp_os);
-    let _ = std::fs::remove_file(&tmp);
+    let tmp = src_copy.with_file_name("validated.db");
     src.execute("VACUUM INTO ?1", params![tmp.to_string_lossy().as_ref()])
         .map_err(|e| Error::Storage(format!("生成恢复快照失败：{e}")))?;
     drop(src);
@@ -806,16 +803,17 @@ fn restore_from_snapshot(db_path: &Path, from: &Path, src_copy: &Path) -> Result
                 "备份无法迁移到本程序支持的版本（{e}）；目标库未被改动。"
             )));
         }
+        validate_restore_credentials(&conn)?;
     }
     // 走到这里才动目标库：先给**既有目标库**留一份安全副本。用 `VACUUM INTO`（一致性
     // 快照，含 WAL 中已提交内容），不用 `open()`（那会先设 WAL/跑迁移，且对未来版本库
     // 会拒绝——而「用旧备份覆盖新库」正是 §10.2 的合法降级路径）。
     let bak = pre_restore_backup_path(db_path);
     if db_path.exists() {
-        let _ = std::fs::remove_file(&bak);
+        let staged = src_copy.with_file_name("previous.db");
         let cur = Connection::open(db_path)
             .map_err(|e| Error::Storage(format!("无法读取现有库以留副本：{e}")))?;
-        cur.execute("VACUUM INTO ?1", params![bak.to_string_lossy().as_ref()])
+        cur.execute("VACUUM INTO ?1", params![staged.to_string_lossy().as_ref()])
             .map_err(|e| {
                 Error::Storage(format!(
                     "现有库无法留安全副本（{e}）；为免不可逆销毁，已拒绝恢复。\
@@ -823,6 +821,8 @@ fn restore_from_snapshot(db_path: &Path, from: &Path, src_copy: &Path) -> Result
                     db_path.display()
                 ))
             })?;
+        std::fs::rename(&staged, &bak)
+            .map_err(|e| Error::Storage(format!("无法保存恢复前的安全副本：{e}")))?;
     }
     std::fs::rename(&tmp, db_path).map_err(|e| Error::Storage(format!("替换目标库失败：{e}")))?;
     for suffix in ["-wal", "-shm"] {
@@ -831,6 +831,42 @@ fn restore_from_snapshot(db_path: &Path, from: &Path, src_copy: &Path) -> Result
         let _ = std::fs::remove_file(std::path::PathBuf::from(p));
     }
     Ok(v)
+}
+
+// 仅打开数据库并不能证明本机能解密备份。先在迁移后的副本上检查全部有效
+// 凭据的认证标签，不持久化明文。没有凭据的库无需访问钥匙串。
+fn validate_restore_credentials(conn: &Connection) -> Result<()> {
+    #[cfg(not(feature = "mobile"))]
+    let store = KeyringStore;
+    #[cfg(feature = "mobile")]
+    let store = tinyssh_platform_api::NoSecretStore;
+    let failed = || {
+        Error::Storage(
+            "无法解密备份中的凭据。请核对原设备主密钥或口令，并检查备份完整性。目标库未被改动。"
+                .into(),
+        )
+    };
+    let mut stmt = conn
+        .prepare("SELECT secret_blob FROM identities WHERE deleted_at IS NULL")
+        .map_err(|_| failed())?;
+    let mut rows = stmt.query([]).map_err(|_| failed())?;
+    let Some(row) = rows.next().map_err(|_| failed())? else {
+        return Ok(());
+    };
+    let master = master_key_for_db_with(conn, &store)?;
+    let verify = |row: &rusqlite::Row<'_>| -> Result<()> {
+        let blob = row.get::<_, String>(0).map_err(|_| failed())?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(blob)
+            .map_err(|_| failed())?;
+        let _plain = Zeroizing::new(open_seal(&master, &bytes).map_err(|_| failed())?);
+        Ok(())
+    };
+    verify(row)?;
+    while let Some(row) = rows.next().map_err(|_| failed())? {
+        verify(row)?;
+    }
+    Ok(())
 }
 
 /// 恢复时给既有库留下的安全副本路径（`<db>.pre-restore.bak`）。仅当恢复前目标库
@@ -2603,6 +2639,66 @@ mod tests {
         let a = Vault::open_shared(Connection::open(&p1).unwrap(), master_key().unwrap()).unwrap();
         let b = Vault::open_shared(Connection::open(&p2).unwrap(), master_key().unwrap()).unwrap();
         assert!(a.workspace().is_ok() && b.workspace().is_ok());
+    }
+
+    #[test]
+    fn restore_authenticates_all_live_credentials_before_replacing_target() {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("TINYSSH_MASTER_KEY", hex::encode([7u8; 32]));
+        let target = dir.path().join("target.db");
+        let source = with_suffix(&target, ".restore.src");
+        drop(Vault::open(&target).unwrap());
+        drop(Vault::open(&source).unwrap());
+        let previous = pre_restore_backup_path(&target);
+        std::fs::write(&previous, b"keep").unwrap();
+        let before = std::fs::read(&target).unwrap();
+        let seed =
+            |key| base64::engine::general_purpose::STANDARD.encode(seal(&[key; 32], b"fixture"));
+        let add = |id, key| {
+            Connection::open(&source)
+                .unwrap()
+                .execute(
+                    "INSERT INTO identities(id,label,kind,secret_blob,created_at,updated_at)
+                 VALUES(?1,?1,'password',?2,1,1)",
+                    params![id, seed(key)],
+                )
+                .unwrap();
+        };
+        add("a", 7);
+        add("b", 8);
+        let snapshot = std::fs::read(&source).unwrap();
+        let err = restore_from(&target, &source).unwrap_err();
+        assert!(format!("{err}").contains("无法解密"));
+        assert_eq!(before, std::fs::read(&target).unwrap());
+        assert_eq!(snapshot, std::fs::read(&source).unwrap());
+        assert_eq!(b"keep", std::fs::read(&previous).unwrap().as_slice());
+        Connection::open(&source)
+            .unwrap()
+            .execute("UPDATE identities SET deleted_at=2 WHERE id='b'", [])
+            .unwrap();
+        restore_from(&target, &source).unwrap();
+        assert_eq!(
+            Vault::open(&target)
+                .unwrap()
+                .identity_secret("a")
+                .unwrap()
+                .as_str(),
+            "fixture"
+        );
+    }
+
+    #[test]
+    fn failed_safety_snapshot_preserves_previous_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.db");
+        let previous = pre_restore_backup_path(&target);
+        let source = dir.path().join("valid.db");
+        drop(open(&source).unwrap());
+        std::fs::write(&target, b"not sqlite").unwrap();
+        std::fs::write(&previous, b"previous").unwrap();
+        assert!(restore_from(&target, &source).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"not sqlite");
+        assert_eq!(std::fs::read(&previous).unwrap(), b"previous");
     }
 
     /// R44（§10.2 回退演练）：导出 → 改动 → 恢复，内容回到备份时；且导出拒绝覆盖既有备份。

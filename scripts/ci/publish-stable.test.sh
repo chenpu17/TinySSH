@@ -42,16 +42,30 @@ for f in TinySSH_2.0.0_{windows_x64_portable.exe,linux_amd64.deb,linux_amd64.tar
   echo sample > "rel/$f"
 done
 export scenario
-for scenario in missing interrupted retry corrupt moved success; do
+for scenario in missing interrupted retry corrupt moved success desktop unsigned_missing signed; do
+  rm -f rel/published
+  count=0
+  case "$scenario" in
+    success) count=20;;
+    desktop) export ANDROID_RESULT=skipped; rm rel/*.apk; count=19;;
+    unsigned_missing) echo "{}" > rel/latest.json;;
+    signed)
+      export ANDROID_RESULT=success
+      for name in android_arm64.apk windows_x64_portable.exe.sig macos_{arm64,x86_64}.app.tar.gz.sig; do
+        echo sample > "rel/TinySSH_2.0.0_${name}"
+      done
+      count=24;;
+  esac
   if [[ $scenario != retry ]]; then rm -f rel/created rel/uploaded; fi
   if [[ $scenario == interrupted ]]; then echo apk > rel/TinySSH_2.0.0_android_arm64.apk; fi
   if bash "$root/scripts/ci/publish-stable.sh" >log 2>&1; then
-    [[ $scenario == success && -f rel/published ]] || exit 1
-    [[ $(wc -l < rel/uploaded) -eq 20 ]]
+    [[ $count -gt 0 && -f rel/published ]] || exit 1
+    # jq 各版本的 JSON 缩进不同，只计算实际资产对象。
+    jq -se --argjson n "$count" 'length == $n and (map(.name) | unique | length == $n)' rel/uploaded >/dev/null
   else
-    [[ $scenario != success && ! -f rel/published ]] || { cat log; exit 1; }
+    [[ $count == 0 && ! -f rel/published ]] || { cat log; exit 1; }
   fi
-  if [[ $scenario == missing ]]; then [[ ! -f rel/created ]]; else [[ $(wc -l < rel/created) -eq 1 ]]; fi
+  if [[ $scenario == missing || $scenario == unsigned_missing ]]; then [[ ! -f rel/created ]]; else [[ $(wc -l < rel/created) -eq 1 ]]; fi
   if [[ $scenario == retry ]]; then grep -q 'Release ID 42' log; fi
   if [[ $scenario == corrupt ]]; then grep -q invalid log; fi
   echo "ok $scenario"
