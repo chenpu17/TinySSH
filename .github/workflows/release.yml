@@ -14,6 +14,10 @@ on:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
+      check_sessiond_keys:
+        description: "仅检查正式版 sessiond 签名配置，不构建、不发布。请留空 publish_beta。"
+        type: boolean
+        default: false
       publish_beta:
         description: "可选，输入完整的 v2.0.0-beta.N 标签以发布预发布版。留空只构建。"
         type: string
@@ -28,10 +32,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 仅手动验收。无检出、无外部依赖，私钥只在这一步的进程内使用。
+  check_sessiond_keys:
+    if: github.event_name == 'workflow_dispatch' && inputs.check_sessiond_keys
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: 检查调用来源和互斥参数
+        env:
+          PUBLISH_BETA: ${{ inputs.publish_beta }}
+        run: |
+          [[ -z "$PUBLISH_BETA" && "$GITHUB_REF" == refs/heads/feat/v2.0 ]]
+      - name: 验证 Ed25519 密钥对与客户端公钥格式
+        env:
+          TINYSSH_SESSIOND_SIGNING_KEY: ${{ secrets.TINYSSH_SESSIOND_SIGNING_KEY }}
+          TINYSSH_SESSIOND_PUBKEY_HEX: ${{ secrets.TINYSSH_SESSIOND_PUBKEY_HEX }}
+          TINYSSH_SESSIOND_KEY_ID: ${{ secrets.TINYSSH_SESSIOND_KEY_ID }}
+        run: |
+          node <<'NODE'
+          const c = require('node:crypto');
+          const { TINYSSH_SESSIOND_SIGNING_KEY: pem, TINYSSH_SESSIOND_PUBKEY_HEX: hex,
+                  TINYSSH_SESSIOND_KEY_ID: id } = process.env;
+          try {
+            if (!/^[a-zA-Z0-9._-]+$/.test(id || '') || !/^[a-fA-F0-9]{64}$/.test(hex || '')) throw Error();
+            const key = c.createPrivateKey(pem);
+            const pub = c.createPublicKey({ format: 'jwk', key: {
+              kty: 'OKP', crv: 'Ed25519', x: Buffer.from(hex, 'hex').toString('base64url')
+            }});
+            const challenge = c.randomBytes(32);
+            if (key.asymmetricKeyType !== 'ed25519' || !c.createPublicKey(key).equals(pub) ||
+                !c.verify(null, challenge, pub, c.sign(null, challenge, key))) throw Error();
+            console.log('sessiond Ed25519 key pair verified');
+          } catch {
+            console.error('::error::Invalid or missing sessiond signing configuration');
+            process.exit(1);
+          }
+          NODE
+
   # tag 不触发 ci.yml，所以发布必须自带测试门：
   # 编译绿 ≠ 可发布，尤其 core/审批/传输这类跨 crate 改动。这里跑与
   # tier1 同构的 fmt + 单元测试 + 前端构建；完整 UI specs 仍由 PR 档覆盖。
   verify:
+    if: github.event_name != 'workflow_dispatch' || !inputs.check_sessiond_keys
     name: verify · fmt + unit tests + ui build
     outputs:
       beta: ${{ steps.version.outputs.beta }}
@@ -443,6 +486,7 @@ jobs:
   # cargo-tauri 缓存 / 16 KB 门），额外做版本号、签名与 applicationId 断言。
   # 正式版仅在完全未配置 Android 时允许跳过，公开 Beta 必须包含已签名 APK。
   secrets_probe:
+    if: github.event_name != 'workflow_dispatch' || !inputs.check_sessiond_keys
     name: probe · Android 签名 Secrets
     runs-on: ubuntu-24.04
     timeout-minutes: 5

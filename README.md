@@ -4,7 +4,7 @@
 [![release](https://img.shields.io/github/v/release/chenpu17/TinySSH)](https://github.com/chenpu17/TinySSH/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**A human–AI collaborative terminal.** An SSH client, a first-class local terminal, and an embedded AI agent in one app — Windows, macOS, Linux, and Android (SSH + tmux). The agent kernel is the sister project [TinyAgent](https://github.com/chenpu17/TinyAgent); TinySSH wires it to real sessions behind approvals, audit, and explicit control hand-off.
+**A human–AI collaborative terminal.** An SSH client, a first-class local terminal, and an embedded AI agent in one app — Windows, macOS, Linux, and Android. The agent kernel is the sister project [TinyAgent](https://github.com/chenpu17/TinyAgent); TinySSH wires it to real sessions behind approvals, audit, and explicit control hand-off.
 
 **English** · [中文](README.zh-CN.md) · [Website](https://chenpu17.github.io/TinySSH/)
 
@@ -27,7 +27,9 @@ Built for developers who juggle a few to a dozen servers: connections that just 
 
 ## Download
 
-Prebuilt binaries on the [Releases page](https://github.com/chenpu17/TinySSH/releases/latest) (unsigned):
+[Download stable](https://github.com/chenpu17/TinySSH/releases/latest) · [Browse 2.0 prereleases](https://github.com/chenpu17/TinySSH/releases)
+
+This branch describes 2.0. Install betas manually. The stable updater skips prereleases.
 
 | Platform | Artifact |
 |---|---|
@@ -38,9 +40,16 @@ Prebuilt binaries on the [Releases page](https://github.com/chenpu17/TinySSH/rel
 
 Each release also ships the `tinyssh` CLI and `SHA256SUMS.txt`. Windows is the primary validated platform; macOS Apple Silicon is validated on hardware; Intel macOS and Linux are CI-built and unit-tested. The Android APK is emulator-tested and signed with the release keystore (no Play listing, no in-app auto-update — install the new APK over the old one to upgrade; keep the same signing identity).
 
-### First launch (unsigned builds)
+### Verify downloads and upgrade from 1.1.4
 
-No code-signing certificate is behind these builds, so the OS warns on first launch. The app is fine — it needs a one-time approval:
+1. Download the installer and `SHA256SUMS.txt` from the same release. Replace `FILE` with the filename and run `Get-FileHash -Algorithm SHA256 FILE` in Windows PowerShell, `shasum -a 256 FILE` on macOS or `sha256sum FILE` on Linux. Stop if the full digest differs from the entry for that file.
+2. On desktop, quit TinySSH and run `tinyssh vault backup before-2.db` with the 1.1.4 CLI. Use a new filename. Keep the backup, old installer and access to the original keychain or passphrase. The backup excludes the master key. If using a custom database, use the same `TINYSSH_DB` for the app and CLI.
+3. Install 2.0 and check your hosts and logins. To roll back, quit the app, run `tinyssh vault backup after-2.db` with the 2.0 CLI to save new data, then run `tinyssh vault restore before-2.db`. Wait for success before starting 1.1.4. Restoring replaces the current database. The automatic `.pre-restore.bak` keeps only the previous state.
+4. On Android, a beta replaces the installed app. Downgrading may require uninstalling and clearing app data. Use a test device. The desktop CLI backup procedure only applies to desktop installations.
+
+### First launch on desktop
+
+Windows portable builds are unsigned. The macOS app uses an ad hoc signature and lacks Apple notarization. Verify the download source and checksum before handling OS prompts.
 
 - **macOS** — drag `TinySSH.app` into `/Applications`, then **right-click → Open → Open** (not double-click). Or System Settings → Privacy & Security → **Open Anyway**, or `xattr -cr /Applications/TinySSH.app`. A Keychain prompt may follow (the vault's master key lives there) — choose Allow.
 - **Windows** — SmartScreen: **More info → Run anyway**.
@@ -51,7 +60,9 @@ No code-signing certificate is behind these builds, so the OS warns on first lau
 - **SSH + local terminal, equal citizens** — a pinned "This machine" entry auto-opens at startup; local sessions get the same tabs, splits, command blocks, search, and file browsing as remote ones.
 - **Session activity at a glance** — a session that is producing output gets a same-color halo on its tab's status dot; one left in the background for 30 minutes with neither output nor a visit goes hollow and reads "N min without output". Sessions you haven't switched to are counted too, and the session menu rows match the tabs.
 - **Too many tabs? Don't close them** — tuck tabs you're not watching into short chips (status dot + first two characters) parked on the right; clicking still switches to that view and keeps the chip short, while hover reveals the full name. The `│N` divider expands all, with batch collapse/expand and undo; collapsed state persists in the workspace archive across restarts, and the mobile tab switcher hides these controls.
-- **tmux, first-class** — attach remote sessions; open up to 6 side-by-side panels over one connection (one login, one 2FA); a live full-screen session wall; drag to arrange; crash-safe workspace memory with one-click restore.
+- **Host workspaces.** Select a host on the left and switch connections with tabs on the right. The stream view groups output by command. Full-screen tools such as Vim use the classic terminal.
+- **Persistent Linux sessions.** Plain SSH needs no helper. To resume work after disconnecting, authorize installation of `tinyssh-sessiond` in Persistent Sessions. For offline installation, use the Linux x86_64 or aarch64 binary, `.manifest.json` and `.manifest.json.sig` from the same build and architecture. The client checks the signature. A reboot or system process cleanup can end the session.
+- **Existing tmux sessions.** Enable “Legacy tmux integration” in Settings. Switching modes leaves running tmux jobs where they are.
 - **Embedded AI agent** — per-session chat with markdown / Mermaid / KaTeX and inline approval cards; 8 SSH tools (`exec`, `read_screen`, `read_blocks`, `wait_output`, `upload`, `download`, `transfer_status`, `send_keys`); customizable prompts & skills.
 - **Fleet orchestration** — dispatch self-contained tasks to per-session agents in parallel; the dispatcher never touches machines itself, and each target keeps its own approvals.
 - **Command blocks** — OSC 133 shell integration turns every command into a block with exit code, duration, and output; copy, rerun, locate.
@@ -64,7 +75,7 @@ No code-signing certificate is behind these builds, so the OS warns on first lau
 - **Session restore** — encrypted snapshots on clean exit, replayed on next start through the full TOFU/2FA flow.
 - **Built-in MCP server** — 24 tools, subscribable resources, and prompts on `127.0.0.1`; any MCP-capable agent plugs in (self-serve docs at `/integration.md`).
 - **Bilingual UI** — English / 中文 (Simplified), switchable instantly without interrupting sessions.
-- **Android, SSH + tmux in your pocket** — touch assist key ball (arrows/Home/End/PgUp/PgDn/^B, font zoom, drag to dock), landscape / tablet / external-keyboard first, foreground keep-alive while sessions or transfers run, and a native startup recovery page with an explicit local-data reset.
+- **Android, SSH in your pocket** — touch assist key ball (arrows/Home/End/PgUp/PgDn/^B, font zoom, drag to dock), landscape / tablet / external-keyboard first, foreground keep-alive while sessions or transfers run, and a native startup recovery page with an explicit local-data reset.
 - **Portable, private, self-updating** — single exe on Windows; credentials, keys, records, and snapshots encrypted in the vault; built-in update check, with signed one-click auto-update on macOS/Windows (download and restart); Linux/Android download from the release page.
 
 ## Screenshots

@@ -4,7 +4,7 @@
 [![release](https://img.shields.io/github/v/release/chenpu17/TinySSH)](https://github.com/chenpu17/TinySSH/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**人机协同终端。** SSH 客户端 + 一等公民本地终端 + 内置 AI Agent，一个应用搞定——Windows、macOS、Linux，以及 Android（SSH + tmux）。Agent 内核是姊妹项目 [TinyAgent](https://github.com/chenpu17/TinyAgent)；TinySSH 把它接到真实会话上，全程有审批、审计与显式的控制权交接。
+**人机协同终端。** SSH 客户端 + 一等公民本地终端 + 内置 AI Agent，一个应用搞定——Windows、macOS、Linux，以及 Android。Agent 内核是姊妹项目 [TinyAgent](https://github.com/chenpu17/TinyAgent)；TinySSH 把它接到真实会话上，全程有审批、审计与显式的控制权交接。
 
 [English](README.md) · **中文** · [品牌主页](https://chenpu17.github.io/TinySSH/)
 
@@ -27,7 +27,9 @@
 
 ## 下载
 
-预编译包在 [Releases 页面](https://github.com/chenpu17/TinySSH/releases/latest)（未签名）：
+[下载稳定版](https://github.com/chenpu17/TinySSH/releases/latest) · [查看 2.0 预发布版](https://github.com/chenpu17/TinySSH/releases)
+
+本分支介绍 2.0。Beta 需要手动安装，稳定版自动更新不会推送 Beta。
 
 | 平台 | 产物 |
 |---|---|
@@ -38,9 +40,16 @@
 
 每个 release 还附带 `tinyssh` CLI 与 `SHA256SUMS.txt`。Windows 是第一验证平台；macOS Apple Silicon 已真机验证；Intel macOS 与 Linux 为 CI 构建并跑单元测试。Android APK 经模拟器实测、用 release keystore 签名（不上架 Play、无应用内自动更新——下载新 APK 覆盖安装即升级，需保持同一签名身份）。
 
-### 首次启动（未签名构建）
+### 校验下载与从 1.1.4 升级
 
-这些构建没有代码签名证书，所以系统首次启动会告警。应用本身没问题——只需一次性放行：
+1. 从同一发布页下载安装包和 `SHA256SUMS.txt`。将以下命令中的 `FILE` 换成实际文件名，在 Windows PowerShell 运行 `Get-FileHash -Algorithm SHA256 FILE`，macOS 运行 `shasum -a 256 FILE`，Linux 运行 `sha256sum FILE`。比对清单中同名文件的完整摘要，若不一致请停止安装。
+2. 桌面端先退出 TinySSH，用 1.1.4 的 CLI 运行 `tinyssh vault backup before-2.db`。请使用未占用的文件名，并保管好备份、原安装包和原设备钥匙串或口令。备份中不包含解密主密钥。使用自定义库时，确保 CLI 和桌面端使用相同的 `TINYSSH_DB`。
+3. 安装 2.0，核对主机和登录凭据。要回退时，先退出应用，用 2.0 CLI 执行 `tinyssh vault backup after-2.db` 留存新增数据，再执行 `tinyssh vault restore before-2.db`。确认成功后再启动 1.1.4。恢复会替换当前库，自动生成的 `.pre-restore.bak` 只保留上一次状态。
+4. Android 的 Beta 会覆盖同一应用，降级可能需要卸载并清空数据。桌面 CLI 备份流程不适用于 Android，建议在测试设备上试用。
+
+### 桌面端首次启动
+
+Windows 便携版没有代码签名证书，macOS 使用临时签名且未经公证。请先确认下载来源和校验结果，再处理系统提示。
 
 - **macOS**——把 `TinySSH.app` 拖进 `/Applications`，然后**右键 → 打开 → 打开**（不要双击）。或 系统设置 → 隐私与安全性 → **仍要打开**，或 `xattr -cr /Applications/TinySSH.app`。随后可能弹出钥匙串提示（保险库主密钥存在那里）——选「允许」。
 - **Windows**——SmartScreen：**更多信息 → 仍要运行**。
@@ -51,7 +60,9 @@
 - **SSH + 本地终端，平起平坐**——置顶的「本机」条目开机自动打开；本地会话享有和远程一样的标签、分屏、命令块、搜索与文件浏览。
 - **会话活跃度一眼可见**——正在输出的会话，标签状态点泛同色光环；在后台 30 分钟既无输出也没被切到的，状态点变空心环并提示「N 分钟无输出」。没切到前台的会话同样记账，会话菜单行与标签同一口径。
 - **标签开多了，也不必关**——暂时不关注的标签可一键收纳成「状态点 + 两个首字」的短胶囊，稳定排到标签条右侧；点击仍会切到该视图并保持短胶囊，悬停显示完整名称。分隔钮 `│N` 一键全部展开，支持批量收纳/展开与撤销，收纳状态随工作空间存档跨重启保留；移动端标签条为切换器形态，不出现收纳入口。
-- **tmux 一等公民**——接管远程会话；一条连接上最多 6 个并排面板（一次登录、一次 2FA）；全屏实时会话墙；拖拽排布；崩溃安全的工作区记忆，一键恢复。
+- **主机工作区**。在左侧选择主机，右侧用标签切换连接。流式视图按命令整理输出，Vim 等全屏程序使用经典终端。
+- **Linux 持久会话**。普通 SSH 无需安装助手。要在断线后接回任务，可在「持久会话」中授权部署 `tinyssh-sessiond`。离线安装需要同一次发布、同一架构的 Linux x86_64 或 aarch64 二进制、`.manifest.json` 和 `.manifest.json.sig`。客户端会验签。主机重启或系统回收进程会结束任务。
+- **已有 tmux 会话**。在设置中开启「旧版 tmux 兼容模式」继续使用。切换模式不会把 tmux 中的任务迁入助手。
 - **内置 AI Agent**——按会话聊天，支持 markdown / Mermaid / KaTeX 与内联审批卡片；8 个 SSH 工具（`exec`、`read_screen`、`read_blocks`、`wait_output`、`upload`、`download`、`transfer_status`、`send_keys`）；提示词与技能可定制。
 - **机群编排**——把自包含任务并行派发给各会话 Agent；派发者本身不碰机器，每个目标各自保留审批。
 - **命令块**——OSC 133 shell 集成把每条命令变成一个块，带退出码、耗时与输出；可复制、重跑、定位。
@@ -64,7 +75,7 @@
 - **会话恢复**——正常退出时加密快照，下次启动经完整 TOFU/2FA 流程回放。
 - **内置 MCP server**——24 个工具、可订阅资源与提示词，跑在 `127.0.0.1`；任何支持 MCP 的 Agent 即插即用（自助文档在 `/integration.md`）。
 - **双语界面**——English / 中文（简体），即时切换不打断会话。
-- **Android，口袋里的 SSH + tmux**——触屏助力球（方向键/Home/End/PgUp/PgDn/^B、字号缩放、拖动换位），横屏/平板/外接键盘优先，有活动会话或传输时前台保活；启动失败有原生恢复页，可显式重置本地数据。
+- **Android，口袋里的 SSH**——触屏助力球（方向键/Home/End/PgUp/PgDn/^B、字号缩放、拖动换位），横屏/平板/外接键盘优先，有活动会话或传输时前台保活；启动失败有原生恢复页，可显式重置本地数据。
 - **便携、私密、自更新**——Windows 单 exe；凭据、密钥、记录与快照加密进保险库；应用内自动检测更新，macOS / Windows 一键签名自动更新（下载并重启）；Linux / Android 从发布页手动下载。
 
 ## 截图
