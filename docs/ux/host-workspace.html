@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TinySSH · 主机工作区交互原型</title>
+<style>
+* { box-sizing:border-box }
+:root { color-scheme:dark; --line:#ffffff12; --dim:#a2a7af; --mint:#81dbc3; --base:#171819 }
+body { margin:0; background:#222325; color:#e7e9eb; display:flex; height:100dvh; font: 0.875rem/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif }
+aside { width:clamp(232px,21vw,304px); padding:0 12px; display:flex; flex-direction:column; flex:none }
+main { flex:1; min-width:0; margin:7px 7px 7px 0; border-radius:12px; border:1px solid var(--line); background:var(--base); overflow:hidden; display:flex; flex-direction:column }
+button,input { color:inherit; background:none; border:0; border-radius:7px; font:inherit; min-width:0 }
+button { display:flex; align-items:center; gap:10px; padding:7px 10px; cursor:pointer; white-space:nowrap; transition:background 110ms ease }
+button:hover { background:#ffffff0c; color:white }
+button:focus-visible,input:focus-visible { outline:2px solid var(--mint); outline-offset:-2px }
+button[aria-current=true] { background:#ffffff10; color:white }
+svg { width:17px; height:17px; stroke:currentColor; stroke-width:1.65; fill:none; stroke-linecap:round; stroke-linejoin:round; flex:none }
+.brand,header,footer,.identity,.query,.line { display:flex; align-items:center; gap:10px }
+.brand { font-size:1rem; font-weight:620; padding:17px 10px }
+.logo { background:var(--mint); color:#182822; display:grid; place-items:center; width:25px; height:25px; border-radius:7px }
+.query { border:1px solid var(--line); background:#ffffff05; padding-left:10px; border-radius:8px; color:var(--dim) }
+input { width:100%; padding:8px 6px; color:white }
+nav { overflow:auto; flex:1; padding-bottom:20px }
+nav button,dialog button { width:100%; text-align:left; margin:2px 0 }
+small,.sub,footer { color:var(--dim); font-size:.76rem }
+h2 { font-size:.75rem; color:var(--dim); margin:23px 10px 7px; font-weight:550 }
+.host { padding:9px 10px; gap:12px }
+.host span,dialog span { display:grid; overflow:hidden }
+.host strong { font-weight:520 }
+.sub { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.host svg { color:#a6adb7 }
+.host[aria-current=true] svg, .green { color:var(--mint) }
+.push { margin-left:auto }
+.accent { background:var(--mint); color:#10221e; font-weight:550; padding:7px 17px }
+.accent:hover { background:#9fead5; color:#10221e }
+.count { font-size:.75rem; color:#babfc5; font-variant-numeric:tabular-nums }
+.amber { color:#efbd72 }
+header { padding:7px 10px; border-bottom:1px solid var(--line); gap:4px; min-height:51px }
+#tabs { display:flex; gap:4px; overflow:auto; scrollbar-width:thin }
+#tabs button { flex:none; color:#b6bbc3 }
+#tabs [aria-current=true] { color:#fff }
+#tabs [aria-current=true] svg { color:var(--mint) }
+#add { flex:none; color:var(--dim) }
+#all { color:#c8cbd0; font-size:.8rem; flex:none }
+.identity { padding:14px 24px; flex-wrap:wrap; font-weight:560 }
+.dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--mint) }
+.panel { flex:1; overflow:auto; padding:0 24px 20px; display:flex; flex-direction:column }
+pre,.mono,#draft { font: .9rem/1.75 ui-monospace,'SF Mono',Menlo,Consolas,monospace }
+pre { margin:9px 0; white-space:pre-wrap; overflow-wrap:anywhere; color:#cbd0d7 }
+.line { color:var(--mint); margin-top:4px; gap:5px }
+#draft { padding:3px 6px; caret-color:var(--mint) }
+#draft:focus-visible { outline:none }
+.panel:focus-within .line { box-shadow:inset 0 -1px var(--line) }
+#resume { color:#efbd72; font-size:.8rem }
+.empty { text-align:center; margin:auto; display:grid; justify-items:center; gap:15px }
+.empty svg { width:32px; height:32px; color:var(--mint) }
+.empty b { font-size:1.2rem }
+footer { padding:10px 18px; border-top:1px solid var(--line); flex-wrap:wrap }
+aside footer { padding-inline:9px }
+dialog { padding:10px; background:#25272a; color:inherit; border:1px solid #ffffff26; width:min(500px,90vw); border-radius:13px; box-shadow:0 26px 85px #0008 }
+dialog::backdrop { background:#0006 }
+dialog .line { margin:0 0 8px; padding-left:9px }
+dialog .line button { width:auto; color:var(--dim) }
+#results { max-height:55vh; overflow:auto }
+@media (max-height:680px) {
+  h2 { margin:14px 10px 4px }
+  .host { padding-block:6px }
+  .brand { padding-block:12px }
+}
+@media (max-width:720px) {
+  body { flex-direction:column }
+  aside { width:100%; padding:5px 8px }
+  .brand,aside h2,aside footer,aside .query,.host .sub,.host svg { display:none }
+  nav { display:flex; gap:4px }
+  .host { width:auto; flex:none; padding:7px }
+  main { margin:0 5px 5px }
+  .panel,.identity { padding-inline:14px }
+}
+@media (prefers-reduced-motion:reduce) { button { transition:none } }
+</style>
+<aside>
+  <div class="brand"><span class="logo" id="logo"></span>TinySSH</div>
+  <label class="query"><span id="glass"></span><input type="search" id="filter" aria-label="搜索主机" placeholder="搜索主机或地址"></label>
+  <nav aria-label="主机"></nav>
+  <footer>工作区原型<span class="push">离线演示</span></footer>
+</aside>
+<main>
+  <header>
+    <div id="tabs" role="group" aria-label="当前主机会话"></div>
+    <button id="add"></button>
+    <button id="all" class="push"></button>
+  </header>
+  <div class="identity"></div>
+  <section class="panel"></section>
+  <footer id="foot"></footer>
+</main>
+<dialog aria-label="全部会话">
+  <div class="line"><input id="search" type="search" placeholder="搜索会话、主机或账号" aria-label="搜索全部会话"><button id="exit" aria-label="关闭"></button></div>
+  <div id="results"></div>
+</dialog>
+<script>
+const $ = key => document.querySelector(key);
+const glyphs = {
+  term:'M4 5l7 7-7 7 M13 19h7', plus:'M5 12h14 M12 5v14', close:'M6 6l12 12M6 18L18 6',
+  server:'M3 4h18v6H3z M3 14h18v6H3z M6 7h1 M6 17h1',
+  find:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
+  list:'M4 6h16 M4 12h16 M4 18h10', laptop:'M4 4h16v13H4zM2 20h20'
+};
+function icon(key) {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+glyphs[key]+'"/></svg>';
+}
+$('#logo').innerHTML = icon('term');
+$('#glass').innerHTML = icon('find');
+$('#exit').innerHTML = icon('close');
+$('#all').innerHTML = icon('list') + '全部会话';
+$('#add').innerHTML = icon('plus');
+// 仅渲染固定示例。输入草稿只在当前页面内存中保留。
+const hosts = [
+  ['生产环境','生产网关','ops@192.0.2.10',['部署','日志','排障']],
+  ['生产环境','数据库','dba@192.0.2.21',['巡检']],
+  ['开发环境','预发布','dev@198.51.100.8',['终端','日志']],
+  ['开发环境','构建机','build@198.51.100.9',[], '构建任务'],
+  ['开发环境','测试节点','qa@198.51.100.26',[]],
+  ['本地','本机','me@localhost',['Shell']]
+].map(([group,name,user,tabs,remote])=>({group,name,user,tabs,remote,index:0,drafts:[],seq:tabs.length}));
+const examples = {
+  '部署':['/srv/gateway', 'git status -sb\n## main...origin/main\n\nls -1\nconfig\nlogs\nreleases\nshared\n\ncat releases/current/VERSION\n2.4.8'],
+  '日志':['/var/log', 'tail -n 5 app.log\n11:42:10   INFO    worker ready\n11:42:11   INFO    GET /health         200    2ms\n11:42:14   INFO    GET /api/status     200   12ms\n11:42:15   INFO    GET /api/orders     200   23ms\n11:42:20   INFO    GET /health         200    1ms'],
+  '排障':['/srv/gateway', 'uptime\n 11:43:20 up 42 days,  load average: 0.21, 0.28, 0.27'],
+  '巡检':['~', 'df -h /data\nFilesystem    Size  Used  Avail  Use%  Mounted on\n/dev/vdb1     500G  158G   342G   32%  /data'],
+  '构建任务':['~/build', 'cat build.log\n[12/12] Linking app\nBuild completed in 38.2s']
+};
+let current = hosts[0];
+function button(parent,html,action,selected) {
+  const b=document.createElement('button');
+  b.innerHTML=html;
+  if(selected!==undefined) b.setAttribute('aria-current',String(selected));
+  b.onclick=action;
+  parent.append(b);
+  return b;
+}
+function matches(h,q,tab='') {
+  return [h.name,h.user,tab].join(' ').toLowerCase().includes(q.trim().toLowerCase());
+}
+function sidebar() {
+  const nav=$('nav');
+  nav.replaceChildren();
+  let group;
+  for(const h of hosts.filter(h=>matches(h,$('#filter').value))) {
+    if(group!==h.group) {
+      group=h.group;
+      const heading=document.createElement('h2');
+      heading.textContent=group;
+      nav.append(heading);
+    }
+    const info=h.remote?'<small class="amber">可接回</small>':(h.tabs.length||'');
+    button(nav, icon(h.group==='本地'?'laptop':'server')+'<span><strong>'+h.name+'</strong><span class="sub">'+h.user+'</span></span><small class="push count">'+info+'</small>',
+      ()=>choose(h), h===current).className='host';
+  }
+  if(!nav.children.length) nav.textContent='未找到主机';
+}
+function choose(h,i=h.index) {
+  current=h;
+  h.index=i;
+  $('#filter').value='';
+  render();
+  $('#tabs [aria-current=true],.empty button')?.focus({preventScroll:true});
+}
+function openTab(h,resume=false) {
+  const name=resume?h.remote:('终端 '+(h.seq+1));
+  h.seq++;
+  if(resume) h.remote=null;
+  h.tabs.push(name);
+  choose(h,h.tabs.length-1);
+}
+function render() {
+  sidebar();
+  const h=current, tab=h.tabs[h.index], tabs=$('#tabs'), panel=$('.panel');
+  const local=h.group==='本地';
+  tabs.replaceChildren();
+  h.tabs.forEach((name,i)=>button(tabs,icon('term')+name,()=>choose(h,i),i===h.index));
+  tabs.querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  $('#add').title='在'+h.name+'新建会话';
+  $('#add').setAttribute('aria-label',$('#add').title);
+  $('.identity').innerHTML=(tab?'<i class="dot"></i>':'')+h.name+'<small class="mono">'+h.user+'</small>';
+  if(tab&&h.remote) button($('.identity'),'接回「'+h.remote+'」',()=>openTab(h,true)).id='resume';
+  $('nav [aria-current=true]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  $('#foot').innerHTML=(tab?(local?'本地终端':'SSH')+' · '+tab:'未连接')+'<span class="push">仅演示导航 · 不发送命令</span>';
+  if(!tab) {
+    panel.innerHTML='<div class="empty">'+icon('server')+'<b>'+h.name+'</b><small>'+h.user+'</small></div>';
+    const empty=panel.firstChild;
+    if(h.remote) button(empty,'接回「'+h.remote+'」',()=>openTab(h,true)).className='accent';
+    button(empty,'新建连接',()=>openTab(h)).className=h.remote?'':'accent';
+    return;
+  }
+  const [path,output]=examples[tab]||['~','pwd\n'+(local?'/Users/':'/home/')+h.user.split('@')[0]];
+  const prompt='<span class="green">❯</span> ';
+  panel.innerHTML='<pre><span class="green">'+path+'</span>\n'+prompt+output.replaceAll('\n\n','\n\n'+prompt)+'</pre><div class="line mono">❯<input id="draft" autocomplete="off" spellcheck="false" aria-label="模拟命令草稿"></div>';
+  const draft=$('#draft');
+  draft.value=h.drafts[h.index]||'';
+  draft.oninput=()=>{h.drafts[h.index]=draft.value};
+}
+const dialog=$('dialog');
+function results() {
+  const box=$('#results');
+  box.replaceChildren();
+  for(const h of hosts) h.tabs.forEach((tab,i)=>{
+    if(matches(h,$('#search').value,tab))
+      button(box,icon('term')+h.name+'<span>'+tab+'</span><small class="push">'+h.user+'</small>',
+        ()=>{dialog.close();choose(h,i)},current===h&&h.index===i);
+  });
+  if(!box.children.length) box.textContent='未找到会话';
+}
+$('#filter').oninput=sidebar;
+$('#add').onclick=()=>openTab(current);
+$('#all').onclick=()=>{ $('#search').value='';results();dialog.showModal();$('#search').focus() };
+$('#search').oninput=results;
+$('#search').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing) $('#results button')?.click()};
+$('#exit').onclick=()=>dialog.close();
+document.addEventListener('keydown',e=>{
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k') {
+    e.preventDefault();
+    if(!dialog.open) $('#all').click();
+  }
+});
+render();
+</script>
+</html>

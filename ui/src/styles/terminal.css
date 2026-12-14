@@ -175,10 +175,20 @@ body.split-dragging .pane-div .div-group { opacity: 1; pointer-events: auto; }
 .term-session.pane-right.pane-dead .pane-scrim,
 .term-session.pane-top.pane-dead .pane-scrim,
 .term-session.pane-bottom.pane-dead .pane-scrim { display: flex; }
-.pane-scrim-state { font-size: calc(14px * var(--ui-font-scale)); color: var(--text); }
+.pane-scrim-card {
+  display: flex; flex-direction: column; align-items: center; gap: 5px;
+  flex: none; max-width: 100%; padding: 12px 18px; border: 1px solid var(--border-hover);
+  border-radius: 10px; background: var(--panel2); box-shadow: var(--shadow-menu);
+}
+.pane-scrim-state { font-size: var(--type-label); color: var(--text); font-variant-numeric: tabular-nums; }
+.pane-scrim-state::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; vertical-align: 0.1em;
+  border-radius: 50%; background: var(--warn); margin-right: 8px;
+}
 .pane-scrim-hint { max-width: 320px; font-size: calc(11px * var(--ui-font-scale)); line-height: 1.6; color: var(--text-sub); }
 .pane-scrim-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }
 .pane-scrim-actions button { padding: 4px 12px; font-size: calc(12px * var(--ui-font-scale)); }
+.pane-scrim-actions button[hidden] { display: none; }
 .pane-scrim-actions button:disabled { opacity: 0.55; cursor: default; }
 .pane-tag {
   display: none; position: absolute; top: 2px; left: 8px; z-index: 5;

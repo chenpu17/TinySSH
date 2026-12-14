@@ -4,6 +4,7 @@ const empty = { overflow: false, left: false, right: false, hiddenL: 0, hiddenR:
 
 export function useTabOverflow(
   sid: string | null, collapseRev: number, count: number, names: Readonly<Record<string, string>>,
+  scopeId: string | null,
 ) {
   const tabbarRef = useRef<HTMLDivElement | null>(null);
   const [tabScroll, setTabScroll] = useState(empty);
@@ -43,7 +44,7 @@ export function useTabOverflow(
     const observer = new ResizeObserver(reveal);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [sid, collapseRev, measureTabbar]);
+  }, [sid, scopeId, collapseRev, measureTabbar]);
 
   const scrollTabs = (dir: 1 | -1) => {
     const el = tabbarRef.current;

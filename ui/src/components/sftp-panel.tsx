@@ -40,6 +40,7 @@ interface FilesPanelProps {
   cwd: string | null;
   /** 当前会话是否可操作；false=已断开——列表是断线前快照，要明说而不是让用户点空 */
   connected?: boolean;
+  recoveryShown?: boolean;
   sftpWrapRef: { current: HTMLDivElement | null };
   sftpCrumbsRef: { current: HTMLDivElement | null };
   sftpListRef: { current: HTMLDivElement | null };
@@ -93,7 +94,7 @@ interface FilesPanelProps {
 }
 
 export function FilesPanel({
-  sid, cwd, connected = true, sftpWrapRef, sftpCrumbsRef, sftpListRef, sftpAnchorRef, sftpPathRef, pushToast,
+  sid, cwd, connected = true, recoveryShown, sftpWrapRef, sftpCrumbsRef, sftpListRef, sftpAnchorRef, sftpPathRef, pushToast,
   sftpPath, sftpPathInput, sftpEntries, sftpLoading, sftpErr, sftpSel,
   sftpHist, sftpFwd, sftpCursor, setSftpCursorName, sftpEditPath, sftpFilter, sftpShowHidden,
   sftpSaveAs, sftpSort, sftpShown, sftpListW, byPathOpen, downloadPath,
@@ -116,7 +117,7 @@ export function FilesPanel({
   return (
           <div className="section sftp-browser" ref={sftpWrapRef}>
             <h4>{t("远程文件")}</h4>
-            {sid && !connected && (
+            {sid && !connected && !recoveryShown && (
               <div className="notice-bar err" role="status" data-testid="sftp-disconnected">
                 {t("会话已断开——下面是断开前加载的目录快照；重连后再刷新或操作。")}
               </div>
@@ -125,7 +126,7 @@ export function FilesPanel({
               <div className="side-quiet">{t("连接会话后可浏览远端目录；文件拖进窗口即上传到正在浏览的目录。")}</div>
             ) : (
               <>
-                <div className="row sftp-nav">
+                <fieldset className="row sftp-nav" disabled={!connected}>
                   <button className="ghost" data-tool-hint={t("返回上一位置")} aria-label={t("返回")} disabled={!sftpHist.length || sftpLoading}
                     onClick={() => void sftpGoBack()}><IconChevronLeft size={13} /></button>
                   <button className="ghost" data-tool-hint="" aria-label={t("前进")} disabled={!sftpFwd.length || sftpLoading}
@@ -159,8 +160,8 @@ export function FilesPanel({
                     data-testid="sftp-by-path-btn" aria-pressed={byPathOpen}
                     onClick={() => setByPathOpen(!byPathOpen)}
                   ><IconDownload size={13} /></button>
-                </div>
-                <div className="sftp-address">
+                </fieldset>
+                <div className="sftp-address" inert={!connected}>
                 {sftpEditPath ? (
                   <div className="row sftp-path">
                     <input
@@ -244,7 +245,7 @@ export function FilesPanel({
                   ))}
                 </div>
                 {byPathOpen && (
-                  <div className="row xfer-input">
+                  <div className="row xfer-input" inert={!connected}>
                     <input
                       placeholder={t("下载远端文件（绝对路径，回车或点「下载」）")}
                       value={downloadPath}
@@ -317,7 +318,7 @@ export function FilesPanel({
                         </span>
                         {!e.is_dir && (
                           <button
-                            className="ghost sftp-dl"
+                            className="ghost sftp-dl" disabled={!connected}
                             aria-label={t("下载") + " " + e.name}
                             title={t("下载（存上次下载目录，首次为「下载」文件夹；开「另存为」或菜单「另存为…」可选位置）")}
                             onClick={(ev) => { ev.stopPropagation(); void downloadRemote(joinPath(sftpPath, e.name)); }}
@@ -334,7 +335,7 @@ export function FilesPanel({
                       {t("已选 {0} 项", sftpSel.size)}
                       {hiddenSelected > 0 && <span className="sftp-hidden-count">{t("其中 {0} 项未显示", hiddenSelected)}</span>}
                     </span>
-                    <button className="ghost" data-testid="sftp-sel-download" disabled={sftpLoading}
+                    <button className="ghost" data-testid="sftp-sel-download" disabled={!connected || sftpLoading}
                       onClick={() => void sftpDownloadSelected()}
                     ><IconDownload size={12} /> {t("下载所选")}</button>
                     <button className="ghost" title={t("清除选择")} aria-label={t("清除选择")}

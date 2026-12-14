@@ -13,6 +13,7 @@ export interface StreamConsoleProps {
   session: SessionInfo;
   username?: string;
   contextBar?: React.ReactNode;
+  recovery?: React.ReactNode;
   blocks: BlockInfo[];
   cwd: string | null;
   isAltScreen: boolean;
@@ -40,7 +41,7 @@ export function StreamConsole({
   drafts,
   onPasteLive,
   session,
-  username, contextBar,
+  username, contextBar, recovery,
   blocks,
   cwd,
   isAltScreen,
@@ -125,7 +126,8 @@ export function StreamConsole({
       aria-label={t("流式命令终端")}
     >
       {contextBar}
-      <div ref={listRef} className="sc-feed">
+      {recovery}
+      <div ref={listRef} className="sc-feed" data-pinned={atBottom}>
         <div className="sc-feed-inner">
           {resumeReport && (
             <div
@@ -188,6 +190,7 @@ export function StreamConsole({
       )}
 
       <CommandComposer
+        inert={inert}
         sessionId={session.id}
         drafts={drafts}
         onPasteLive={onPasteLive}

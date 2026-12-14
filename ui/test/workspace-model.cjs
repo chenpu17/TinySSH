@@ -27,6 +27,7 @@ const { planSceneRestore, planWorkspaceRestore, planPanelCount } = load("workspa
 const { planLiveRehydrate } = load("workspace/rehydrate.ts");
 const { adoptTabEntity, createTabState, deriveTabEntries, displayTabEntries, flattenTabOrder, forgetTabEntity, reconcileTabEntities, seedTabOrder, setTabCollapsed, syncTabEntities, tabEntityOf, tabEntityOfSid, tabShortLabel } = load("workspace/tab-state.ts");
 const { mapLayoutKeys } = load("workspace/view-state.ts");
+const { hostTabs, hostMember, recordVisit, recentSession } = load("workspace/host-tabs.ts");
 
 let failed = 0;
 let passed = 0;
@@ -41,6 +42,23 @@ const ok = (name, cond, detail = "") => {
   console.log(`${cond ? "PASS" : "FAIL"}  ${name}${cond ? "" : `  ${detail}`}`);
   if (cond) passed++; else failed++;
 };
+
+{
+  const a = { id: "a", host_id: "A", state: "Disconnected" };
+  const b = { id: "b", host_id: "B", state: "Connected" };
+  const c = { id: "c", host_id: "A", state: "Connected" };
+  const group = { kind: "group", tabId: "ab", members: [a,b] };
+  const entries = [group, { kind: "session", session: c, tabId: "other" }];
+  eq("按主机投影：跨主机组两侧各一份入口", [hostTabs(entries, "A").length, hostTabs(entries, "B").length], [2, 1]);
+  eq("全局原序不变", hostTabs(entries, null).map(e => e.tabId), ["ab","other"]);
+  eq("选择 B 不会命中上次聚焦的 A 格", hostMember(group, "B", "a"), "b");
+  eq("尚未访问过优先选在线会话", recentSession(entries, "A", []).id, "c");
+  const visits = recordVisit([{host:"A", tab:"other", sid:"c"}], {host:"A", tab:"ab", sid:"a"});
+  eq("最近主动使用的断线标签仍可找到", recentSession(entries, "A", visits).id, "a");
+  eq("排除正在关闭的会话", recentSession(entries, "A", visits, "a").id, "c");
+  eq("关掉最后一个标签不跨主机", recentSession(entries, "B", visits, "b"), undefined);
+  eq("旧连接 ID 失效后通过稳定标签找回", recentSession(entries, "A", [{host:"A",tab:"ab",sid:"old"}]).id, "a");
+}
 
 // ── 夹具 ──────────────────────────────────────────────────────────────────
 const panel = (hostId, extra = {}) => ({

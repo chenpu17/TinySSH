@@ -80,6 +80,9 @@
   overflow-y: auto;
   padding: 18px 20px 12px;
 }
+/* 贴底由 ResizeObserver 管理。浏览器同时锚定首个可见行会在提示条出现时
+   抢先触发 scroll，误判为用户上翻。阅读历史时仍使用原生锚定。 */
+.sc-feed[data-pinned="true"] { overflow-anchor: none; }
 
 .sc-feed-inner {
   max-width: 960px;

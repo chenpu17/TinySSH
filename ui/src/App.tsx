@@ -81,6 +81,7 @@ import { PersistentInstallCard } from "./console/PersistentInstallCard";
 import { isTurnRunning } from "./console/types";
 import { useSessionConsole } from "./console/useSessionConsole";
 import { useTabOverflow } from "./workspace/useTabOverflow";
+import { hostTabs, hostMember, readVisits, recentSession, recordVisit, sessionNumbers } from "./workspace/host-tabs";
 import { isMonitorPaused, setMonitorPaused as setStoreMonitorPaused, setMonEnabled, syncMonitorTargets } from "./monitor-store";
 import {
   IconSliders, IconPlus, IconX, IconChevronUp, IconChevronDown,
@@ -190,7 +191,7 @@ export default function App() {
     tagLabel: HTMLSpanElement; zoomBtn: HTMLButtonElement; detachBtn: HTMLButtonElement;
     splitMaxBtn: HTMLButtonElement; splitSwapBtn: HTMLButtonElement; splitExitBtn: HTMLButtonElement;
     scrim: HTMLDivElement; scrimState: HTMLElement; scrimHint: HTMLElement;
-    scrimReconnect: HTMLButtonElement;
+    scrimReconnect: HTMLButtonElement; scrimStop: HTMLButtonElement; scrimExit: HTMLButtonElement;
     feed: OutputFeed | null; webgl: WebglAddon | null; liga: LigaturesAddon | null;
   }>>(new Map());
   // tmux 面板（一标签多 tmux 会话）：格子 xterm 实例表，键 = `${sid}:${paneId}`。
@@ -205,7 +206,7 @@ export default function App() {
   // 会把连接窗一起冻住；Android 13+ 后台发起的权限请求也可能根本不弹）。
   const keepalivePermAskedRef = useRef(false);
   // 分屏窗格遮罩的「重连」动作经 ref 取最新实现（makeTerm 早于 reconnectSession 声明）。
-  const paneReconnectRef = useRef<(s: SessionInfo) => void>(() => {});
+  const paneReconnectRef = useRef<(s: SessionInfo, action: "stop" | "retry") => void>(() => {});
   // 后台掉线 toast 的动作：切到该会话（attachSession 晚于 applyStateEvent 声明）。
   const attachSessionRef = useRef<(id: string) => Promise<void>>(async () => {});
   // 全终端重画出口（字形图集自愈）：实现挂在字形自愈 effect 里；原生全屏
@@ -272,20 +273,35 @@ export default function App() {
   const tmuxPrefsRef = useRef<TmuxPrefs>({ auto: new Set(), declined: {} });
   const [sid, setSid] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [hosts, setHosts] = useState<Host[]>([]);
+  const current = sessions.find((x) => x.id === sid);
+  const sessionOnline = !current || current.state === "Connected" || current.state === "Reconfirming";
   const sessionsRef = useRef<SessionInfo[]>([]);
-  useEffect(() => { sessionsRef.current = sessions; applyPanesRef.current(); }, [sessions]);
-  // R26（§6.4）：自动重连进行计数（session-state 事件驱动；null=无自动重连在途）
-  const [autoReconn, setAutoReconn] = useState<{ sid: string; attempt: number; max: number } | null>(null);
+  // 多台主机同时离线时，各会话独立推进重试次数。
+  const [retries, setRetries] = useState(new Map<string, { sid: string; attempt: number; max: number }>());
+  const [manualRetries, setManualRetries] = useState<ReadonlySet<string>>(new Set());
+  const reconnectInFlightRef = useRef(new Set<string>());
+  const retriesRef = useRef(retries);
+  useEffect(() => {
+    sessionsRef.current = sessions;
+    retriesRef.current = retries;
+    applyPanesRef.current();
+  }, [sessions, retries, manualRetries]);
   // 事件应用：会话状态即时更新（免 3s 轮询盲窗）+ 重连计数推进；
   // 终态（Reconfirming/Disconnected/Connected/Closed）清除本会话在途计数
   const applyStateEvent = useCallback((ev: SessionStateEvent) => {
     const prev = sessionsRef.current.find((x) => x.id === ev.session_id);
     setSessions((cur) => carrySessionsSnapAt(cur, applyTabOrder(cur.map((s) => (s.id === ev.session_id ? { ...s, state: ev.state } : s)))));
-    setAutoReconn((cur) => {
+    setRetries((cur) => {
       if (ev.state === "Reconnecting") {
-        return { sid: ev.session_id, attempt: ev.attempt ?? 0, max: ev.max_attempts ?? 3 };
+        return new Map(cur).set(ev.session_id, {
+          sid: ev.session_id, attempt: ev.attempt ?? 0, max: ev.max_attempts ?? 3,
+        });
       }
-      return cur?.sid === ev.session_id ? null : cur;
+      if (!cur.has(ev.session_id)) return cur;
+      const next = new Map(cur);
+      next.delete(ev.session_id);
+      return next;
     });
     // #58/KI-098：断连杀掉的 tmux/Claude Code 不走 DECRST 退出路径（OSC 133 兜底
     // 又依赖远端 shell 集成），恢复连接后 1000/1006 上报协议仍挂着——触摸板点击/
@@ -412,6 +428,18 @@ export default function App() {
   );
   // 标签条条目：由标签实体表 × 会话/分屏组拼出。渲染期先把实体表对齐到现场（新会话
   // 补实体、关掉的删掉），再按实体顺序出条目——实体表是标签身份与顺序的唯一真源。
+  const wideDesktop = useDesktopLayout();
+  const [hostLayout, setHostLayout] = useState(() => {
+    try { return localStorage.getItem("ui.hostTabs") === "1"; } catch { return false; }
+  });
+  const [selectedHost, setSelectedHost] = useState<string | null>(null);
+  const [visits] = useState(readVisits);
+  const visitsRef = useRef(visits);
+  const byHost = wideDesktop && !isMobilePlatform() && hostLayout;
+  const workspaceHost = byHost ? hosts.find(h => h.id === (current?.host_id ?? selectedHost)) : undefined;
+  const scopeId = byHost ? current?.host_id ?? workspaceHost?.id ?? null : null;
+  const scopeRef = useRef(scopeId);
+  useLayoutEffect(() => { scopeRef.current = scopeId; }, [scopeId]);
   // 收纳（collapsed）挂在实体上是 ref 态：切换后靠这个序号触发重算与重渲染。
   const [tabCollapseRev, setTabCollapseRev] = useState(0);
   const tabEntries = useMemo(() => {
@@ -420,8 +448,22 @@ export default function App() {
   }, [sessions, splitGroups, tabCollapseRev]);
   // 显示序：未收纳保持原序在前，已收纳保持原序在后（同一行标签条，稳定分区）。
   // 快捷切换/⌘1-9 也按这个序——提示里的序号与眼睛看到的一致。
-  const barEntries = useMemo(() => displayTabEntries(tabEntries), [tabEntries]);
-  const collapsedCount = useMemo(() => tabEntries.filter((e) => e.collapsed).length, [tabEntries]);
+  const barEntries = useMemo(() => byHost && !scopeId ? [] :
+    displayTabEntries(hostTabs(tabEntries, scopeId)), [tabEntries, scopeId, byHost]);
+  const entryTarget = (e: TabEntry) =>
+    hostMember(e, scopeId, entryFocusSid(e, viewStateRef.current.groupFocus));
+  const activeTabId = sid ? tabEntityOfSid(tabStateRef.current, sid)?.id : undefined;
+  useLayoutEffect(() => {
+    if (!scopeId || !activeTabId || !sid) return;
+    setSelectedHost(scopeId);
+    visitsRef.current = recordVisit(visitsRef.current, { host: scopeId, tab: activeTabId, sid });
+    // 仅持久化主机与标签身份，运行期连接 ID 和输入都不写入。
+    try {
+      localStorage.setItem("ui.hostTabVisits", JSON.stringify(visitsRef.current.map(({ host, tab }) => ({ host, tab }))));
+    } catch { /* 隐私模式只在本窗口内记忆 */ }
+  }, [scopeId, activeTabId, sid]);
+  const visibleIds = useMemo(() => new Set(barEntries.map(e => e.tabId)), [barEntries]);
+  const collapsedCount = barEntries.filter(e => e.collapsed).length;
   // 标签活跃度的节拍定时器要读最新条目（terminal/activity.ts 的 tick）：渲染期同步，免得为它再开一条依赖链
   tabStateRef.current.entries = tabEntries;
   // 切到某组时，方向选择器跟随该组自己的方向（各组独立旋转）；改名编辑态只属于
@@ -472,7 +514,7 @@ export default function App() {
   const [tabNames, setTabNames] = useState<Record<string, string>>({});
   tabStateRef.current.names = tabNames;
   const { tabbarRef, tabScroll, measureTabbar, scrollTabs } =
-    useTabOverflow(sid, tabCollapseRev, sessions.length, tabNames);
+    useTabOverflow(sid, tabCollapseRev, barEntries.length, tabNames, scopeId);
   // 文件传输（T20）：卡片列表驱动 UI；核心完成即写审计（payload 带 transfer id），
   // UI 轮询审计把 running 卡对账成 done/failed/cancelled
   const [transfers, setTransfers] = useState<TransferCard[]>([]);
@@ -942,12 +984,12 @@ export default function App() {
   // 全部展开（分隔钮 / 右键菜单）：一次动作一条 toast，不逐张撤销
   const expandAllCollapsedTabs = useCallback(() => {
     let n = 0;
-    for (const e of tabStateRef.current.tabs) if (e.collapsed) { e.collapsed = false; n++; }
+    for (const e of tabStateRef.current.tabs) if (e.collapsed && visibleIds.has(e.id)) { e.collapsed = false; n++; }
     if (!n) return;
     wsArmRef.current();
     setTabCollapseRev((v) => v + 1);
     pushToast("info", t("已展开 {0} 个收纳标签", n));
-  }, [pushToast]);
+  }, [pushToast, visibleIds]);
   // 「收纳其余」：当前活动标签保持展开，其余全部缩短排到右侧
   const collapseOtherTabs = useCallback(() => {
     const st = tabStateRef.current;
@@ -955,6 +997,7 @@ export default function App() {
     let n = 0; // 本次新收纳的标签数（toast 用）
     let changed = 0; // 实体实际变化的数量（提交用）
     for (const e of st.tabs) {
+      if (!visibleIds.has(e.id)) continue;
       const active = e.kind === "session"
         ? e.ref === cur
         : !!st.groups.find((g) => g.id === e.ref && (g.main === cur || g.second === cur));
@@ -971,7 +1014,7 @@ export default function App() {
     wsArmRef.current();
     setTabCollapseRev((v) => v + 1);
     if (n) pushToast("info", t("已收纳其余 {0} 个标签——点右侧分隔钮可全部展开", n));
-  }, [pushToast]);
+  }, [pushToast, visibleIds]);
   // 分屏组重命名提交（键盘契约与标签重命名同款）：清空提交=退回自动命名。
   // gid 从 ref 取（编辑期间切换/解散组时 ref 会被清空，提交变成 no-op）。
   // 改名从最大化态发起时，胶囊所在的分割条被撤下——先临时还原两格，结束
@@ -1133,7 +1176,6 @@ export default function App() {
   const splitHintDismissedRef = useRef(false);
   // 远程 OSC 0/2 标题（T16）：按会话记录，显示在终端头部
   const [oscTitles, setOscTitles] = useState<Record<string, string>>({});
-  const [hosts, setHosts] = useState<Host[]>([]);
   const [hostsLoaded, setHostsLoaded] = useState(false);
   // list_hosts 最近一次失败（与 hostsLoaded 分开：失败也撤骨架，但主机栏给的是
   // 错误态 + 重试，而不是「还没有主机」的空态）
@@ -2544,10 +2586,16 @@ export default function App() {
     scrim.dataset.state = "Connected";
     const scrimState = document.createElement("b");
     scrimState.className = "pane-scrim-state";
+    scrimState.setAttribute("role", "status");
     const scrimHint = document.createElement("span");
     scrimHint.className = "pane-scrim-hint";
     const scrimActions = document.createElement("div");
     scrimActions.className = "pane-scrim-actions";
+    // 操作另一格的连接时，键盘输入仍应留在原窗格。
+    scrimActions.addEventListener("mousedown", (ev) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+    });
     const scrimReconnect = document.createElement("button");
     scrimReconnect.type = "button";
     scrimReconnect.setAttribute("data-testid", "pane-scrim-reconnect");
@@ -2555,7 +2603,17 @@ export default function App() {
     scrimReconnect.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const s = sessionsRef.current.find((x) => x.id === sessionSid);
-      if (s) paneReconnectRef.current(s);
+      if (s) paneReconnectRef.current(s, "retry");
+    });
+    // 两个独立按钮，按下时自动重试恰好结束也不会把松开误作手动重连。
+    const scrimStop = document.createElement("button");
+    scrimStop.type = "button";
+    scrimStop.className = "ghost";
+    scrimStop.setAttribute("data-testid", "pane-scrim-stop");
+    scrimStop.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const s = sessionsRef.current.find((x) => x.id === sessionSid);
+      if (s) paneReconnectRef.current(s, "stop");
     });
     const scrimExit = document.createElement("button");
     scrimExit.type = "button";
@@ -2566,8 +2624,11 @@ export default function App() {
       ev.stopPropagation();
       splitPaneActionRef.current.exit(sessionSid);
     });
-    scrimActions.append(scrimReconnect, scrimExit);
-    scrim.append(scrimState, scrimHint, scrimActions);
+    scrimActions.append(scrimReconnect, scrimStop, scrimExit);
+    const scrimCard = document.createElement("div");
+    scrimCard.className = "pane-scrim-card";
+    scrimCard.append(scrimState, scrimHint, scrimActions);
+    scrim.append(scrimCard);
     el.appendChild(scrim);
     // allowProposedApi：SearchAddon（registerDecoration，⌘F 高亮计数）、
     // WebLinksAddon（registerLinkProvider）与 linkHandler（OSC 8 激活）均为 proposed API
@@ -2959,7 +3020,7 @@ export default function App() {
     return {
       term, el, search: searchAddon, tag, tagLabel, zoomBtn, detachBtn,
       splitMaxBtn, splitSwapBtn, splitExitBtn,
-      scrim, scrimState, scrimHint, scrimReconnect,
+      scrim, scrimState, scrimHint, scrimReconnect, scrimStop, scrimExit,
       feed: null as OutputFeed | null, webgl, liga,
     };
   }, []);
@@ -5078,7 +5139,13 @@ export default function App() {
     const legacy = legacySessionsOf(next.tabs);
     const write: Promise<void> = wsWriteChain.current
       .then(() => invoke("get_workspace"))
-      .then((ws) => invoke("set_workspace", { ws: { ...ws, tabs: next, sessions: { last: legacy.last, panes: legacy.panes } } }))
+      .then((ws) => {
+        // 恢复收尾与延迟布局保存可能采集到同一份结构，避免只更新 saved_at。
+        const sessions = { last: legacy.last, panes: legacy.panes };
+        if (ws.tabs?.v === next.v && sameTabs(ws.tabs, next) &&
+          JSON.stringify(ws.sessions) === JSON.stringify(sessions)) return;
+        return invoke("set_workspace", { ws: { ...ws, tabs: next, sessions } });
+      })
       .then(() => { setWsArchive((cur) => (sameTabs(cur, next) ? cur : next)); })
       .catch(() => {});
     wsWriteChain.current = write;
@@ -5908,14 +5975,13 @@ export default function App() {
       case "tab-switch": {
         // 一组一标签：⌘1-9 按可见标签（组=一格）跳转，组标签落到上次焦点成员。
         // 收纳后的短胶囊排在右侧：序号按显示序，与提示里的「⌘N」一致
-        const entries = displayTabEntries(deriveTabEntries(sessionsRef.current, tabStateRef.current.groups, tabStateRef.current.tabs));
-        const e = entries[a.index];
+        const e = barEntries[a.index];
         if (!e) return false;
-        void attachSession(entryFocusSid(e, viewStateRef.current.groupFocus)).catch((er) => pushToast("err", errMsg(er)));
+        void attachSession(entryTarget(e)).catch((er) => pushToast("err", errMsg(er)));
         return true;
       }
       case "tab-cycle": {
-        const entries = displayTabEntries(deriveTabEntries(sessionsRef.current, tabStateRef.current.groups, tabStateRef.current.tabs));
+        const entries = barEntries;
         if (!entries.length) return false;
         const cur = sidRef.current;
         let i0 = entries.findIndex((e) => (e.kind === "group"
@@ -5923,7 +5989,7 @@ export default function App() {
           : e.session.id === cur));
         if (i0 < 0) i0 = 0;
         const e = entries[(i0 + a.dir + entries.length) % entries.length];
-        void attachSession(entryFocusSid(e, viewStateRef.current.groupFocus)).catch((er) => pushToast("err", errMsg(er)));
+        void attachSession(entryTarget(e)).catch((er) => pushToast("err", errMsg(er)));
         return true;
       }
       case "tab-close": {
@@ -5935,6 +6001,10 @@ export default function App() {
         return true;
       }
       case "tab-new": {
+        if (workspaceHost) {
+          if (!connectingIds.has(workspaceHost.id)) void createSession(workspaceHost);
+          return true;
+        }
         // 直键 Ctrl+T（UX 六轮）：镜像工具栏「新建连接」按钮。表单已改居中对话框
         // （用户反馈二轮）——主机栏不必展开、专注模式也不必退出（mask 可盖全屏）
         setShowAddHost(true);
@@ -6049,26 +6119,27 @@ export default function App() {
     const clsSecond = stacked ? "pane-bottom" : "pane-right";
     // 每格遮罩按自身状态刷新：Reconfirming 仍可操作（不断言断开），其余非 Connected
     // 态蒙住本格；非聚焦格同样有，且只盖本格——不压暗另一格。
-    const syncPaneScrim = (e: {
-      el: HTMLDivElement; scrim: HTMLDivElement; scrimState: HTMLElement;
-      scrimHint: HTMLElement; scrimReconnect: HTMLButtonElement;
-    }, st: string | undefined, inPane: boolean) => {
-      const state = st ?? "Disconnected";
+    const syncPaneScrim = (e: NonNullable<ReturnType<typeof termsRef.current.get>>, session: SessionInfo | undefined, inPane: boolean) => {
+      const state = session?.state ?? "Disconnected";
       // 只有当前分屏槽位里的窗格才带 pane-dead：退出分屏后该会话回到单窗格，
       // 断线提示交还全局 .dead-overlay，别把陈旧标记留在 DOM 上
       e.el.classList.toggle("pane-dead", inPane && state !== "Connected" && state !== "Reconfirming");
       if (e.scrim.dataset.state !== state) e.scrim.dataset.state = state;
-      const label = stateLabel(state).text;
+      if (!inPane || state === "Connected" || state === "Reconfirming") return;
+      const manual = !!session && reconnectInFlightRef.current.has(session.id);
+      const auto = !manual && (state === "Degraded" || state === "Reconnecting");
+      const retry = auto && session ? retriesRef.current.get(session.id) : undefined;
+      const label = manual ? t("正在手动重连") : auto ? t("正在自动重连") +
+        (retry && retry.attempt > 0 ? ` · ${retry.attempt} / ${retry.max}` : "") : stateLabel(state).text;
       if (e.scrimState.textContent !== label) e.scrimState.textContent = label;
-      const hint = state === "Reconnecting"
-        ? t("正在重建连接；键入已拦截")
-        : state === "Degraded"
-          ? t("连接中断，正在自动重连；键入已拦截")
-          : t("此窗格已断开；另一格不受影响");
+      const hint = auto || manual ? t("正在重建连接；键入已拦截") : t("此窗格已断开；另一格不受影响");
       if (e.scrimHint.textContent !== hint) e.scrimHint.textContent = hint;
-      const reconnectingNow = state === "Reconnecting";
-      if (e.scrimReconnect.disabled !== reconnectingNow) e.scrimReconnect.disabled = reconnectingNow;
-      const btnLabel = reconnectingNow ? t("重连中…") : t("重连");
+      e.scrimStop.hidden = !auto;
+      e.scrimReconnect.hidden = auto;
+      e.scrimReconnect.disabled = manual || !session || state !== "Disconnected";
+      const btnLabel = manual ? t("重连中…") : session?.persistent ? t("立即接回") : t("重连");
+      if (e.scrimExit.textContent !== t("退出分屏")) e.scrimExit.textContent = t("退出分屏");
+      if (e.scrimStop.textContent !== t("停止重试")) e.scrimStop.textContent = t("停止重试");
       if (e.scrimReconnect.textContent !== btnLabel) e.scrimReconnect.textContent = btnLabel;
     };
     for (const [s, e] of termsRef.current) {
@@ -6076,7 +6147,7 @@ export default function App() {
         "pane-focused", "pane-hidden", "pane-max");
       const ss = sessionsRef.current.find((x) => x.id === s);
       const slot = sp && !degraded ? slotOf(sp, s) : null;
-      syncPaneScrim(e, ss?.state, !!slot);
+      syncPaneScrim(e, ss, !!slot);
       if (sp && !degraded) {
         if (slot) {
           e.el.classList.add(slot === "main" ? clsMain : clsSecond);
@@ -6381,7 +6452,7 @@ export default function App() {
     // rev-r21 M1：attach 亦属用户导航（标签点击/完成落定共用入口）——推进焦点代际。
     // createSession 完成检查先于调用本函数，此处推进只影响后续完成者（并发双完成
     // 第二个自动转后台 toast，更合 §6.3）
-    focusGenRef.current++;
+    const navigation = ++focusGenRef.current;
     if (!termRef.current) return;
     const fresh = await ensureSessionTerm(newSid);
     // WebView reload 回填分屏组时，首次 attach 只带旧活动成员；另一格仍只有
@@ -6398,6 +6469,7 @@ export default function App() {
     }
     // 每标签独立分屏：点标签只切「当前显示哪一组」，绝不替换任何窗格；
     // 目标会话属于哪组就显示哪组，不属于任何组就显示单窗格。
+    if (navigation !== focusGenRef.current) return;
     focusSession(newSid);
     fitTerminal();
     // R3-C-1：checkpoint 按核心网格写入（预对齐量的是接入前 #term——欢迎页下无
@@ -6460,8 +6532,9 @@ export default function App() {
   attachSessionRef.current = attachSession;
 
   // 无激活会话：隐藏所有会话终端（实例保留，点击左侧会话即恢复），显示欢迎页
-  const detach = useCallback(() => {
-    commitSplitGroups([]);
+  const detach = useCallback((keepGroups = false) => {
+    if (!keepGroups) commitSplitGroups([]);
+    focusGenRef.current++;
     setGroupRenaming(null);
     setGroupRenamingGid(null);
     groupRenamingGidRef.current = null;
@@ -6475,6 +6548,20 @@ export default function App() {
         "pane-focused", "pane-hidden", "pane-max");
     }
   }, [commitSplitGroups]);
+
+  const openHost = (host: Host) => {
+    setRightPanel(null);
+    const target = recentSession(tabEntries, host.id, visitsRef.current);
+    if (target) {
+      void attachSession(target.id).catch(e => pushToast("err", errMsg(e)));
+    } else {
+      detach(true);
+      setSelectedHost(host.id);
+      setSplitMenu(false);
+      setSearchOpen(false);
+      setTermMenu(null);
+    }
+  };
 
   // 进入/调整分屏：把 target 放到副 pane（主 pane 与焦点不动）。dir 缺省沿用记住的
   // 上次方向（splitDirRef）。活动会话已有组时：target 是成员=同向 no-op/异向旋转；
@@ -6727,6 +6814,19 @@ export default function App() {
     }
   };
 
+  // 用户关闭和后台回收走同一条主机内回退路径。最后一个标签关闭时，
+  // 不把键盘交给其他主机，也不解散与当前主机无关的分屏。
+  const restoreHostAfterClose = useCallback((id: string) => {
+    const hostId = scopeRef.current;
+    if (!hostId || sidRef.current !== id) return false;
+    const next = recentSession(tabStateRef.current.entries, hostId, visitsRef.current, id);
+    detach(true);
+    setSelectedHost(hostId);
+    if (next) void attachSessionRef.current(next.id).catch(e => pushToast("err", errMsg(e)));
+    else setRightPanel(null);
+    return true;
+  }, [detach, pushToast]);
+
   // 关闭会话（标签 ×/⌘W/工具菜单共用，§6.4 统一「关闭会话」语义）：核心确认关闭
   // 后才 dispose；失败保留标签、画面与重试入口（§337）
   const disconnectSid = useCallback(async (id: string) => {
@@ -6764,7 +6864,7 @@ export default function App() {
         groupRenamingGidRef.current = null;
       }
       dissolveGroup(g.id);
-      if (sidRef.current === id) {
+      if (sidRef.current === id && !restoreHostAfterClose(id)) {
         const survivor = g.main === id ? g.second : g.main;
         if (termsRef.current.has(survivor)) {
           // 走 focusSession 的统一激活语义（重估退化态、applyPanes、恢复子窗口记忆）：
@@ -6775,7 +6875,7 @@ export default function App() {
           detach();
         }
       }
-    } else if (sidRef.current === id) {
+    } else if (sidRef.current === id && !restoreHostAfterClose(id)) {
       // 关的是焦点会话：激活右侧邻居、没有再找左侧（浏览器标签页惯例；六轮 D6-2
       // 此前恒落数组首个有 term 的=关中/右标签都跳最左）。termsRef 门控保留
       // （从未接入的标签没有实例，不算「还开着的会话」）。
@@ -6805,7 +6905,7 @@ export default function App() {
     if (refocus && sidRef.current) requestAnimationFrame(() => focusTermFor(sidRef.current!));
     refreshLists();
   }, [detach, applyPanes, fitTerminal, refreshLists, focusTermFor,
-    groupOf, dissolveGroup, focusSession]);
+    groupOf, dissolveGroup, focusSession, restoreHostAfterClose]);
 
   // 稳定轮：termsRef 对账——会话从后端消失（Agent 经 MCP close_session 等 UI 外
   // 关闭路径）时标签随 3s 轮询消失，但 xterm/WebGL 上下文/订阅/DOM 无人释放
@@ -6839,7 +6939,7 @@ export default function App() {
       groupRenamingGidRef.current = null;
     }
     pruneGroups(deadSet);
-    if (sidRef.current && deadSet.has(sidRef.current)) {
+    if (sidRef.current && deadSet.has(sidRef.current) && !restoreHostAfterClose(sidRef.current)) {
       const nextId = survivor && termsRef.current.has(survivor)
         ? survivor
         : sessionsRef.current.find((s) => !deadSet.has(s.id) && termsRef.current.has(s.id))?.id;
@@ -6850,7 +6950,7 @@ export default function App() {
     }
     applyPanes();
     fitTerminal();
-  }, [sessions, sessionIdent, detach, applyPanes, fitTerminal, focusSession, pruneGroups]);
+  }, [sessions, sessionIdent, detach, applyPanes, fitTerminal, focusSession, pruneGroups, restoreHostAfterClose]);
 
   // 危险动作确认（P1-5/P1-4）：断开活会话、删除主机都先过弹层；死会话直接关（无需确认）
   const [confirm, setConfirm] = useState<
@@ -7764,18 +7864,21 @@ export default function App() {
     sftpListRef.current?.focus({ preventScroll: true });
   }, [sftpShown]);
   const sftpActivate = useCallback((e: DirEntryS, at?: { x: number; y: number }) => {
+    if (!sessionOnline) return;
     // Enter/双击激活：目录进入、链接探明（R30 语义）、文件弹可用动作（不直接执行 §350）
     if (e.is_dir) void navigateTo(joinPath(sftpPathRef.current, e.name));
     else if (e.kind === "symlink") void openSymlink(e);
     else if (at) setSftpMenu({ name: e.name, x: at.x, y: at.y, isDir: e.is_dir, kind: e.kind });
-  }, [navigateTo, openSymlink]);
+  }, [navigateTo, openSymlink, sessionOnline]);
   // #29：右键任意条目开同一动作菜单（含目录——重命名/删除对目录同样可用）。
   // 双击语义不变（目录进入/链接探明/文件弹菜单），右键只是多一条入口。
   const sftpContextMenu = useCallback((e: DirEntryS, ev: React.MouseEvent | React.PointerEvent) => {
     ev.preventDefault();
     ev.stopPropagation();
+    if (!sessionOnline) return;
     setSftpMenu({ name: e.name, x: ev.clientX, y: ev.clientY, isDir: e.is_dir, kind: e.kind });
-  }, []);
+  }, [sessionOnline]);
+  useEffect(() => { if (!sessionOnline) setSftpMenu(null); }, [sessionOnline]);
   const sftpDownloadSelected = useCallback(async () => {
     const s = sidRef.current;
     if (!s || !sftpEntries || sftpSel.size === 0) return;
@@ -8828,10 +8931,10 @@ export default function App() {
   };
 
   // 断线会话一键重连：核心重建传输 + 重启泵 + 重注入；UI 订阅不变，输出自动恢复
-  const [reconnecting, setReconnecting] = useState<string | null>(null);
+  const reconnecting = sid && manualRetries.has(sid) ? sid : null;
+  const autoReconn = sid && !reconnecting ? retries.get(sid) : undefined;
   // 重连在途去重：右键菜单/标签列表/横幅可能在同一拍各发一次，核心对第二次返回
   // 「重连已在进行中」——UI 把它当失败弹红条，用户看到的是一次成功 + 一次假失败。
-  const reconnectInFlightRef = useRef<Set<string>>(new Set());
   // R26（§6.4「可停止重试」）：核心旗标 ≤250ms 生效落 Disconnected；失败如实提示
   const stopRetry = async (s: SessionInfo) => {
     try {
@@ -8844,18 +8947,27 @@ export default function App() {
     if (reconnectInFlightRef.current.has(s.id)) return;
     reconnectInFlightRef.current.add(s.id);
     const gen0 = focusGenRef.current; // §6.3：重连完成不抢走用户期间转移的焦点
-    setReconnecting(s.id);
+    const origin = sidRef.current;
+    setManualRetries(new Set(reconnectInFlightRef.current));
+    if (origin && origin !== s.id) {
+      requestAnimationFrame(() => {
+        if (sidRef.current !== origin || focusGenRef.current !== gen0 || document.activeElement !== document.body) return;
+        const composer = document.querySelector<HTMLTextAreaElement>(".sc-composer-input");
+        if (composer) composer.focus({ preventScroll: true });
+        else focusTermForRef.current(origin);
+      });
+    }
     try {
       await invoke("reconnect_session", { sid: s.id });
       await refreshLists();
       const gatesBusy = hostKeyQueueRef.current.some((x) => x.host_id !== s.host_id)
         || authPromptQueueRef.current.some((x) => x.host_id !== s.host_id);
-      if (focusGenRef.current === gen0 && !document.hidden && document.hasFocus() && !gatesBusy) {
+      // 从列表、右键或另一窗格重连，只修复连接，不把输入切到后台主机。
+      if (!rightPanelRef.current && (!origin || origin === s.id) && sidRef.current === origin && focusGenRef.current === gen0
+        && !document.hidden && document.hasFocus() && !gatesBusy) {
         await attachSession(s.id);
-        pushToast("ok", t("已重连 {0}", s.host_name));
-      } else {
-        pushToast("ok", t("已重连 {0}——点击标签进入", s.host_name));
       }
+      pushToast("ok", t("已重连 {0}", s.host_name));
       // tmux 联动：勾了「下次自动」的主机，手动重连成功即静默恢复现场（确定性
       // 路径——demo 域 300ms 轮询会让事件钩子的 prev 判定错过窗口；真实域泵自动
       // 重连由 applyStateEvent 的事件钩子覆盖）。延迟 1.2s 等重注入/启动命令落定。
@@ -8870,12 +8982,16 @@ export default function App() {
       setConnError({ title: t("重连 {0} 失败", s.host_name), detail: friendlyError(e) });
     } finally {
       reconnectInFlightRef.current.delete(s.id);
-      setReconnecting(null);
+      setManualRetries(new Set(reconnectInFlightRef.current));
     }
   };
 
   // 分屏窗格遮罩的「重连」按钮复用它（同一去重/错误提示路径，不新建重复会话）
-  paneReconnectRef.current = (s) => { void reconnectSession(s); };
+  paneReconnectRef.current = (s, action) => {
+    if (reconnectInFlightRef.current.has(s.id)) return;
+    if (action === "retry" && s.state === "Disconnected") void reconnectSession(s);
+    if (action === "stop" && (s.state === "Reconnecting" || s.state === "Degraded")) void stopRetry(s);
+  };
 
   // ---- tmux 联动（恢复现场轮）：对用户的唯一承诺是「远端现场，断线也丢不了」----
   // 恢复 = 重连全机器 + capture-pane 补史（写入本地 scrollback）+ 接入，一个按钮一次
@@ -9247,7 +9363,6 @@ export default function App() {
   );
   const wallClose = useCallback(() => setTmuxWallSid(null), []);
 
-  const current = sessions.find((x) => x.id === sid);
   const currentCwd = sessionCwd?.sid === sid ? sessionCwd.cwd : null;
   // 后台会话断线必须出声：盯着 A 标签时 B 掉线此前无任何提示（重连横幅只属于
   // 当前会话），切过去才发现命令没跑。只在进入 Disconnected 的那一拍提示一次；
@@ -9599,12 +9714,31 @@ export default function App() {
     if (!host || s.kind === "local") return s.host_name;
     return `${host.username}@${host.address}:${host.port}`;
   };
+  const previousNumbers = useRef(new Map<string, number>());
+  const numbers = useMemo(() => sessionNumbers(sessions, previousNumbers.current), [sessions]);
+  useLayoutEffect(() => { previousNumbers.current = numbers; }, [numbers]);
+  const sessionLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    if (!byHost) return labels;
+    for (const s of sessions) {
+      const remote = s.persistent && persistentRefs.find(r => r.host_id === s.host_id &&
+        r.session_id === s.persistent?.[0] && r.session_epoch === s.persistent[1]);
+      labels.set(s.id, remote?.name || t("终端 {0}", numbers.get(s.id)!));
+    }
+    return labels;
+  }, [byHost, sessions, numbers, persistentRefs, locale]);
+  const switchLayout = (enabled: boolean) => {
+    setHostLayout(enabled);
+    if (!enabled) setSelectedHost(null);
+    try { localStorage.setItem("ui.hostTabs", enabled ? "1" : "0"); } catch { /* 仅当前窗口 */ }
+  };
   const sessionMenuRows = (visible = sessions, filtered = false) => (
     <>
       {sessions.length === 0 && <div className="dim" style={{ padding: "6px 10px" }}>{t("暂无会话")}</div>}
       {visible.map((s) => {
         const st = stateLabel(s.state);
-        const label = tabNames[s.id] ?? s.host_name;
+        const label = byHost ? s.host_name + " · " + (tabNames[s.id] ?? sessionLabels.get(s.id))
+          : tabNames[s.id] ?? s.host_name;
         const source = desktopLayout ? sessionEndpoint(s) : "";
         // KI-144：菜单行同步标签活跃度——久未输出改报「N 分钟无输出」+ 空心点 + 非当前行
         // 文字退一档；正在输出只做静态辉光（菜单是瞬时界面，光环节拍只服务标签条）。
@@ -9625,7 +9759,7 @@ export default function App() {
               {source && source !== label && <bdi className="tm-source">{source}</bdi>}
             </button>
             {s.state === "Disconnected" && (
-              <button className="tm-act" title={t("重连该会话")} disabled={reconnecting !== null}
+              <button className="tm-act" title={t("重连该会话")} disabled={manualRetries.has(s.id)}
                 onClick={() => { setTabsMenuOpen(false); reconnectSession(s); }}>{t("重连")}</button>
             )}
             <button className="tm-act tm-close" data-testid={"m-tab-close-" + s.id}
@@ -9637,12 +9771,12 @@ export default function App() {
       {/* 收纳批量入口（随标签列表菜单）：收纳其余 / 展开全部。只在有意义时出现。
           用 tm-batch 而不是 tm-row：它们不是会话行（不计入会话数/关闭动作）。
           移动端标签条（.tabbar）被隐藏，收纳没有可见表现——与标签条显隐同源收起入口 */}
-      {!filtered && !isMobilePlatform() && tabEntries.length > 1 && (
+      {!filtered && !isMobilePlatform() && barEntries.length > 1 && (
         <div className="tm-batch">
           <button className="tm-main" role="menuitem" data-testid="tm-collapse-others"
             title={t("把除当前标签外的其余标签收成短胶囊，排到标签条右侧（会话保持在线）")}
             onClick={() => { setTabsMenuOpen(false); collapseOtherTabs(); }}>
-            <span className="tab-label">{t("收纳其余 {0} 个标签", tabEntries.length - 1)}</span>
+            <span className="tab-label">{t("收纳其余 {0} 个标签", barEntries.length - 1)}</span>
           </button>
         </div>
       )}
@@ -9658,11 +9792,36 @@ export default function App() {
     </>
   );
 
-  const wideDesktop = useDesktopLayout();
   const desktopLayout = wideDesktop && !isMobilePlatform() && !focusMode;
   const dockActions = desktopLayout && hostbarOpen;
   const [streamMetrics, setStreamMetrics] = useState(false);
   const reading = desktopLayout && current && !splitPanes && activeConsoleMode === "stream" && !streamAltScreen;
+  // 分屏因空间不足收为单格时，不再挂载窗格遮罩，恢复入口交回单终端。
+  const paneRecovery = !!splitPanes && (!splitDegraded || !!splitPanes.maximized);
+  const legacyRecovery = !!current && legacyEnabled(current);
+  const panelCoversTerm = desktopLayout && !!rightPanel && tpFull;
+  const panelRecovery = panelCoversTerm && !legacyRecovery;
+  const inlineRecovery = reading && !legacyRecovery && !panelRecovery;
+  const recovery = (
+    <DisconnectedOverlay
+      desktop={desktopLayout}
+      retry={autoReconn}
+      onStop={stopRetry}
+      legacyTmux={legacyRecovery}
+      detail={panelRecovery && rightPanel === "files"
+        ? sftpEntries ? t("当前显示断线前的目录快照，重连后请刷新。") : t("重连后可浏览远程文件。")
+        : undefined}
+      current={current}
+      splitActive={paneRecovery && !panelRecovery}
+      tmuxPrefs={tmuxPrefs}
+      updateTmuxPrefs={updateTmuxPrefs}
+      tmuxBusy={tmuxBusy}
+      reconnecting={reconnecting}
+      isPersistent={!!current?.persistent}
+      restoreTmuxScene={restoreTmuxScene}
+      reconnectSession={reconnectSession}
+    />
+  );
   const statusRequired = queueOpen || runningTransfers > 0 || broadcastOpen || broadcastTargets.length > 0 || forwards.length > 0;
   const collapseStatus = reading && !streamMetrics && !statusRequired;
   const workspaceActions = (
@@ -9775,6 +9934,9 @@ export default function App() {
           /* 主机栏（拆分⑤出仓 components/hostbar.tsx，零语义变更）：搜索防抖、
              标签筛选、收藏分组卡片、导入面板挂载点、设置钮与宽度抓手 */
           <Hostbar
+            onLayout={desktopLayout ? switchLayout : undefined}
+            onOpenHost={byHost ? openHost : undefined}
+            alerts={bellSids}
             actions={dockActions ? workspaceActions : undefined}
             hostSessions={h => {
               const preferred = preferredHosts.has(h.id);
@@ -9798,7 +9960,7 @@ export default function App() {
               </div>;
             }}
             settingsOpen={showSettings}
-            hostbarWidth={hostbarWidth} hosts={hosts} activeHostId={current?.host_id}
+            hostbarWidth={hostbarWidth} hosts={hosts} activeHostId={scopeId ?? current?.host_id}
             sessions={sessions} hostsLoaded={hostsLoaded} hostsError={hostsError}
             filteredHosts={filteredHosts} favHosts={favHosts} otherHosts={otherHosts}
             localHost={localHost} localShells={localShells}
@@ -9864,12 +10026,8 @@ export default function App() {
             接管并停止=再尝试停止/结果逐条显示），随用随看不占空间 */}
         {/* 重确认（§6.4）不再常驻横幅：进入时弹一次 toast，状态由标签琥珀点与
             工具栏「已重连 · 待核实」胶囊全程显示（KI-137，见 prevReconfirmRef） */}
-        {/* R26（§6.4）：网络断线自动重连——显示实际重试次数 + 可停止；
-            Disconnected=顶部短状态条提供重连（dead-overlay 同动作双入口）。
-            rev-r26 中-1：手动重连（reconnecting）期核心发同形 Reconnecting 事件，
-            但手动循环不读停止旗标——此时横幅独立呈示「手动重连中」且无停止钮，
-            不冒用自动语义（停止钮只对真自动重连在位） */}
-        {current && (current.state === "Degraded" || current.state === "Reconnecting") && (
+        {/* 桌面由当前布局就地显示恢复操作；其他布局沿用状态条。仅自动重试允许停止。 */}
+        {current && !desktopLayout && (current.state === "Degraded" || current.state === "Reconnecting") && (
           reconnecting === current.id ? (
             <div className="notice-bar err">
               <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -9885,7 +10043,7 @@ export default function App() {
             </div>
           )
         )}
-        {current?.state === "Disconnected" && (
+        {!desktopLayout && current?.state === "Disconnected" && (
           <div className="notice-bar err">
             <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               ⛔ {t("会话已断开——画面为断开前状态，键入已拦截")}
@@ -9913,6 +10071,12 @@ export default function App() {
         )}
         <div className={"tabbar-row" + (focusMode && zenStripAuto && zenPin ? " zen-pin" : "")}
           inert={monitorOpen || !!tmuxWallSid} data-tauri-drag-region>
+          {scopeId && (
+            <span className="host-context" data-testid="host-context"
+              title={current ? sessionEndpoint(current) : workspaceHost?.name}>
+              <bdi>{current?.host_name ?? workspaceHost?.name}</bdi>
+            </span>
+          )}
           {/* 移动端紧凑标签切换（GitHub #45）：桌面式标签按钮行在手机上白占一整行，
               收成一颗「当前会话 + 数量」下拉；长按/右键出会话菜单（重命名/分屏/关闭），
               重命名输入框就地渲染在这颗钮的位置（原行内输入框随标签条一起隐藏）。 */}
@@ -9993,9 +10157,7 @@ export default function App() {
               const groupActive = !!group && !!sid && members.some((m) => m.id === sid);
               const active = group ? groupActive : sid === sess?.id;
               // 组标签的 data-sid/操作对象 = 当前焦点成员（点它就能回到该格）
-              const rep = group
-                ? (groupActive ? sid! : viewStateRef.current.groupFocus.get(group.id) ?? group.main)
-                : sess!.id;
+              const rep = groupActive ? sid! : entryTarget(e);
               const repSession = members.find((m) => m.id === rep) ?? members[0];
               // 状态点：组取最差成员——按会话状态显式排（见 sessionStateRank），
               // 不按展示色档位：Disconnected 的 dim 会输给 Connected 的 ok。
@@ -10012,7 +10174,10 @@ export default function App() {
                 : st.text;
               // 十四轮：标签自定名（复制标签页后同名标签的区分），无则回退主机名。
               // 收纳态只显示前两个字，完整名称在悬停提示与可访问名称里
-              const label = group ? splitGroupLabelOf(group) : tabNames[sess!.id] ?? sess!.host_name;
+              const peer = scopeId && members.find(m => m.host_id !== scopeId);
+              const label = group ? (byHost && !group.name && peer
+                ? t("与 {0} 分屏", peer.host_name) : splitGroupLabelOf(group)) : tabNames[sess!.id]
+                ?? sessionLabels.get(sess!.id) ?? sess!.host_name;
               const shortLabel = tabShortLabel(label);
               const bellLit = members.some((m) => bellSids.has(m.id));
               // 久未输出（terminal/activity.ts）：全部成员都闲置才算组标签闲置，报最近
@@ -10208,7 +10373,7 @@ export default function App() {
                     setTabMenu({ x: ev.clientX, y: ev.clientY, sid: rep });
                   }}
                 >
-                  {desktopLayout && !group && !e.collapsed && (
+                  {desktopLayout && !byHost && !group && !e.collapsed && (
                     <HostSymbol id={repSession.host_id} local={repSession.kind === "local"} />
                   )}
                   {/* 状态点内套一层光环载体（terminal/activity.ts）：平时不可见，输出到达时
@@ -10387,11 +10552,11 @@ export default function App() {
             />
           )}
           <div className="st-tools tabbar-admin" ref={tabsMenuRef}>
-            <button className="ghost tab-all" title={t("所有标签")} aria-haspopup={desktopLayout ? "dialog" : "menu"} aria-expanded={tabsMenuOpen}
-              aria-label={t("所有标签")} onClick={() => setTabsMenuOpen(!tabsMenuOpen)}><span>{t("标签列表")}</span><IconChevronDown size={12} /></button>
+            <button className="ghost tab-all" title={byHost ? t("全部会话") : t("所有标签")} aria-haspopup={desktopLayout ? "dialog" : "menu"} aria-expanded={tabsMenuOpen}
+              aria-label={byHost ? t("全部会话") : t("所有标签")} onClick={() => setTabsMenuOpen(!tabsMenuOpen)}><span>{t("标签列表")}</span><IconChevronDown size={12} /></button>
             {tabsMenuOpen && (desktopLayout ? (
               <SessionPicker sessions={sessions} rows={sessionMenuRows}
-                identity={s => [tabNames[s.id], s.host_name, sessionEndpoint(s)].join(" ")}
+                identity={s => [tabNames[s.id] ?? sessionLabels.get(s.id), s.host_name, sessionEndpoint(s)].join(" ")}
                 onDismiss={() => {
                   setTabsMenuOpen(false);
                   tabsMenuRef.current?.querySelector<HTMLButtonElement>(".tab-all")?.focus({ preventScroll: true });
@@ -10404,7 +10569,13 @@ export default function App() {
           </div>
           {/* 键位随键位表渲染（审查轮二同类修复漏网：此前写死 Ctrl+T，mac 上也显示 Ctrl）；
               tab-new 是 native 门动作，浏览器 demo 不广告不存在的键（同命令面板钮） */}
-          <button className="ghost icon-btn tabbar-admin" title={inTauri ? t("新建连接（{0}）", formatBinding(keymap["tab-new"], isMacPlatform())) : t("新建连接")} aria-label={t("新建连接")} onClick={() => { setShowAddHost(!showAddHost); setShowImport(false); setShowQuickConnect(false); setPrefillEntry(null); }}><IconPlus size={14} /></button>
+          {workspaceHost ? (
+            <button className="ghost icon-btn tabbar-admin" data-testid="host-new-session"
+              title={t("在 {0} 新建会话", workspaceHost.name)} aria-label={t("在 {0} 新建会话", workspaceHost.name)}
+              disabled={connectingIds.has(workspaceHost.id)} onClick={() => void createSession(workspaceHost)}><IconPlus size={14} /></button>
+          ) : (
+            <button className="ghost icon-btn tabbar-admin" title={inTauri ? t("新建连接（{0}）", formatBinding(keymap["tab-new"], isMacPlatform())) : t("新建连接")} aria-label={t("新建连接")} onClick={() => { setShowAddHost(!showAddHost); setShowImport(false); setShowQuickConnect(false); setPrefillEntry(null); }}><IconPlus size={14} /></button>
+          )}
           {/* 十七轮：快速连接——不存主机一次性建连 */}
           {!dockActions && workspaceActions}
           {desktopLayout && sessionToolbar}
@@ -10501,7 +10672,22 @@ export default function App() {
         <div className="term-wrap"
           onPointerDownCapture={attachHint ? () => setAttachHint(false) : undefined}
           onKeyDownCapture={attachHint ? () => setAttachHint(false) : undefined}>
-          {!sid && (
+          {!sid && workspaceHost ? (
+            <section className="host-empty" data-testid="host-empty">
+              <HostSymbol id={workspaceHost.id} local={workspaceHost.id === "local"} />
+              <strong>{workspaceHost.name}</strong>
+              <bdi className="mono">{workspaceHost.id === "local" ? workspaceHost.username
+                : `${workspaceHost.username}@${workspaceHost.address}:${workspaceHost.port}`}</bdi>
+              {persistentRefs.filter(r => r.host_id === workspaceHost.id).map(r =>
+                <button key={r.session_id} className="ghost" onClick={() => void reattachPersistentRef(r)}>
+                  {t("接回")} · {r.name}
+                </button>)}
+              <button data-testid="host-empty-connect" disabled={connectingIds.has(workspaceHost.id)}
+                onClick={() => void createSession(workspaceHost)}>
+                {connectingIds.has(workspaceHost.id) ? t("连接中…") : t("连接（新建会话）")}
+              </button>
+            </section>
+          ) : !sid && (
             /* 欢迎页（拆分⑤出仓 components/welcome.tsx，零语义变更） */
             <Welcome
               desktopLayout={desktopLayout}
@@ -10685,7 +10871,7 @@ export default function App() {
             })()}
           </div>
           {!sid && (() => {
-            const firstAttempt = Object.values(attempts)[0];
+            const firstAttempt = Object.values(attempts).find(a => !workspaceHost || a.hostId === workspaceHost.id);
             if (!firstAttempt) return null;
             const hName = hosts.find((h) => h.id === firstAttempt.hostId)?.name ?? firstAttempt.hostId;
             return (
@@ -10702,9 +10888,10 @@ export default function App() {
           {current && !splitPanes && activeConsoleMode === "stream" && (
             <StreamConsole
               key={current.id}
-              inert={modal}
+              inert={modal || panelCoversTerm}
               drafts={streamDrafts.current}
               session={current}
+              recovery={inlineRecovery && recovery}
               contextBar={reading && (
                 <div className="sc-context" data-testid="stream-context">
                   <bdi>{current.host_name}</bdi>
@@ -10808,18 +10995,7 @@ export default function App() {
               onDecline={() => setPersistentModal(null)}
             />
           )}
-          <DisconnectedOverlay
-            legacyTmux={!!current && legacyEnabled(current)}
-            current={current}
-            splitActive={!!splitPanes}
-            tmuxPrefs={tmuxPrefs}
-            updateTmuxPrefs={updateTmuxPrefs}
-            tmuxBusy={tmuxBusy}
-            reconnecting={reconnecting}
-            isPersistent={!!current?.persistent}
-            restoreTmuxScene={restoreTmuxScene}
-            reconnectSession={reconnectSession}
-          />
+          {!inlineRecovery && !panelRecovery && recovery}
           <DragUploadOverlay
             dragOver={dragOver}
             sid={sid}
@@ -10827,7 +11003,7 @@ export default function App() {
             sftpPath={sftpPath}
             currentCwd={currentCwd}
           />
-          {attachHint && sid && !splitPanes && !reading && (
+          {attachHint && sid && !splitPanes && !reading && (!desktopLayout || current?.state === "Connected" || current?.state === "Reconfirming") && (
             <div className="attach-hint">
               {current && current.state !== "Connected" && current.state !== "Reconfirming"
                 ? t("会话未连接——用横幅上的「重连恢复」接入")
@@ -10854,7 +11030,7 @@ export default function App() {
             connectingIds={connectingIds} splitPanes={splitPanes} tabNames={tabNames}
             groupOf={groupOf} splitGroupLabelOf={splitGroupLabelOf}
             rotateSplitGroup={rotateSplitGroup} beginGroupRename={beginGroupRename}
-            autoReconn={autoReconn}
+            autoReconn={tabMenu && !manualRetries.has(tabMenu.sid) ? retries.get(tabMenu.sid) ?? null : null}
             localShells={localShells}
             onLocalShell={(path) => { const lh = hosts.find((h) => h.id === "local"); if (lh) void createSession(lh, false, undefined, path); }}
             splitMenu={splitMenu} setSplitMenu={setSplitMenu} enterSplitWith={enterSplitWith}
@@ -11097,17 +11273,19 @@ export default function App() {
                   <bdi>{current.host_name}</bdi>
                 </span>
               )}
-              {tpFull && <span className="dim tp-full-note">{t("空间不足——完整视图，终端仍在运行")}</span>}
+              {tpFull && sessionOnline && <span className="dim tp-full-note">{t("空间不足——完整视图，终端仍在运行")}</span>}
               <span style={{ flex: 1 }} />
               <button className="ghost icon-btn" title={t("关闭面板（再次点「文件」/「工具」项亦可）")} aria-label={t("关闭任务面板")}
                 data-testid="tp-close"
                 onClick={() => setRightPanel(null)}><IconX size={14} /></button>
             </div>
+            {panelRecovery && recovery}
             <div className="tp-scroll">
           {rightPanel === "files" && (
             <FilesPanel
               sid={sid} cwd={currentCwd}
-              connected={!current || current.state === "Connected" || current.state === "Reconfirming"}
+              connected={sessionOnline}
+              recoveryShown={panelRecovery}
               sftpWrapRef={sftpWrapRef} sftpCrumbsRef={sftpCrumbsRef}
               sftpListRef={sftpListRef} sftpAnchorRef={sftpAnchorRef} sftpPathRef={sftpPathRef} pushToast={pushToast}
               sftpPath={sftpPath} sftpPathInput={sftpPathInput}

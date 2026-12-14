@@ -352,7 +352,7 @@
 .sftp-row:hover .sftp-dl, .sftp-row .sftp-dl:focus-visible { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .sftp-row .sftp-dl { transition: none; } }
 /* R31 §350：导航行 / 面包屑 / 筛选排序工具行 / 选择条 / 键盘光标与选中 */
-.sftp-nav { gap: 4px; }
+.sftp-nav { gap: 4px; padding: 0; margin: 0; border: 0; min-width: 0; }
 .sftp-divider { height: 14px; width: 1px; flex: none; margin-inline: 2px; background: var(--border-hover); }
 @media (pointer: fine) {
   .sftp-browser > h4 { padding: 6px 2px 7px; }

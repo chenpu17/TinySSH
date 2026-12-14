@@ -5,11 +5,12 @@
 
 import type { RefObject } from "react";
 import type { SessionInfo } from "../adapter/wire";
-import { IconChevronDown, IconChevronUp, IconDownload, IconX } from "../icons";
+import { IconChevronDown, IconChevronUp, IconDownload, IconLink, IconRefresh, IconX } from "../icons";
 import type { SearchPrefs, TmuxPrefs } from "../terminal/pane-helpers";
 import { t } from "../i18n";
 
 export function DisconnectedOverlay({
+  desktop, retry, onStop, detail,
   current,
   splitActive,
   legacyTmux, tmuxPrefs,
@@ -20,6 +21,10 @@ export function DisconnectedOverlay({
   restoreTmuxScene,
   reconnectSession,
 }: {
+  desktop: boolean;
+  detail?: string;
+  retry?: { attempt: number; max: number };
+  onStop: (session: SessionInfo) => Promise<void>;
   current: SessionInfo | undefined;
   splitActive: boolean;
   legacyTmux: boolean;
@@ -31,7 +36,9 @@ export function DisconnectedOverlay({
   restoreTmuxScene: (s: SessionInfo, target: string) => Promise<unknown>;
   reconnectSession: (s: SessionInfo) => Promise<unknown>;
 }) {
-  if (!current || current.state !== "Disconnected" || splitActive) return null;
+  if (!current || splitActive) return null;
+  const trying = current.state === "Degraded" || current.state === "Reconnecting";
+  if (current.state !== "Disconnected" && !(desktop && trying)) return null;
   const tm = legacyTmux && current.kind === "ssh" ? (current.tmux ?? null) : null;
   const bound = current.kind === "ssh" ? (current.tmux_bound ?? null) : null;
   const known = tm?.available === true;
@@ -48,6 +55,37 @@ export function DisconnectedOverlay({
     void reconnectSession(current);
   };
   const liveNames = live.map((x) => x.name).join(t("、"));
+  if (desktop && (trying || isPersistent || (!pick && !teach))) {
+    const manual = reconnecting === current.id;
+    const label = trying ? (manual ? t("正在手动重连") : t("正在自动重连"))
+      : isPersistent ? t("持久会话连接已中断") : t("会话已断开");
+    const hint = isPersistent ? t("远端任务状态尚未确认，接回后将同步画面。")
+      : t("画面是断开前的最后状态；键入已拦截，不会发送。");
+    return (
+      <div className="dead-overlay recovery-overlay">
+        <div className="dead-banner recovery" data-testid="session-recovery">
+          <span className="recovery-icon" aria-hidden="true">
+            {trying ? <IconRefresh size={17} /> : <IconLink size={17} />}
+          </span>
+          <div className="recovery-copy" role="status">
+            <div className="recovery-title">
+              <strong>{label}</strong>
+              <bdi title={current.host_name}>{current.host_name}</bdi>
+              {trying && retry && retry.attempt > 0 && <span className="recovery-step">{retry.attempt} / {retry.max}</span>}
+            </div>
+            <div className="recovery-detail">{detail ?? hint}</div>
+          </div>
+          {trying ? !manual && (
+            <button className="ghost" onClick={() => void onStop(current)}>{t("停止重试")}</button>
+          ) : (
+            <button disabled={manual} onClick={() => void reconnectSession(current)}>
+              {manual ? t("重连中…") : isPersistent ? t("立即接回") : t("重连恢复")}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="dead-overlay">
       <div className="dead-banner">

@@ -3,6 +3,7 @@ import { IconArrowUp, IconClock, IconFolder, IconTerminal, IconChevronRight } fr
 import { t } from "../i18n";
 
 export interface CommandComposerProps {
+  inert: boolean;
   sessionId: string;
   drafts: Map<string, string>;
   onPasteLive: (text: string, start: string | null) => void;
@@ -95,6 +96,7 @@ function scoreHistoryItem(cmd: string, query: string): number | null {
 }
 
 export function CommandComposer({
+  inert,
   sessionId,
   drafts,
   onPasteLive,
@@ -155,13 +157,13 @@ export function CommandComposer({
 
   // 仅在终端内部交接焦点，保留用户在文件、搜索框和其他弹窗中的输入位置。
   useEffect(() => {
-    if (!connected) return;
+    if (!connected || inert) return;
     const active = document.activeElement;
     if (active !== document.body &&
         !active?.matches(".term-session.active .xterm-helper-textarea, .st-modes button")) return;
     const target = running ? liveCaptureRef.current : textareaRef.current;
     target?.focus({ preventScroll: true });
-  }, [running, connected, sessionId]);
+  }, [running, connected, sessionId, inert]);
 
   useEffect(() => {
     if (!running) {

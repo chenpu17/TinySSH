@@ -17,6 +17,9 @@ import {
 import { HostSymbol } from "./host-symbol";
 
 export interface HostbarProps {
+  onLayout?: (byHost: boolean) => void;
+  onOpenHost?: (host: Host) => void;
+  alerts?: ReadonlySet<string>;
   actions?: ReactNode;
   hostSessions: (host: Host) => ReactNode;
   settingsOpen: boolean;
@@ -66,6 +69,7 @@ export interface HostbarProps {
 }
 
 export function Hostbar({
+  onLayout, onOpenHost, alerts,
   actions, hostSessions, settingsOpen, hostbarWidth, hosts, sessions, activeHostId, hostsLoaded, hostsError,
   filteredHosts, favHosts, otherHosts, allTags, activeTag,
   localHost, localShells, onLocalShell,
@@ -100,7 +104,7 @@ export function Hostbar({
   const hostAttempt = (hostId: string) => Object.values(attempts).find((a) => a.hostId === hostId) ?? null;
   return (
     <>
-      <aside className="hostbar" style={{ width: hostbarWidth }} aria-label={t("主机栏")}>
+      <aside className={"hostbar" + (onOpenHost ? " by-host" : "")} style={{ width: hostbarWidth }} aria-label={t("主机栏")}>
         <div className="hb-top">
           <div className="hb-search">
             <IconSearch size={13} />
@@ -141,6 +145,7 @@ export function Hostbar({
                   .sort(byName);
                 if (pool.length === 0) return;
                 const h = pool[0];
+                if (onOpenHost) { onOpenHost(h); return; }
                 if (connectingIds.has(h.id)) return;
                 const mine = sessions.filter((s) => s.host_id === h.id);
                 const live = mine.filter((s) => s.state !== "Disconnected");
@@ -164,6 +169,14 @@ export function Hostbar({
             {showAddHost ? <IconChevronUp size={14} /> : <IconPlus size={14} />}
           </button>
         </div>
+        {onLayout && (
+          <div className="host-layout" role="group" aria-label={t("标签显示范围")}>
+            <button className="ghost" data-testid="tabs-global" aria-pressed={!onOpenHost}
+              onClick={() => onLayout(false)}>{t("全部标签")}</button>
+            <button className="ghost" data-testid="tabs-by-host" aria-pressed={!!onOpenHost}
+              onClick={() => onLayout(true)}>{t("按主机")}</button>
+          </div>
+        )}
         {allTags.length > 0 && (
           <div className="hb-tags" role="group" aria-label={t("按标签筛选")}>
             {allTags.map((tag) => (
@@ -208,6 +221,7 @@ export function Hostbar({
               // 字符串字典序在「同一秒内混合精度」时会错序（'Z' > '.'）
               const latest = [...live].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
               const activate = () => {
+                if (onOpenHost) { onOpenHost(h); return; }
                 if (connectingIds.has(h.id)) return; // §280：仅本主机连接中忽略，其他主机不受扰
                 if (latest) { void attachSession(latest.id).catch((e) => pushToast("err", errMsg(e))); return; }
                 createSession(h);
@@ -224,7 +238,7 @@ export function Hostbar({
                     setHostMenu({ x: e.clientX, y: e.clientY, hostId: h.id });
                   }}
                   role="button"
-                  aria-label={latest
+                  aria-label={onOpenHost ? t("打开主机工作区 {0}", h.name) : latest
                     ? t("主机 {0}（{1}）——Enter 切换到最近会话", h.name, `${h.username}@${h.address}:${h.port}`)
                     : t("主机 {0}（{1}）——Enter 连接", h.name, `${h.username}@${h.address}:${h.port}`)}
                   onKeyDown={(e) => {
@@ -237,8 +251,8 @@ export function Hostbar({
                     ? t("本机 PTY——内置条目：不可编辑、不可删除\n默认 shell 在 设置 → 终端 选择；右键可用指定 shell 新开")
                     : `${h.username}@${h.address}:${h.port}\n${t("指纹：")}${h.fingerprint ?? t("首次连接时确认")}\n${t("编码：")}${h.charset === "gbk" ? t("GBK（中文 Windows / 老旧设备）") : "UTF-8"}`}>
                   {/* R8：高频动作（连接）拿主区大点击目标；编辑/删除在右侧 hover 操作组 */}
-                  <div className="host-card-main" style={{ cursor: connectingIds.has(h.id) ? "default" : "pointer" }}
-                    title={latest
+                  <div className="host-card-main" style={{ cursor: !onOpenHost && connectingIds.has(h.id) ? "default" : "pointer" }}
+                    title={onOpenHost ? t("打开主机工作区 {0}", h.name) : latest
                       ? (isLocal
                         ? t("已有 {0} 个本地终端——点击切换到最近会话，右侧「连接」可另开", mine.length)
                         : `${t("该主机已有会话——点击切换到最近会话，右侧「连接」可另开新会话")}\n${h.username}@${h.address}:${h.port}\n${t("指纹：")}${h.fingerprint ?? t("首次连接时确认")}\n${t("编码：")}${h.charset === "gbk" ? t("GBK（中文 Windows / 老设备）") : "UTF-8"}`)
@@ -250,6 +264,8 @@ export function Hostbar({
                     <div className="host-line">
                       <HostSymbol id={h.id} local={isLocal} />
                       <span className="host-name">{h.name}</span>
+                      {onOpenHost && mine.some(s => alerts?.has(s.id)) &&
+                        <span className="host-alert" title={t("等待关注")}>◆</span>}
                       {mine.length > 0 && (
                         <span className={"auth-tag live-tag" + (anyOnline ? " on" : "")}
                           title={t("已有 {0} 个会话（存活 {1}）——点击主行切换到最近会话", mine.length, live.length)}>● <span className={mine.length === 1 ? "single-count" : undefined}>{mine.length}</span></span>

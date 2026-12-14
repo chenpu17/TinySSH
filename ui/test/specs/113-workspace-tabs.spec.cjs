@@ -434,7 +434,7 @@ module.exports = {
     ck.check("取消后没有残留会话（已连上的那台也收掉）", ss.length === 0, JSON.stringify(ss.map((s) => s.host_id)));
     ck.check("取消不写盘：tabs 域与恢复前逐字相同",
       JSON.stringify((await blob(page)).tabs) === tabsBeforeCancel && tabsBeforeCancel === beforeCancel,
-      `${tabsBeforeCancel} → ${JSON.stringify((await blob(page)).tabs)}`);
+      `${beforeCancel} → ${tabsBeforeCancel} → ${JSON.stringify((await blob(page)).tabs)}`);
     ck.check("未处理的两条快照全部保留",
       (await page.evaluate(() => document.querySelector('[data-testid="restore-scene"]')?.textContent ?? "")).includes("恢复上次现场（2）"), "");
 
