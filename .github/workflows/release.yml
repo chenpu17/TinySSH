@@ -22,9 +22,10 @@ on:
 permissions:
   contents: read
 
-# 不设 concurrency：同 tag 重打后新旧 run 并行跑，Release 侧靠
-# create||edit + upload --clobber 收敛到最新构建；并发组反而会让新 run
-# 排队卡在等不到 runner 的旧 run 后面（实测翻车）。
+# 同一版本按草稿编号逐项核验，失败后人工核对草稿，不覆盖已发布资产。
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   # tag 不触发 ci.yml，所以发布必须自带测试门：
@@ -72,6 +73,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: node --test scripts/ci/sessiond-manifest.test.mjs
       - run: bash scripts/ci/publish-beta.test.sh
+      - run: bash scripts/ci/publish-stable.test.sh
       - run: cargo test --workspace --exclude tinyssh-app --lib --bins -- --test-threads=1
         timeout-minutes: 40
       - run: cargo test -p session-api --tests -- --test-threads=1
@@ -831,7 +833,7 @@ jobs:
             fs.writeFileSync("latest.json", JSON.stringify(
               { version: process.env.VER, pub_date: process.env.PUB_DATE, platforms }, null, 2));
           ' $frags
-          node -e "const m=JSON.parse(require('fs').readFileSync('latest.json','utf8')); if(!m.version||!Object.keys(m.platforms).length){process.exit(1)}; console.log('latest.json 合法（'+Object.keys(m.platforms).length+' 平台）')"
+          node -e "const p=require('./latest.json').platforms; if(!['windows-x86_64','darwin-aarch64','darwin-x86_64'].every(k=>p[k]?.signature && p[k].url)) process.exit(1)"
           # 片段只服务合并，不进 Release 也不进 SHA256SUMS（sha256sum * 会收
           # 目录内一切文件，残留在场会让用户 sha256sum -c 报孤儿条目）。
           rm -f updater-frag-*.json
@@ -842,7 +844,6 @@ jobs:
           VER="${GITHUB_REF_NAME#v}"
           export VER
           ls -l
-          sha256sum * > SHA256SUMS.txt
           # Android 行随 APK 实际在场：未配签名 Secrets 时 android 档整体跳过，
           # 下载表不能凭空列一个不存在的包（别让用户对着 404 找 APK）。
           ANDROID_ROW=""
@@ -880,71 +881,9 @@ jobs:
           else
             echo "- 自动更新：本次发布未配置更新签名（TAURI_SIGNING_* / TAURI_UPDATER_PUBKEY secrets 未设置），应用内不出现「自动更新」入口——请从本页手动下载更新。" >> notes.md
           fi
-      - name: 创建 Release 并上传产物
+      - name: 核对草稿与全部摘要后发布正式版
         env:
           GH_TOKEN: ${{ github.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          # 显式指定发布目标，不依赖 gh 从产物目录推断仓库。
-          # 此前靠 curl 兜底「碰巧」成功（v0.12.6），一旦 Release 已存在，
-          # 兜底 POST 422 就整步失败（v0.12.7 源码包之外无产物）。
           GH_REPO: ${{ github.repository }}
-        run: |
-          cd rel
-          ls -l
-          set -o pipefail
-          # create 容错（tag 重打后旧 run 可能已建同 tag release）：已存在则 edit，
-          # 产物一律 --clobber 上传，收敛到最新一次构建。gh 失败再走 curl 直连
-          # REST 兜底（node 造 JSON 保证 notes 转义正确）。同 tag Release 已存在时
-          # GitHub 返回 422：视为「已创建」，继续走上传收敛；其余状态码（401/403/5xx
-          # 等）仍失败——鉴权/参数错误不得吞成成功。注释不能插在续行 && 之前：
-          # bash 会把注释行当逻辑行结束，下一行以 && 开头直接语法错误（v0.12.8 实测）。
-          ASSETS=$(ls TinySSH_* tinyssh-cli_* tinyssh-sessiond_* SHA256SUMS.txt 2>/dev/null || true)
-          [ -f latest.json ] && ASSETS="$ASSETS latest.json"
-          { gh release create "$GITHUB_REF_NAME" \
-              --title "TinySSH ${GITHUB_REF_NAME#v}" \
-              --notes-file notes.md \
-              --latest \
-              $ASSETS \
-            || gh release edit "$GITHUB_REF_NAME" \
-              --title "TinySSH ${GITHUB_REF_NAME#v}" \
-              --notes-file notes.md --latest \
-            || { node -e "
-                  const fs=require('fs');
-                  fs.writeFileSync('body.json', JSON.stringify({
-                    tag_name: process.env.GITHUB_REF_NAME,
-                    name: 'TinySSH ' + process.env.GITHUB_REF_NAME.slice(1),
-                    body: fs.readFileSync('notes.md','utf8'),
-                    make_latest: 'true',
-                  }));
-                " \
-              && code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
-                -H "Authorization: Bearer $GITHUB_TOKEN" \
-                -H "Accept: application/vnd.github+json" \
-                "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases" \
-                --data-binary @body.json) \
-              && { [ "$code" = "201" ] || [ "$code" = "422" ]; }; } \
-          } 2>&1 | tee rel.log
-          gh release upload "$GITHUB_REF_NAME" --clobber \
-            $ASSETS 2>&1 | tee -a rel.log \
-          || { # curl 兜底上传：取 release id，逐个 POST 到 uploads.github.com
-            rid=$(curl -sf "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/$GITHUB_REF_NAME" \
-              -H "Authorization: Bearer $GITHUB_TOKEN" \
-              | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).id)})")
-            for f in $ASSETS; do
-              curl -sf -X POST \
-                -H "Authorization: Bearer $GITHUB_TOKEN" \
-                -H "Content-Type: application/octet-stream" \
-                --data-binary @"$f" \
-                "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/$rid/assets?name=$f"
-            done
-          }
-      - name: Release 失败转储（注解匿名可读）
-        if: failure()
-        run: |
-          [ -f rel/rel.log ] || exit 0
-          tail -24 rel/rel.log > err.txt
-          split -l 4 err.txt chunk_ || true
-          for c in chunk_*; do
-            msg=$(cat "$c" | tr '\n' ' ' | cut -c1-240)
-            echo "::error::GH-REL $msg"
-          done
+          ANDROID_RESULT: ${{ needs.android.result }}
+        run: bash scripts/ci/publish-stable.sh

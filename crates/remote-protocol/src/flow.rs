@@ -169,6 +169,8 @@ pub struct AdaptiveCreditController {
     current_window: u64,
     consumed_total: u64,
     granted_total: u64,
+    sample_bytes: u64,
+    sample_ms: u64,
     ewma_bytes_per_sec: Option<f64>,
     muted: bool,
 }
@@ -176,7 +178,8 @@ pub struct AdaptiveCreditController {
 impl Default for AdaptiveCreditController {
     fn default() -> Self {
         Self::new(
-            16 * 1024,
+            // 至少能容纳一次 16 KiB PTY 读取、帧头与补充信用的阈值。
+            32 * 1024,
             DEFAULT_SINGLE_STREAM_CREDIT_INITIAL as u64,
             MAX_SINGLE_STREAM_CREDIT as u64,
             150,
@@ -199,6 +202,8 @@ impl AdaptiveCreditController {
             current_window: clamped_init,
             consumed_total: 0,
             granted_total: 0,
+            sample_bytes: 0,
+            sample_ms: 0,
             ewma_bytes_per_sec: None,
             muted: false,
         }
@@ -234,8 +239,14 @@ impl AdaptiveCreditController {
         rtt_ms: Option<u64>,
     ) {
         self.consumed_total = self.consumed_total.saturating_add(encoded_frame_bytes);
-        if elapsed_ms > 0 && encoded_frame_bytes > 0 {
-            let sample_bps = (encoded_frame_bytes as f64) * 1000.0 / (elapsed_ms as f64);
+        // SSH 常把多帧一次交给 pump。逐帧按 1ms 估速会把同一批的尾帧
+        // 当成高速链路，过度补充信用，导致中断确认排在数秒输出之后。
+        self.sample_bytes = self.sample_bytes.saturating_add(encoded_frame_bytes);
+        self.sample_ms = self.sample_ms.saturating_add(elapsed_ms);
+        if self.sample_ms >= 50 && self.sample_bytes > 0 {
+            let sample_bps = self.sample_bytes as f64 * 1000.0 / self.sample_ms as f64;
+            self.sample_bytes = 0;
+            self.sample_ms = 0;
             let smoothed = match self.ewma_bytes_per_sec {
                 Some(prev) => prev * 0.7 + sample_bps * 0.3,
                 None => sample_bps,

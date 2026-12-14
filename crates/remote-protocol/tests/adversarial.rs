@@ -344,3 +344,23 @@ fn t22_drr_fairness_and_bounded_control_priority() {
         );
     }
 }
+
+#[test]
+fn t22_batched_delivery_does_not_inflate_slow_link_credit() {
+    let mut ctrl = AdaptiveCreditController::default();
+    ctrl.next_credit_grant(4 * 1024 * 1024).unwrap();
+    // 100ms 一批、每批 12500 字节，只有第一帧经历网络等待。
+    for _ in 0..10 {
+        for ms in [96, 1, 1, 1, 1] {
+            ctrl.record_consumed(2500, ms, Some(100));
+            ctrl.next_credit_grant(4 * 1024 * 1024);
+        }
+        assert!(ctrl.current_window() < 48 * 1024);
+        assert!(ctrl.granted_total() - ctrl.consumed_total() <= 64 * 1024);
+    }
+    // 恢复高速后必须继续放大窗口。
+    for _ in 0..6 {
+        ctrl.record_consumed(128 * 1024, 50, Some(5));
+    }
+    assert!(ctrl.current_window() >= 192 * 1024);
+}

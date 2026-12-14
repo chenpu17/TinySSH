@@ -49,7 +49,7 @@ CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked -j 4 --release -p remot
   --features remote-screen --bin tinyssh-sessiond --target "$target"
 cargo test --locked -j 4 -p core-session --test live_persistent_e2e --no-run
 ssh-keygen -q -t ed25519 -N '' -C smoke -f "$tmp/id"
-container=$(docker run -d --rm --init --platform "linux/$platform" -p 127.0.0.1::22 \
+container=$(docker run -d --init --platform "linux/$platform" -p 127.0.0.1::22 \
   -e "TEST_KEY=$(<"$tmp/id.pub")" "$image" timeout "$((seconds + 900))" sh -ec '
     apk add --no-cache openssh-server bash vim htop procps coreutils
     adduser -D -s /bin/bash tester
@@ -66,7 +66,11 @@ port=$(docker port "$container" 22/tcp)
 export TINYSSH_LIVE_PORT="${BASH_REMATCH[1]}"
 for ((i=0;i<90;i++)); do
   if docker logs "$container" 2>&1 | grep -q 'Server listening'; then break; fi
-  docker inspect "$container" >/dev/null
+  if [[ $(docker inspect --format '{{.State.Running}}' "$container") != true ]]; then
+    docker logs "$container" >&2
+    echo "SSH 夹具在就绪前退出" >&2
+    exit 1
+  fi
   sleep 1
 done
 if ((i == 90)); then docker logs "$container"; exit 1; fi

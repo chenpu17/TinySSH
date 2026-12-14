@@ -33,6 +33,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: node --test scripts/ci/sessiond-manifest.test.mjs
       - run: bash scripts/ci/publish-beta.test.sh
+      - run: bash scripts/ci/publish-stable.test.sh
       # 元数据/依赖拉取探针：把解析阶段失败与编译失败分开定位
       - run: |
           set -o pipefail
@@ -346,6 +347,11 @@ jobs:
       - run: bash scripts/ci/linux-ssh-smoke.sh ${{ matrix.arch }}
         env:
           TINYSSH_FLOOD_ROUNDS: "5"
+      - name: T22 · 1 Mbps 与额外 100 ms RTT 的中断和恢复
+        run: bash scripts/ci/linux-ssh-smoke.sh ${{ matrix.arch }}
+        env:
+          TINYSSH_CONTAINER_WEAK_LINK: "1"
+          TINYSSH_FLOOD_ROUNDS: "8"
 
   tier3:
     name: ubuntu · e2e（docker sshd，手动档 3）

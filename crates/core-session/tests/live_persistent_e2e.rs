@@ -19,6 +19,8 @@
 //!   cargo test -p core-session --test live_persistent_e2e -- --ignored --nocapture
 //! ```
 
+#[path = "support/weak_link.rs"]
+mod weak_link;
 use core_session::SessionManager;
 use ed25519_dalek::{Signer, SigningKey};
 use session_api::*;
@@ -81,6 +83,17 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
         return;
     };
 
+    let weak = env_req("TINYSSH_CONTAINER_WEAK_LINK").as_deref() == Some("1");
+    let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if weak {
+        assert_eq!(
+            env_req("TINYSSH_LIVE_ADDRESS").as_deref(),
+            Some("127.0.0.1")
+        );
+        assert!(
+            env_req("TINYSSH_LIVE_SSH_KEY").is_some() && env_req("TINYSSH_LIVE_USER").is_some()
+        );
+    }
     let _tmp_vault_dir;
     let (m, host_id) = if let (Some(addr), Some(user), Some(key_path)) = (
         env_req("TINYSSH_LIVE_ADDRESS"),
@@ -107,6 +120,11 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
         let port: u16 = env_req("TINYSSH_LIVE_PORT")
             .and_then(|v| v.parse().ok())
             .unwrap_or(22);
+        let port = if weak {
+            weak_link::start(port, active.clone()).await
+        } else {
+            port
+        };
         let hid = mgr
             .upsert_host(
                 &human(),
@@ -504,15 +522,27 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(1)
         .clamp(1, 12);
+    if weak {
+        eprintln!("[T22] 1 Mbps per direction, added RTT 100 ms");
+        active.store(true, std::sync::atomic::Ordering::Release);
+    }
     let mut slowest = 0;
     for round in 0..rounds {
         m.send_keys(
             &human(),
             sid2.clone(),
-            "yes 'FLOOD_LINE_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ'\r",
+            &format!("yes 'FLOOD_LINE_''{round}_ABCDEFGHIJKLMNOPQRSTUVWXYZ'\r"),
         )
         .await
         .unwrap();
+        // 引号拆开标记，避免 shell 回显被当作本轮已经开始输出。
+        wait_screen_contains(
+            &m,
+            &sid2,
+            &format!("FLOOD_LINE_{round}_"),
+            Duration::from_secs(5),
+        )
+        .await;
         tokio::time::sleep(Duration::from_millis(600)).await;
         let start = Instant::now();
         m.send_keys(&human(), sid2.clone(), "\x03").await.unwrap();
