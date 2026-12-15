@@ -40,11 +40,19 @@
 
 每个 release 还附带 `tinyssh` CLI 与 `SHA256SUMS.txt`。Windows 是第一验证平台；macOS Apple Silicon 已真机验证；Intel macOS 与 Linux 为 CI 构建并跑单元测试。Android APK 经模拟器实测、用 release keystore 签名（不上架 Play、无应用内自动更新——下载新 APK 覆盖安装即升级，需保持同一签名身份）。
 
+### 1.1.4 与 2.0 Beta 4 同时运行
+
+桌面端可以保留 1.1.4。macOS 安装 `TinySSH Beta.app`，Windows 保留两个带版本号的便携文件，Linux 安装 `tinyssh-beta` 或解压运行 `tinyssh-beta-app`。Android 仍覆盖升级。
+
+- Beta 4 使用 `~/.tinyssh-beta/tinyssh.db`。每次启动时从 `~/.tinyssh/tinyssh.db` 单向导入主机和凭据。1.1.4 和 Beta 1–3 都使用后一个路径。请使用相同系统账户与原钥匙串或口令。首次导入也会带上收藏状态。
+- 在正式版新增或修改主机后，重启 Beta 查看。Beta 的编辑和删除会保留。已信任指纹变化、凭据或跳板冲突时跳过相关主机。删除不会跨版本传播，撤销凭据时请检查两边。连接、历史、设置和工作区各自独立。
+- 切回 1.1.4 直接打开原应用即可。Beta 新增内容留在 Beta 库中。备份时先退出对应应用，macOS 和 Linux 的 Beta CLI 名为 `tinyssh-beta`。手动指定 `TINYSSH_DB` 或 CLI 的 `--db` 时不自动导入，同一库只允许一个写入者。
+
 ### 校验下载与从 1.1.4 升级
 
 1. 从同一发布页下载安装包和 `SHA256SUMS.txt`。将以下命令中的 `FILE` 换成实际文件名，在 Windows PowerShell 运行 `Get-FileHash -Algorithm SHA256 FILE`，macOS 运行 `shasum -a 256 FILE`，Linux 运行 `sha256sum FILE`。比对清单中同名文件的完整摘要，若不一致请停止安装。
 2. 桌面端先退出 TinySSH，用 1.1.4 的 CLI 运行 `tinyssh vault backup before-2.db`。请使用未占用的文件名，并保管好备份、原安装包和原设备钥匙串或口令。备份中不包含解密主密钥。使用自定义库时，确保 CLI 和桌面端使用相同的 `TINYSSH_DB`。
-3. 安装 2.0，核对主机和登录凭据。要回退时，先退出应用，用 2.0 CLI 执行 `tinyssh vault backup after-2.db` 留存新增数据，再执行 `tinyssh vault restore before-2.db`。确认成功后再启动 1.1.4。恢复会替换当前库，自动生成的 `.pre-restore.bak` 只保留上一次状态。
+3. 以下恢复步骤仅适用于原库就地升级。使用独立库的 Beta 4 可以直接切回 1.1.4。安装 2.0 后，核对主机和登录凭据。要回退时，先退出应用，用 2.0 CLI 执行 `tinyssh vault backup after-2.db` 留存新增数据，再执行 `tinyssh vault restore before-2.db`。确认成功后再启动 1.1.4。恢复会替换当前库，自动生成的 `.pre-restore.bak` 只保留上一次状态。
 4. Android 的 Beta 会覆盖同一应用，降级可能需要卸载并清空数据。桌面 CLI 备份流程不适用于 Android，建议在测试设备上试用。
 
 ### 桌面端首次启动

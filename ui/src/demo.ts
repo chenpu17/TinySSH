@@ -2648,6 +2648,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     case "keepalive_sync":
       return null;
     // 版本号轮：演示域无编译产物，回 null（关于卡略去「编译于」段）
+    case "beta_sync_status": return null;
     case "get_build_time":
       return null;
     // 契约对齐（十轮）：settings 进程内存储（真实=vault 持久化；demo 原读写恒

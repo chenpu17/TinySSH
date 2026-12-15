@@ -40,11 +40,19 @@ This branch describes 2.0. Install betas manually. The stable updater skips prer
 
 Each release also ships the `tinyssh` CLI and `SHA256SUMS.txt`. Windows is the primary validated platform; macOS Apple Silicon is validated on hardware; Intel macOS and Linux are CI-built and unit-tested. The Android APK is emulator-tested and signed with the release keystore (no Play listing, no in-app auto-update — install the new APK over the old one to upgrade; keep the same signing identity).
 
+### Run 1.1.4 and 2.0 Beta 4 together
+
+Keep 1.1.4 installed. On macOS install `TinySSH Beta.app`, on Windows keep both versioned portable executables, and on Linux install `tinyssh-beta` or extract and run `tinyssh-beta-app`. Android still replaces the installed version.
+
+- Beta 4 uses `~/.tinyssh-beta/tinyssh.db`. At startup it imports hosts and credentials from `~/.tinyssh/tinyssh.db`, the default for 1.1.4 and Betas 1–3. Use the same OS account and original keychain or passphrase. Favorites are copied on first import.
+- Restart Beta to pick up stable changes. Beta keeps local edits and deletions and skips hosts with changed trusted fingerprints or conflicting credentials or jump hosts. Deletions never propagate. Check both copies when revoking credentials. Connections, history, settings and workspaces stay separate.
+- To return to 1.1.4, open the original app. New Beta data stays in Beta. Quit the corresponding app before backing up. The Beta CLI on macOS and Linux is `tinyssh-beta`. Setting `TINYSSH_DB` or CLI `--db` disables import. Each database allows one writer.
+
 ### Verify downloads and upgrade from 1.1.4
 
 1. Download the installer and `SHA256SUMS.txt` from the same release. Replace `FILE` with the filename and run `Get-FileHash -Algorithm SHA256 FILE` in Windows PowerShell, `shasum -a 256 FILE` on macOS or `sha256sum FILE` on Linux. Stop if the full digest differs from the entry for that file.
 2. On desktop, quit TinySSH and run `tinyssh vault backup before-2.db` with the 1.1.4 CLI. Use a new filename. Keep the backup, old installer and access to the original keychain or passphrase. The backup excludes the master key. If using a custom database, use the same `TINYSSH_DB` for the app and CLI.
-3. Install 2.0 and check your hosts and logins. To roll back, quit the app, run `tinyssh vault backup after-2.db` with the 2.0 CLI to save new data, then run `tinyssh vault restore before-2.db`. Wait for success before starting 1.1.4. Restoring replaces the current database. The automatic `.pre-restore.bak` keeps only the previous state.
+3. These restore steps apply only to in-place upgrades. With the separate Beta 4 database, simply reopen 1.1.4. After installing 2.0, check your hosts and logins. To roll back, quit the app, run `tinyssh vault backup after-2.db` with the 2.0 CLI to save new data, then run `tinyssh vault restore before-2.db`. Wait for success before starting 1.1.4. Restoring replaces the current database. The automatic `.pre-restore.bak` keeps only the previous state.
 4. On Android, a beta replaces the installed app. Downgrading may require uninstalling and clearing app data. Use a test device. The desktop CLI backup procedure only applies to desktop installations.
 
 ### First launch on desktop

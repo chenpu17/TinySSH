@@ -4383,6 +4383,13 @@ export default function App() {
       if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) { el.select(); return; }
       document.execCommand("selectAll");
     }));
+    invoke("beta_sync_status").then(report => {
+      if (!report || "missing" in report) return;
+      if ("failed" in report) pushToast("err", t("正式版主机同步失败，已保留 Beta 数据。请检查主密钥和数据库版本。"));
+      else if (report.added || report.updated || report.conflicts) {
+        pushToast("info", t("主机同步完成，新增 {0} 台，更新 {1} 台，保留本地配置 {2} 台", report.added, report.updated, report.conflicts));
+      }
+    }).catch(() => {});
     getVersion().then(setAppVersion).catch(() => {});
     invoke("get_build_time").then((t) => setBuildTime(t ?? null)).catch(() => {});
     return () => { un(); unSelectAll(); };

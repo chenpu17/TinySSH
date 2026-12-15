@@ -38,3 +38,4 @@ tempfile = { workspace = true }
 # 排除；移动端由装配层注入 Keystore/Keychain（platform-api::SecretStore）。
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 keyring = { workspace = true }
+same-file = "1.0.6"

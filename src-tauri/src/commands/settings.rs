@@ -442,3 +442,9 @@ fn android_open_url(url: &str) -> std::result::Result<(), String> {
     }
     result
 }
+
+/// 启动时的只读同步摘要，不暴露路径、主机名称和密钥。
+#[tauri::command]
+pub(crate) fn beta_sync_status(state: ApiState<'_>) -> Option<serde_json::Value> {
+    state.beta_sync.clone()
+}

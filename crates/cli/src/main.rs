@@ -10,7 +10,7 @@ use std::sync::Arc;
 #[derive(Parser)]
 #[command(name = "tinyssh", version, about = "TinySSH — 原生 SSH 客户端 CLI")]
 struct Cli {
-    /// 数据库路径（默认 ~/.tinyssh/tinyssh.db）
+    /// 数据库路径（正式版 ~/.tinyssh/tinyssh.db，Beta 版 ~/.tinyssh-beta/tinyssh.db）
     #[arg(long, global = true)]
     db: Option<String>,
 
@@ -103,11 +103,10 @@ fn db_path(cli: &Cli) -> Result<std::path::PathBuf> {
             if let Ok(p) = std::env::var("TINYSSH_DB") {
                 return Ok(std::path::PathBuf::from(p));
             }
-            let dir = dirs::home_dir()
-                .unwrap_or_else(|| std::path::PathBuf::from("."))
-                .join(".tinyssh");
-            std::fs::create_dir_all(&dir)?;
-            Ok(dir.join("tinyssh.db"))
+            let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("找不到用户目录"))?;
+            let path = tinyssh_vault::desktop::default_db(&home)?;
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            Ok(path)
         }
     }
 }
@@ -181,11 +180,29 @@ async fn main() -> Result<()> {
 
     // R44（§10.2）：vault 子命令需**独占写锁**，而 `SessionManager::open` 会先取锁
     // （同进程对同一库再取 flock 会失败）。故必须在打开 manager **之前**分派。
+    let auto_sync = tinyssh_vault::desktop::beta_channel()
+        && cli.db.is_none()
+        && std::env::var_os("TINYSSH_DB").is_none();
     if let Cmd::Vault { cmd } = cli.cmd {
         return vault_cmd(&db, cmd);
     }
 
     let m = SessionManager::open(&db)?;
+    if auto_sync {
+        let source = db
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(".tinyssh/tinyssh.db");
+        match m.center.vault.sync_stable(&source) {
+            Ok(Some(report)) if report.conflicts > 0 => {
+                eprintln!("保留 Beta 本地主机配置，跳过 {} 项", report.conflicts)
+            }
+            Err(_) => eprintln!("正式版主机同步失败，已保留 Beta 数据。请检查主密钥和数据库版本。"),
+            _ => {}
+        }
+    }
     // KI-071：CLI 是无头进程——主机指纹确认卡没有任何消费者（`approval` 子命令
     // 只管危险命令，且同库同进程独占），不登记「有人在看」的话 TOFU 门会空等
     // 审批超时（120s）才报「确认超时」。登记为无观察者：门立刻失败并提示先去

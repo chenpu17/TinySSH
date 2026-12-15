@@ -187,6 +187,11 @@ jobs:
           fi
           echo "VER=$VER" >> "$GITHUB_ENV"
       # 前端先于 cargo：tauri 编期内嵌 ../ui/dist（build.rs 校验），缺了直接编译失败
+      - name: 区分桌面 Beta 图标和应用名称
+        if: needs.verify.outputs.beta == 'true'
+        run: |
+          cp src-tauri/icons/beta/icon.{png,ico,icns} src-tauri/icons/
+          echo 'TAURI_CONFIG={"identifier":"com.tinyssh.app.beta","productName":"TinySSH Beta"}' >> "$GITHUB_ENV"
       - name: 前端构建
         run: npm ci && npm run build
         working-directory: ui
@@ -271,13 +276,16 @@ jobs:
         if: matrix.id == 'linux'
         run: |
           mkdir -p dist
+          pkg=tinyssh
+          name=TinySSH
+          if [[ "$VER" == *-beta.* ]]; then pkg=tinyssh-beta; name="TinySSH Beta"; fi
           debroot="$(mktemp -d)"
           mkdir -p "$debroot/DEBIAN" "$debroot/usr/bin" \
             "$debroot/usr/share/applications" \
             "$debroot/usr/share/icons/hicolor/512x512/apps"
-          install -m 755 target/release/tinyssh-app "$debroot/usr/bin/tinyssh-app"
+          install -m 755 target/release/tinyssh-app "$debroot/usr/bin/$pkg-app"
           cat > "$debroot/DEBIAN/control" <<EOF
-          Package: tinyssh
+          Package: $pkg
           Version: ${VER/-beta./~beta.}
           Section: net
           Priority: optional
@@ -288,20 +296,20 @@ jobs:
            Modern native SSH client with hybrid Stream Console, optional user-space
            persistent sessions (tinyssh-sessiond), SFTP, and native terminal agent hosting.
           EOF
-          cat > "$debroot/usr/share/applications/tinyssh.desktop" <<EOF
+          cat > "$debroot/usr/share/applications/$pkg.desktop" <<EOF
           [Desktop Entry]
           Type=Application
-          Name=TinySSH
-          Exec=/usr/bin/tinyssh-app
-          Icon=tinyssh
+          Name=$name
+          Exec=/usr/bin/$pkg-app
+          Icon=$pkg
           Categories=Network;
           EOF
-          cp src-tauri/icons/icon.png "$debroot/usr/share/icons/hicolor/512x512/apps/tinyssh.png"
+          cp src-tauri/icons/icon.png "$debroot/usr/share/icons/hicolor/512x512/apps/$pkg.png"
           dpkg-deb --build --root-owner-group "$debroot" "dist/TinySSH_${VER}_linux_amd64.deb"
           tgz="$(mktemp -d)"
-          cp target/release/tinyssh-app "$tgz/tinyssh-app"
-          cp target/release/tinyssh "$tgz/tinyssh"
-          tar -czf "dist/TinySSH_${VER}_linux_amd64.tar.gz" -C "$tgz" tinyssh-app tinyssh
+          cp target/release/tinyssh-app "$tgz/$pkg-app"
+          cp target/release/tinyssh "$tgz/$pkg"
+          tar -czf "dist/TinySSH_${VER}_linux_amd64.tar.gz" -C "$tgz" "$pkg-app" "$pkg"
 
       - name: 打包（macos · 双架构 .app + dmg）
         if: startsWith(matrix.id, 'macos')
@@ -334,6 +342,9 @@ jobs:
             done
           }
           mkdir -p dist
+          name=TinySSH
+          app_id=com.tinyssh.app
+          if [[ "$VER" == *-beta.* ]]; then name="TinySSH Beta"; app_id=com.tinyssh.app.beta; fi
           bundle_version="$VER"
           if [[ "$VER" == 2.0.0-beta.* ]]; then bundle_version="1.999.${VER##*.}"; fi
           # Info.plist 用 echo 行拼（函数体内 heredoc 终止符必须顶格，缩进会炸）
@@ -343,9 +354,9 @@ jobs:
               echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
               echo '<plist version="1.0">'
               echo '<dict>'
-              echo '  <key>CFBundleName</key><string>TinySSH</string>'
-              echo '  <key>CFBundleDisplayName</key><string>TinySSH</string>'
-              echo '  <key>CFBundleIdentifier</key><string>com.tinyssh.app</string>'
+              echo "  <key>CFBundleName</key><string>$name</string>"
+              echo "  <key>CFBundleDisplayName</key><string>$name</string>"
+              echo "  <key>CFBundleIdentifier</key><string>$app_id</string>"
               echo "  <key>CFBundleVersion</key><string>${bundle_version}</string>"
               echo "  <key>CFBundleShortVersionString</key><string>${VER%%-*}</string>"
               echo '  <key>CFBundleExecutable</key><string>TinySSH</string>'
@@ -360,7 +371,7 @@ jobs:
           # $1=架构标签 $2=二进制目录（native=target/release，交叉=target/<triple>/release）
           bundle_arch() {
             local staging="dist/staging-$1"
-            local app="$staging/TinySSH.app"
+            local app="$staging/$name.app"
             : > pkg.err
             run mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
             run cp "$2/tinyssh-app" "$app/Contents/MacOS/TinySSH"
@@ -376,15 +387,17 @@ jobs:
             run_retry codesign --verify --verbose=2 "$app"
             run ditto -c -k --keepParent "$app" "dist/TinySSH_${VER}_macos_$1.app.zip"
             # updater 轮：自动更新通道用 .app.tar.gz（tauri updater 的 mac 更新格式）
-            run tar -czf "dist/TinySSH_${VER}_macos_$1.app.tar.gz" -C "$staging" TinySSH.app
+            run tar -czf "dist/TinySSH_${VER}_macos_$1.app.tar.gz" -C "$staging" "$name.app"
             run ln -s /Applications "$staging/Applications"
-            run_retry hdiutil create -volname TinySSH -srcfolder "$staging" -ov -format UDZO \
+            run_retry hdiutil create -volname "$name" -srcfolder "$staging" -ov -format UDZO \
               "dist/TinySSH_${VER}_macos_$1.dmg"
             rm -rf "$staging"
             local tgz
             tgz="$(mktemp -d)"
-            run cp "$2/tinyssh" "$tgz/tinyssh"
-            run tar -czf "dist/tinyssh-cli_${VER}_macos_$1.tar.gz" -C "$tgz" tinyssh
+            local cli=tinyssh
+            if [[ "$VER" == *-beta.* ]]; then cli=tinyssh-beta; fi
+            run cp "$2/tinyssh" "$tgz/$cli"
+            run tar -czf "dist/tinyssh-cli_${VER}_macos_$1.tar.gz" -C "$tgz" "$cli"
           }
           bundle_arch arm64 target/release
           bundle_arch x86_64 target/x86_64-apple-darwin/release
@@ -401,7 +414,11 @@ jobs:
           ditto -x -k "$GITHUB_WORKSPACE/dist/TinySSH_${VER}_macos_arm64.app.zip" .
           export TINYSSH_DB="$PWD/smoke.db"
           export TINYSSH_MASTER_KEY="$(printf 'ab%.0s' $(seq 1 32))"
-          "./TinySSH.app/Contents/MacOS/TinySSH" > smoke.log 2>&1 &
+          name=TinySSH
+          app_id=com.tinyssh.app
+          if [[ "$VER" == *-beta.* ]]; then name="TinySSH Beta"; app_id=com.tinyssh.app.beta; fi
+          [[ $(plutil -extract CFBundleIdentifier raw "$name.app/Contents/Info.plist") == "$app_id" ]]
+          "./$name.app/Contents/MacOS/TinySSH" > smoke.log 2>&1 &
           pid=$!
           for i in $(seq 1 15); do
             sleep 1

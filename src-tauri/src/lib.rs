@@ -30,6 +30,7 @@ use updater::{check_update, updater_info, updater_install};
 use wire::{ApiState, CmdResult, WireError};
 
 struct AppState {
+    beta_sync: Option<serde_json::Value>,
     api: Arc<SessionManager>,
 }
 
@@ -127,7 +128,7 @@ pub fn run() {
                     continue;
                 }
                 let msg = format!(
-                    "TinySSH 存储库打开失败，无法启动：\n{e}\n\n常见原因：\n· 另一个 TinySSH 实例正在运行（同时只能运行一个）\n· 数据库文件损坏或被占用\n\n路径：{}",
+                    "TinySSH 存储库打开失败，无法启动：\n{e}\n\n常见原因：\n· 另一个 TinySSH 实例正在使用同一个数据库\n· 数据库文件损坏或被占用\n\n路径：{}",
                     db.display()
                 );
                 // Android：没有控制台，进程又马上 exit——把原因落到库旁的文件，
@@ -140,6 +141,20 @@ pub fn run() {
             }
         }
     };
+    #[cfg(feature = "mobile")]
+    let beta_sync = None;
+    #[cfg(not(feature = "mobile"))]
+    let beta_sync =
+        if tinyssh_vault::desktop::beta_channel() && std::env::var_os("TINYSSH_DB").is_none() {
+            let source = dirs_or_home().join(".tinyssh/tinyssh.db");
+            Some(match api.center.vault.sync_stable(&source) {
+                Ok(Some(report)) => serde_json::json!(report),
+                Ok(None) => serde_json::json!({"missing":true}),
+                Err(_) => serde_json::json!({"failed":true}),
+            })
+        } else {
+            None
+        };
     let terminal_input: Arc<TerminalInput> = Arc::default();
 
     let builder = tauri::Builder::default()
@@ -152,8 +167,27 @@ pub fn run() {
             .pubkey(updater_pubkey())
             .build(),
     );
+    let context = tauri::generate_context!();
+    #[cfg(not(feature = "mobile"))]
+    let context = {
+        let mut ctx = context;
+        if tinyssh_vault::desktop::beta_channel()
+            && matches!(
+                ctx.config().identifier.as_str(),
+                "com.tinyssh.app" | "com.tinyssh.app.beta"
+            )
+        {
+            ctx.config_mut().identifier = "com.tinyssh.app.beta".into();
+            ctx.config_mut().product_name = Some("TinySSH Beta".into());
+            ctx.package_info_mut().name = "TinySSH Beta".into();
+            for window in &mut ctx.config_mut().app.windows {
+                window.title = "TinySSH Beta".into();
+            }
+        }
+        ctx
+    };
     let app = builder
-        .manage(AppState { api: api.clone() })
+        .manage(AppState { api: api.clone(), beta_sync })
         .manage(terminal_input.clone())
         .manage(SelfMeter::default())
         .manage(Arc::new(CloseGuard::default()))
@@ -680,7 +714,7 @@ pub fn run() {
             scan_paste_danger,
             list_host_metadata, list_recent_hosts,
             read_screen, pty_size, send_keys, exec_human, read_host_metrics, read_npu_metrics, read_self_metrics, session_cwd, read_blocks, read_triggers, save_triggers, read_restore,
-            get_build_time,
+            get_build_time, beta_sync_status,
             check_update, export_diagnostics, updater_info, updater_install,
             shell_capability,
             list_local_shells,
@@ -698,7 +732,7 @@ pub fn run() {
                 arm_close_guard(window.app_handle());
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application");
     app.run(|app_handle: &tauri::AppHandle, event| {
         // KI-011：macOS 菜单 ⌘Q 的预定义 quit 会直接 NSApp terminate（不经本事件），
@@ -890,7 +924,17 @@ fn default_db_path() -> std::path::PathBuf {
             return dir.join(".tinyssh").join("tinyssh.db");
         }
     }
-    dirs_or_home().join(".tinyssh").join("tinyssh.db")
+    #[cfg(feature = "mobile")]
+    {
+        dirs_or_home().join(".tinyssh").join("tinyssh.db")
+    }
+    #[cfg(not(feature = "mobile"))]
+    {
+        tinyssh_vault::desktop::default_db(&dirs_or_home()).unwrap_or_else(|e| {
+            show_fatal_dialog(&e.to_string());
+            std::process::exit(101);
+        })
+    }
 }
 
 /// Android 应用私有 files 目录（`/data/user/<uid>/<pkg>/files`）。

@@ -52,6 +52,17 @@ elif [[ "$number" == 3 ]]; then
 - 改进弱网下长输出的中断响应。恢复备份时先验证有效凭据，错误口令不会覆盖当前库。
 - 升级前关闭桌面应用，用旧版 CLI 执行 `tinyssh vault backup before-beta3.db`，保留原设备上的主密钥。离线安装请下载本次发布中同架构的助手、清单和签名，避免混用旧版文件。
 EOF
+elif [[ "$number" == 4 ]]; then
+  cat >> notes.md <<'EOF'
+
+### Beta 4 · 桌面双版本共存
+
+- macOS 安装 TinySSH Beta.app，Windows 保留带版本号的便携版，Linux 使用 tinyssh-beta 包或解压 tinyssh-beta-app。Android 仍然覆盖升级。
+- 桌面版默认使用 `~/.tinyssh-beta/tinyssh.db`。启动时从默认正式库（包括 Beta 1–3 使用的库）单向同步主机及凭据，保留在 Beta 修改或删除的主机，不回写正式版。遇到指纹变化请单独核对。
+- 使用原系统账户和钥匙串。指定 `TINYSSH_DB` 或 CLI 的 `--db` 会关闭自动同步。两个版本不能同时打开同一个数据库。
+- 运行中的连接、主题、工作区和历史独立。切回正式版前请自行保存 Beta 中新建的主机。
+- 改进流式交互回显、中文选词、粘贴保护与跨主机切换。
+EOF
 fi
 cat >> notes.md <<EOF
 

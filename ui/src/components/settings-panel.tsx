@@ -938,6 +938,11 @@ export function SettingsPanel({
                     {buildTime ? <span className="dim">{t("（{0} 编译）", buildTime)}</span> : null}
                     {inTauri ? "" : t("（浏览器演示模式）")}
                   </div>
+                  {!mobilePlatform && (appVersion ?? APP_VERSION).includes("-beta.") && (
+                    <div className="dim" data-testid="beta-storage-note">
+                      {t("桌面 Beta 默认使用独立数据库。启动时从正式版单向同步主机和凭据，保留本地修改，不同步删除。指定自定义数据库时关闭同步。")}
+                    </div>
+                  )}
                   <div data-testid="about-author">{t("作者：陈普")}</div>
                   <div className="dim">{t("本地优先的 SSH 客户端：终端、主机库与凭据都留在本机。")}</div>
                   <div className="dim">{t("凭据以加密形式存于本机凭据库，界面与日志只显示指纹。")}</div>

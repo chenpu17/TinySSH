@@ -518,7 +518,7 @@ fn r44_migrate_on_latest_is_noop() {
 fn v2_upgrade_opens_legacy_db_with_agents_cleanly() {
     use base64::Engine;
     use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-    use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+    use chacha20poly1305::XChaCha20Poly1305;
 
     set_key();
     let dir = tempfile::tempdir().unwrap();
@@ -530,7 +530,7 @@ fn v2_upgrade_opens_legacy_db_with_agents_cleanly() {
     let ciphertext = XChaCha20Poly1305::new_from_slice(&[9u8; 32])
         .unwrap()
         .encrypt(
-            XNonce::from_slice(&nonce),
+            (&nonce).into(),
             Payload {
                 msg: b"migration-fixture",
                 aad: b"tinyssh-identity",

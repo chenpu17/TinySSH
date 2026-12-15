@@ -10,7 +10,7 @@ use base64::Engine as _;
 // 移动端若漏开该 feature，会因 keyring 未编译而显式失败，不会静默降级。
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{Key as ChachaKey, XChaCha20Poly1305, XNonce};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use rusqlite::{params, Connection};
 use session_api::{
     AuthDraft, AuthType, Charset, Error, Host, HostDraft, HostId, HostMeta, IdentityKind,
@@ -22,6 +22,8 @@ use tinyssh_platform_api::SecretStore;
 use zeroize::Zeroizing;
 
 pub mod db;
+#[cfg(not(feature = "mobile"))]
+pub mod desktop;
 pub mod sshcfg;
 
 pub use db::{SCHEMA_V1, SCHEMA_V5};
@@ -211,14 +213,13 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     // 倒回重跑）不会 duplicate column。
     if version < 8 {
         let has_col = |name: &str| -> Result<bool> {
-            Ok(conn
-                .query_row(
-                    "SELECT COUNT(*) FROM pragma_table_info('agents') WHERE name=?1",
-                    params![name],
-                    |r| r.get::<_, i64>(0),
-                )
-                .map(|c| c > 0)
-                .map_err(|e| Error::Storage(e.to_string()))?)
+            conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('agents') WHERE name=?1",
+                params![name],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|c| c > 0)
+            .map_err(db_err)
         };
         if !has_col("last_used_at")? {
             conn.execute_batch("ALTER TABLE agents ADD COLUMN last_used_at INTEGER;")
@@ -440,10 +441,10 @@ pub fn desktop_secret_store() -> std::sync::Arc<dyn SecretStore> {
 /// XChaCha20-Poly1305 加密：输出 [24B nonce || ct]。
 pub fn seal(master: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
     use rand::RngCore;
-    let cipher = XChaCha20Poly1305::new(ChachaKey::from_slice(master));
+    let cipher = XChaCha20Poly1305::new(master.into());
     let mut nonce_bytes = [0u8; 24];
     rand::rng().fill_bytes(&mut nonce_bytes);
-    let nonce = XNonce::from_slice(&nonce_bytes);
+    let nonce = (&nonce_bytes).into();
     let ct = cipher
         .encrypt(
             nonce,
@@ -463,8 +464,8 @@ pub fn open_seal(master: &[u8; 32], blob: &[u8]) -> Result<Vec<u8>> {
     if blob.len() < 25 {
         return Err(Error::Storage("bad blob".into()));
     }
-    let cipher = XChaCha20Poly1305::new(ChachaKey::from_slice(master));
-    let nonce = XNonce::from_slice(&blob[..24]);
+    let cipher = XChaCha20Poly1305::new(master.into());
+    let nonce = <&XNonce>::try_from(&blob[..24]).map_err(|_| Error::Storage("bad nonce".into()))?;
     cipher
         .decrypt(
             nonce,
@@ -1223,9 +1224,7 @@ impl Vault {
             out.push(HostMeta {
                 host_id,
                 favorite: favorite != 0,
-                last_connected_at: last
-                    .and_then(chrono::DateTime::from_timestamp_millis)
-                    .map(|t| t),
+                last_connected_at: last.and_then(chrono::DateTime::from_timestamp_millis),
             });
         }
         Ok(out)

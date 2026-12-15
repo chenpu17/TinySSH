@@ -2,7 +2,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +18,9 @@ const token = randomBytes(16).toString("hex");
 const result = Promise.withResolvers();
 const workspace = process.argv.includes("--workspace");
 const accounts = ["alpha", "bravo", "charlie"];
-const fixture = workspace ? { accounts, fingerprint: process.env.TINYSSH_LIVE_FINGERPRINT } : null;
+const importStable = workspace && platform !== "win32" &&
+  JSON.parse(readFileSync(join(root, "ui/package.json"))).version.includes("-beta.");
+const fixture = workspace ? { accounts, importStable, fingerprint: process.env.TINYSSH_LIVE_FINGERPRINT } : null;
 const server = createServer((req, res) => {
   const path = req.url;
   if (path === "/tick") {
@@ -84,12 +86,19 @@ try {
     const { TINYSSH_LIVE_PASSWORD: password, TINYSSH_LIVE_PORT: port } = process.env;
     if (!/^\d+$/.test(port ?? "") || !password || !fixture.fingerprint) throw Error("Run desktop-workspace.sh");
     const cli = join(env.CARGO_TARGET_DIR || join(root, "target"), "debug", "tinyssh");
+    if (importStable) {
+      // 只在临时 HOME 创建模拟正式库。Beta 必须用重新加密的密码登录。
+      env.HOME = dir;
+      mkdirSync(join(dir, ".tinyssh"));
+      env.TINYSSH_DB = join(dir, ".tinyssh", "tinyssh.db");
+    }
     for (const name of accounts) {
       const seed = spawnSync(cli, ["host", "add", name, "127.0.0.1", "--port", port,
         "--username", name, "--password-stdin"], { cwd: root, env, input: password, timeout: 10000 });
       if (seed.status !== 0) throw Error("Failed to seed isolated workspace");
     }
   }
+  if (importStable) delete env.TINYSSH_DB;
   const exe = platform === "win32" ? "tinyssh-app.exe" : "tinyssh-app";
   child = spawn(join(env.CARGO_TARGET_DIR || join(root, "target"), "debug", exe), [], {
     cwd: root, env, stdio: "inherit",
@@ -170,7 +179,7 @@ async function probe(token, platform, fixture, probeWorkspace) {
 }
 
 // 仅 desktop-workspace.sh 启用。在真实 WebView 内点击，通过后端核对会话。
-async function probeWorkspace({ check, find, test, report, accounts, fingerprint }) {
+async function probeWorkspace({ check, find, test, report, accounts, fingerprint, importStable }) {
   const all = sel => [...document.querySelectorAll(sel)];
   const card = name => all(".host-card").find(c => c.querySelector(".host-name").textContent === name);
   const active = () => find(".tab-active")?.dataset.sid;
@@ -179,6 +188,10 @@ async function probeWorkspace({ check, find, test, report, accounts, fingerprint
   const sessions = () => window.__TAURI_INTERNALS__.invoke("list_sessions");
   if (!find(".hostbar")) test("rail-hosts").click();
   await check("SSH host cards", () => accounts.every(card));
+  if (importStable) {
+    const sync = await window.__TAURI_INTERNALS__.invoke("beta_sync_status");
+    await check("import stable vault", () => sync?.added === accounts.length && !sync.conflicts);
+  }
   const targets = new Map();
   for (const [index, name] of accounts.entries()) {
     const scoped = index === 1;

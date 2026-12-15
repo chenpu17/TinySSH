@@ -58,6 +58,9 @@ export function t(zh: string, ...args: (string | number)[]): string {
 }
 
 const EN: Record<string, string> = {
+  "正式版主机同步失败，已保留 Beta 数据。请检查主密钥和数据库版本。": "Couldn't sync hosts from the stable version. Beta data was preserved. Check your master key and database version.",
+  "主机同步完成，新增 {0} 台，更新 {1} 台，保留本地配置 {2} 台": "Hosts synced. Added {0}, updated {1}, kept {2} local configurations.",
+  "桌面 Beta 默认使用独立数据库。启动时从正式版单向同步主机和凭据，保留本地修改，不同步删除。指定自定义数据库时关闭同步。": "Desktop Beta uses a separate database by default. At startup it imports hosts and credentials from the stable version, keeps local changes and ignores deletions. Custom databases disable sync.",
   // —— app-data：设置分类（导航） ——
   "外观": "Appearance",
   "色板 · 字号 · 缩放": "Palette · font size · zoom",
