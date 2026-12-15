@@ -1,5 +1,5 @@
 // Run after the UI build, with an interactive desktop. No production test hooks.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -16,6 +16,9 @@ const suffix = { darwin: ".macos", win32: ".windows" }[platform] ?? "";
 const config = JSON.parse(readFileSync(join(root, "src-tauri/tauri" + suffix + ".conf.json")));
 const token = randomBytes(16).toString("hex");
 const result = Promise.withResolvers();
+const workspace = process.argv.includes("--workspace");
+const accounts = ["alpha", "bravo", "charlie"];
+const fixture = workspace ? { accounts, fingerprint: process.env.TINYSSH_LIVE_FINGERPRINT } : null;
 const server = createServer((req, res) => {
   const path = req.url;
   if (path === "/tick") {
@@ -39,7 +42,7 @@ const server = createServer((req, res) => {
   if (path === "/smoke.js") {
     console.log("WebView requested probe");
     res.setHeader("Content-Type", "text/javascript");
-    return res.end(`(${probe})("${token}","${platform}")`);
+    return res.end(`(${probe})("${token}","${platform}",${JSON.stringify(fixture)},${probeWorkspace})`);
   }
   const ext = /^\/(?:assets\/)?[\w.-]+\.(js|css|woff2|wasm)$/.exec(path)?.[1];
   if (ext) {
@@ -77,12 +80,22 @@ try {
     env.XDG_CONFIG_HOME = join(dir, "config");
   }
   env.TINYSSH_MASTER_KEY = randomBytes(32).toString("hex");
+  if (workspace) {
+    const { TINYSSH_LIVE_PASSWORD: password, TINYSSH_LIVE_PORT: port } = process.env;
+    if (!/^\d+$/.test(port ?? "") || !password || !fixture.fingerprint) throw Error("Run desktop-workspace.sh");
+    const cli = join(env.CARGO_TARGET_DIR || join(root, "target"), "debug", "tinyssh");
+    for (const name of accounts) {
+      const seed = spawnSync(cli, ["host", "add", name, "127.0.0.1", "--port", port,
+        "--username", name, "--password-stdin"], { cwd: root, env, input: password, timeout: 10000 });
+      if (seed.status !== 0) throw Error("Failed to seed isolated workspace");
+    }
+  }
   const exe = platform === "win32" ? "tinyssh-app.exe" : "tinyssh-app";
   child = spawn(join(env.CARGO_TARGET_DIR || join(root, "target"), "debug", exe), [], {
     cwd: root, env, stdio: "inherit",
   });
   stopped = once(child, "exit");
-  deadline = setTimeout(() => result.reject(Error("Desktop smoke timed out")), 30000);
+  deadline = setTimeout(() => result.reject(Error("Desktop smoke timed out")), workspace ? 90000 : 30000);
   const raw = await Promise.race([result.promise, stopped.then(() => { throw Error("Desktop exited early"); })]);
   const report = JSON.parse(raw);
   console.log(JSON.stringify(report));
@@ -101,13 +114,13 @@ try {
 }
 
 // Runs inside the actual WKWebView / WebView2 / WebKitGTK.
-async function probe(token, platform) {
+async function probe(token, platform, fixture, probeWorkspace) {
   const report = { platform, ok: false, checks: [] };
   const find = sel => document.querySelector(sel);
   const test = id => find('[data-testid="' + id + '"]');
   async function check(label, predicate) {
     const end = performance.now() + 6000;
-    while (!predicate()) {
+    while (!(await predicate())) {
       if (performance.now() >= end) throw Error(label);
       // Occluded WebKit windows can throttle JS timers for seconds.
       await fetch("/tick", { cache: "no-store" });
@@ -145,6 +158,7 @@ async function probe(token, platform) {
       !document.documentElement.classList.contains("theme-switching"));
     test("settings-close").click();
     await check("terminal retained", () => !test("settings-close") && find(".term-session.active .xterm"));
+    if (fixture) await probeWorkspace({ check, find, test, report, ...fixture });
     report.ok = true;
   } catch (error) {
     report.error = String(error);
@@ -152,4 +166,80 @@ async function probe(token, platform) {
       Array.from(document.querySelectorAll(sel), el => el.className));
   }
   await fetch("/result/" + token, { method: "POST", body: JSON.stringify(report) });
+}
+
+// 仅 desktop-workspace.sh 启用。在真实 WebView 内点击，通过后端核对会话。
+async function probeWorkspace({ check, find, test, report, accounts, fingerprint }) {
+  const all = sel => [...document.querySelectorAll(sel)];
+  const card = name => all(".host-card").find(c => c.querySelector(".host-name").textContent === name);
+  const active = () => find(".tab-active")?.dataset.sid;
+  const focused = sid => active() === sid && find(".term-session.active")?.dataset.sid === sid &&
+    document.activeElement === find(".term-session.active .xterm-helper-textarea");
+  const sessions = () => window.__TAURI_INTERNALS__.invoke("list_sessions");
+  if (!find(".hostbar")) test("rail-hosts").click();
+  await check("SSH host cards", () => accounts.every(card));
+  const targets = new Map();
+  for (const [index, name] of accounts.entries()) {
+    const scoped = index === 1;
+    test(scoped ? "tabs-by-host" : "tabs-global").click();
+    await check("layout " + name, () => find(".hostbar").classList.contains("by-host") === scoped);
+    const ids = [];
+    for (let i = 0; i < 3; i++) {
+      const old = active();
+      if (i === 0) {
+        card(name).querySelector(".host-card-main").click();
+        if (scoped) {
+          await check("empty host", () => test("host-empty-connect") && !active());
+          test("host-empty-connect").click();
+        }
+        await check("first use " + name, () => find(".hk-dialog .hk-fp"));
+        const dialog = find(".hk-dialog");
+        if (dialog.classList.contains("hk-danger") || dialog.querySelector("b")?.textContent !== name ||
+            dialog.querySelector(".hk-fp").textContent !== fingerprint) throw Error("Unexpected SSH host key");
+        dialog.querySelector(".hk-actions button").click();
+      } else {
+        card(name).querySelector(".host-connect-btn").click();
+      }
+      await check(name + " terminal " + (i + 1), () => active() && active() !== old && focused(active()) &&
+        !card(name).querySelector(".host-connect-btn").disabled);
+      ids.push(active());
+    }
+    const actual = (await sessions()).filter(s => s.host_name === name && s.state === "Connected");
+    if (new Set(ids).size !== 3 || !ids.every(id => actual.some(s => s.id === id))) throw Error("Missing SSH sessions");
+    targets.set(name, ids[0]);
+    all(".tab").find(tab => tab.dataset.sid === ids[0]).click();
+    await check("remember oldest " + name, () => focused(ids[0]));
+  }
+  const screen = async sid => (await window.__TAURI_INTERNALS__.invoke("read_screen", { sid })).text;
+  const markers = new Map();
+  report.returns = {};
+  for (const layout of ["tabs-global", "tabs-by-host"]) {
+    test(layout).click();
+    await check(layout, () => test(layout).getAttribute("aria-pressed") === "true");
+    let clicks = 0;
+    for (const name of accounts) {
+      const target = targets.get(name);
+      card(name).querySelector(".host-card-main").click();
+      clicks++;
+      await check(layout + " return " + name, () => focused(target));
+      // 仅粘贴单行注释，不发回车。通过真实 SSH 回显核对输入目标。
+      const marker = "#" + layout + "-" + name;
+      markers.set(marker, target);
+      const data = new DataTransfer();
+      data.setData("text/plain", marker);
+      document.activeElement.dispatchEvent(new ClipboardEvent("paste", {
+        clipboardData: data, bubbles: true, cancelable: true,
+      }));
+      await check(layout + " paste " + name, async () => (await screen(target)).includes(marker));
+    }
+    const rows = await sessions();
+    if (rows.length !== 10 || rows.some(s => s.state !== "Connected")) throw Error("Connection count or state changed");
+    for (const row of rows) {
+      const text = await screen(row.id);
+      for (const [marker, target] of markers) {
+        if (text.includes(marker) !== (row.id === target)) throw Error("SSH input isolation failed");
+      }
+    }
+    report.returns[layout] = { clicks, sessions: rows.length };
+  }
 }

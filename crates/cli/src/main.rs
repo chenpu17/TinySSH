@@ -61,9 +61,12 @@ enum HostCmd {
         port: u16,
         #[arg(long)]
         username: String,
-        /// password 交互输入省略：直接传（试点）
+        /// 命令行参数可能被其他进程看到，自动化建议使用 --password-stdin
         #[arg(long)]
         password: Option<String>,
+        /// 从管道读取一行口令，保留首尾空格
+        #[arg(long, conflicts_with_all = ["password", "from_ssh_config"])]
+        password_stdin: bool,
         /// 跳板机（ProxyJump）：引用既有主机条目的 id 或名称（复用其凭据/TOFU）
         #[arg(long)]
         jump: Option<String>,
@@ -198,6 +201,21 @@ async fn main() -> Result<()> {
     }
 }
 
+fn read_password(mut input: impl std::io::BufRead) -> Result<String> {
+    let mut line = String::new();
+    input.read_line(&mut line)?;
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    if line.is_empty() {
+        bail!("标准输入未提供口令");
+    }
+    Ok(line)
+}
+
 async fn host_cmd(m: Arc<SessionManager>, cmd: HostCmd) -> Result<()> {
     match cmd {
         HostCmd::Add {
@@ -206,6 +224,7 @@ async fn host_cmd(m: Arc<SessionManager>, cmd: HostCmd) -> Result<()> {
             port,
             username,
             password,
+            password_stdin,
             jump,
             from_ssh_config,
         } => {
@@ -213,10 +232,19 @@ async fn host_cmd(m: Arc<SessionManager>, cmd: HostCmd) -> Result<()> {
                 import_ssh_config(&m).await?;
                 return Ok(());
             }
-            let auth = match password {
-                Some(p) => AuthDraft::Password { password: p },
-                None => bail!("--password required (或 --from-ssh-config)"),
+            let password = if password_stdin {
+                use std::io::IsTerminal;
+                let input = std::io::stdin();
+                if input.is_terminal() {
+                    bail!("请通过管道传入口令，避免在终端中回显");
+                }
+                read_password(input.lock())?
+            } else if let Some(p) = password {
+                p
+            } else {
+                bail!("请提供 --password-stdin、--password 或 --from-ssh-config");
             };
+            let auth = AuthDraft::Password { password };
             // ProxyJump：跳板按 id 或名称解析到既有主机条目（复用其凭据/TOFU）
             let jump_host_id = match jump {
                 Some(j) => {
@@ -382,4 +410,36 @@ async fn session_cmd(m: Arc<SessionManager>, cmd: SessionCmd) -> Result<()> {
 #[allow(dead_code)]
 fn _print_integration() {
     println!("{}", ssh_integration_snippet());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn piped_password_preserves_spaces_and_rejects_empty_input() {
+        for s in [" a ", " a \n", " a \r\n", " a \nnext"] {
+            assert_eq!(read_password(s.as_bytes()).unwrap(), " a ");
+        }
+        for s in ["", "\n", "\r\n"] {
+            assert!(read_password(s.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn password_source_is_explicit() {
+        let args = [
+            "tinyssh",
+            "host",
+            "add",
+            "demo",
+            "localhost",
+            "--username",
+            "ops",
+            "--password-stdin",
+        ];
+        assert!(Cli::try_parse_from(args).is_ok());
+        assert!(Cli::try_parse_from(args.into_iter().chain(["--password", "x"])).is_err());
+        assert!(Cli::try_parse_from(args.into_iter().chain(["--from-ssh-config"])).is_err());
+    }
 }
