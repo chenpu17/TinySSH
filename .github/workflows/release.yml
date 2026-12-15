@@ -160,6 +160,16 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm, cache-dependency-path: ui/package-lock.json }
       - uses: dtolnay/rust-toolchain@stable
+      - name: 提前安装 macOS Intel 标准库（下载失败最多重试两次）
+        if: matrix.id == 'macos'
+        timeout-minutes: 6
+        run: |
+          for delay in 5 15; do
+            if rustup target add x86_64-apple-darwin; then exit 0; fi
+            echo "::warning::Intel 标准库安装失败，${delay} 秒后重试"
+            sleep "$delay"
+          done
+          rustup target add x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: Linux webkit2gtk 依赖（tauri v2 = 4.1）
         if: matrix.id == 'linux'
@@ -189,15 +199,16 @@ jobs:
         if: startsWith(matrix.id, 'macos')
         run: |
           set -o pipefail
-          rustup target add x86_64-apple-darwin
           cargo build --release --target x86_64-apple-darwin -p tinyssh-app -p tinyssh-cli \
             --features tinyssh-app/custom-protocol 2>&1 | tee build-x64.log
       - name: 失败转储（error 行优先，注解匿名可读）
         if: failure()
         run: |
-          [ -f build.log ] || [ -f build-x64.log ] || exit 0
-          { grep -n -B2 -A8 '^error' build.log build-x64.log || true; } > err.txt
-          [ -s err.txt ] || tail -40 build.log > err.txt
+          log=build.log
+          if [ -f build-x64.log ]; then log=build-x64.log; fi
+          [ -f "$log" ] || exit 0
+          grep -n -B2 -A8 '^error' "$log" > err.txt || true
+          [ -s err.txt ] || tail -40 "$log" > err.txt
           split -l 4 err.txt chunk_ || true
           n=0
           for c in chunk_*; do
