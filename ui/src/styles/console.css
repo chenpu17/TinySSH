@@ -504,12 +504,27 @@
 
 /* Running bar when live command owns PTY */
 .sc-composer-running {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 8px 20px;
   outline: none;
   cursor: text;
+}
+
+.sc-composer-running .sc-live-input {
+  position: absolute;
+  left: 24px;
+  width: 1px;
+  height: 1em;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  resize: none;
 }
 
 .sc-composer-running.sc-passthrough-on {

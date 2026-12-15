@@ -10,7 +10,7 @@ import { isTurnRunning } from "./types";
 export interface StreamConsoleProps {
   drafts: Map<string, string>;
   inert: boolean;
-  onPasteLive: (text: string, start: string | null) => void;
+  onPasteLive: (text: string | null, start: string | null) => void;
   session: SessionInfo;
   username?: string;
   contextBar?: React.ReactNode;

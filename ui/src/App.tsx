@@ -863,6 +863,24 @@ export default function App() {
     (rules: TriggerRule[]) => invoke("save_triggers", { rules }) as Promise<TriggerRule[]>,
     [],
   );
+  // 剪贴板、风险扫描和人工确认均可能跨越命令结束。发送前核对当前回合，
+  // 避免原本发给交互程序的内容进入下一条命令或 shell 提示符。
+  const pasteLiveTurn = async (targetSid: string, liveStart: string, text: string) => {
+    const generation = focusGenRef.current;
+    try {
+      const rows = await invoke("read_blocks", { sid: targetSid, limit: 1 });
+      const last = rows.at(-1);
+      const target = termsRef.current.get(targetSid)?.term;
+      const state = sessionsRef.current.find(s => s.id === targetSid)?.state;
+      if (!target || (state !== "Connected" && state !== "Reconfirming") || generation !== focusGenRef.current ||
+          sidRef.current !== targetSid || !last || last.start !== liveStart || !isTurnRunning(last)) {
+        pushToast("err", t("交互已切换，未发送"));
+        return;
+      }
+      bcastSuppressRef.current = true;
+      try { target.paste(text); } finally { queueMicrotask(() => { bcastSuppressRef.current = false; }); }
+    } catch { pushToast("err", t("粘贴检查失败，未发送")); }
+  };
   // 十一轮续：粘贴入口统一（⌘V 与终端右键共用）——bracketed paste 语义由 xterm 按远端
   // DECSET 2004 自适配（不补换行不代执行）；远端未开启时多行内容 = 换行立即执行——预览确认后才发。
   // P0 轮：命中内置危险形态（Rust 判定）同样先确认再发——即便远端开着 bracketed paste，
@@ -880,8 +898,12 @@ export default function App() {
       return;
     }
     const multi = pasteGuardRef.current && /[\n\r]/.test(text) && (!!liveStart || !term.modes.bracketedPasteMode);
+    const generation = focusGenRef.current;
     const deliver = (risk: PasteHit[]) => {
-      if (liveStart && sidRef.current !== sessionSid) return;
+      if (liveStart && (sidRef.current !== sessionSid || generation !== focusGenRef.current)) {
+        pushToast("err", t("交互已切换，未发送"));
+        return;
+      }
       if (multi || risk.length) {
         const h = sessionsRef.current.find((x) => x.id === sessionSid);
         const paneName = paneKey ? paneTermsRef.current.get(paneKey)?.name : undefined;
@@ -895,6 +917,8 @@ export default function App() {
           paneKey,
           liveStart,
         });
+      } else if (liveStart) {
+        void pasteLiveTurn(sessionSid, liveStart, text);
       } else {
         bcastSuppressRef.current = true;
         try { term.paste(text); } finally { queueMicrotask(() => { bcastSuppressRef.current = false; }); }
@@ -10948,10 +10972,20 @@ export default function App() {
               onSendRawKeys={(keys) => {
                 void invoke("send_keys", { sid: current.id, keys }).catch(e => { if (!warnUnconfirmed(current.id, e)) pushToast("err", t("输入发送失败")); });
               }}
-              onPasteLive={(text, start) => {
+              onPasteLive={async (text, start) => {
                 const term = termsRef.current.get(current.id)?.term;
-                if (term && start) pasteTextIntoRef.current(term, current.id, text, undefined, start);
-                else pushToast("err", t("粘贴检查失败，未发送"));
+                if (!term || !start) { pushToast("err", t("粘贴检查失败，未发送")); return; }
+                if (text === null) {
+                  const owner = document.activeElement;
+                  try {
+                    text = await (inTauri ? clipboard.readText() : navigator.clipboard.readText());
+                  } catch { pushToast("err", t("粘贴检查失败，未发送")); return; }
+                  if (!owner?.isConnected || document.activeElement !== owner || sidRef.current !== current.id) {
+                    pushToast("err", t("交互已切换，未发送"));
+                    return;
+                  }
+                }
+                if (text) pasteTextIntoRef.current(term, current.id, text, undefined, start);
               }}
               onCopyText={(text, label) => {
                 void copyBlock(text, label);
@@ -11110,16 +11144,7 @@ export default function App() {
               if (pasteConfirm.liveStart) {
                 const { sid: targetSid, text, liveStart } = pasteConfirm;
                 setPasteConfirm(null);
-                void invoke("read_blocks", { sid: targetSid, limit: 1 }).then((rows) => {
-                  const last = rows.at(-1);
-                  const target = termsRef.current.get(targetSid)?.term;
-                  if (!target || sidRef.current !== targetSid || !last || last.start !== liveStart || !isTurnRunning(last)) {
-                    pushToast("err", t("交互已切换，未发送"));
-                    return;
-                  }
-                  bcastSuppressRef.current = true;
-                  try { target.paste(text); } finally { queueMicrotask(() => { bcastSuppressRef.current = false; }); }
-                }).catch(() => pushToast("err", t("粘贴检查失败，未发送")));
+                void pasteLiveTurn(targetSid, liveStart, text);
                 return;
               }
               if (pasteConfirm.kind === "rerun") {

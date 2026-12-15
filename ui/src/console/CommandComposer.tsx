@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { IconArrowUp, IconClock, IconFolder, IconTerminal, IconChevronRight } from "../icons";
 import { t } from "../i18n";
+import { isMacPlatform } from "../actions";
 
 export interface CommandComposerProps {
   inert: boolean;
   sessionId: string;
   drafts: Map<string, string>;
-  onPasteLive: (text: string, start: string | null) => void;
+  /** null 表示使用桌面剪贴板快捷键，粘贴事件则直接提供文本。 */
+  onPasteLive: (text: string | null, start: string | null) => void;
   hostName: string;
   cwd: string | null;
   connected: boolean;
@@ -57,9 +59,7 @@ function encodeLiveKeyEvent(e: React.KeyboardEvent): string | null {
     case "Delete":
       return "\x1b[3~";
     default:
-      if (e.key.length === 1 && !e.altKey) {
-        return e.key;
-      }
+      // 普通字符与输入法走 input；keydown 只编码终端控制键。
       return null;
   }
 }
@@ -125,7 +125,8 @@ export function CommandComposer({
   const [passthroughFocused, setPassthroughFocused] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const liveCaptureRef = useRef<HTMLDivElement | null>(null);
+  const liveCaptureRef = useRef<HTMLTextAreaElement | null>(null);
+  const composing = useRef<HTMLTextAreaElement | null>(null);
 
   // Deduplicated history (most recent first) for Ctrl+R fuzzy search.
   const uniqueRecentHistory = useMemo(() => {
@@ -163,7 +164,7 @@ export function CommandComposer({
         !active?.matches(".term-session.active .xterm-helper-textarea, .st-modes button")) return;
     const target = running ? liveCaptureRef.current : textareaRef.current;
     target?.focus({ preventScroll: true });
-  }, [running, connected, sessionId, inert]);
+  }, [running, runningStartedAt, connected, sessionId, inert]);
 
   useEffect(() => {
     if (!running) {
@@ -221,41 +222,75 @@ export function CommandComposer({
   if (running) {
     return (
       <div
-        ref={liveCaptureRef}
-        tabIndex={0}
         role="region"
         aria-label={t("命令运行中，键盘输入直通远端 PTY")}
         className={"sc-composer sc-composer-running" + (passthroughFocused ? " sc-passthrough-on" : "")}
         data-testid="stream-running-bar"
-        onFocus={() => setPassthroughFocused(true)}
-        onBlur={() => setPassthroughFocused(false)}
         onClick={(e) => {
           if ((e.target as HTMLElement).closest("button")) return;
           liveCaptureRef.current?.focus();
         }}
         onPaste={(e) => {
-          if (!connected || !onSendRawKeys) return;
-          const text = e.clipboardData?.getData("text");
-          if (text) {
-            e.preventDefault();
-            e.stopPropagation();
-            onPasteLive(text, runningStartedAt);
-          }
-        }}
-        onKeyDown={(e) => {
-          if ((e.target as HTMLElement).closest("button")) return;
-          if (!connected) return;
-          const seq = encodeLiveKeyEvent(e);
-          if (seq === null) return;
           e.preventDefault();
           e.stopPropagation();
-          if (seq === "\x03") {
-            onInterrupt();
-          } else {
-            onSendRawKeys?.(seq);
-          }
+          if (!connected || inert || !onSendRawKeys) return;
+          const text = e.clipboardData.getData("text/plain");
+          if (text) onPasteLive(text, runningStartedAt);
         }}
       >
+        {/* IME 需要可编辑焦点。仅组字期间允许浏览器暂存候选，提交立即清空，
+            不进入命令草稿、React 状态或历史。换回合时替换输入节点。 */}
+        <textarea
+          key={runningStartedAt}
+          ref={liveCaptureRef}
+          className="sc-live-input"
+          data-testid="stream-live-input"
+          disabled={!connected || inert}
+          aria-label={t("命令运行中，键盘输入直通远端 PTY")}
+          rows={1} spellCheck={false} autoComplete="off" autoCorrect="off" autoCapitalize="off"
+          onFocus={() => setPassthroughFocused(true)}
+          onBlur={e => {
+            composing.current = null;
+            e.currentTarget.value = "";
+            setPassthroughFocused(false);
+          }}
+          onCompositionStart={e => { composing.current = e.currentTarget; }}
+          onCompositionEnd={e => {
+            const el = e.currentTarget;
+            const owner = composing.current === el;
+            composing.current = null;
+            el.value = "";
+            if (owner && document.activeElement === el && !el.disabled && e.data) onSendRawKeys?.(e.data);
+          }}
+          onInput={e => {
+            const el = e.currentTarget;
+            const event = e.nativeEvent as InputEvent;
+            if (composing.current === el || event.isComposing) return;
+            const text = el.value;
+            el.value = "";
+            if (el.disabled || document.activeElement !== el || !text) return;
+            if (event.inputType === "insertText") onSendRawKeys?.(text);
+          }}
+          onKeyDown={e => {
+            if (inert || !connected || e.nativeEvent.isComposing || e.keyCode === 229 ||
+                composing.current === e.currentTarget) return;
+            // Windows/Linux 的显式复制组合不能变成 SIGINT。
+            if (!isMacPlatform() && e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") return;
+            if (!isMacPlatform() && !e.metaKey && !e.altKey &&
+                ((e.ctrlKey && e.key.toLowerCase() === "v") || (e.shiftKey && e.key === "Insert"))) {
+              e.preventDefault();
+              e.stopPropagation();
+              onPasteLive(null, runningStartedAt);
+              return;
+            }
+            const seq = encodeLiveKeyEvent(e);
+            if (seq === null) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (seq === "\x03") onInterrupt();
+            else onSendRawKeys?.(seq);
+          }}
+        />
         <span className="sc-run-dot" aria-hidden="true" />
         <span className="sc-run-label">
           {passthroughFocused
@@ -298,6 +333,7 @@ export function CommandComposer({
               }}
               onKeyDown={(e) => {
                 e.stopPropagation();
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Escape") {
                   e.preventDefault();
                   setSearchOpen(false);
