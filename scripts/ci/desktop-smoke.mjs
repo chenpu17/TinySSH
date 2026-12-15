@@ -162,6 +162,7 @@ async function probe(token, platform, fixture, probeWorkspace) {
     report.ok = true;
   } catch (error) {
     report.error = String(error);
+    report.focus = { window: document.hasFocus(), element: document.activeElement?.className };
     report.layout = [".tab", ".term-session", ".xterm", ".toast"].map(sel =>
       Array.from(document.querySelectorAll(sel), el => el.className));
   }
@@ -200,8 +201,22 @@ async function probeWorkspace({ check, find, test, report, accounts, fingerprint
       } else {
         card(name).querySelector(".host-connect-btn").click();
       }
-      await check(name + " terminal " + (i + 1), () => active() && active() !== old && focused(active()) &&
-        !card(name).querySelector(".host-connect-btn").disabled);
+      // 系统在建连期间切走时，后台连接按设计不夺焦。只在测试窗口失焦时
+      // 手动选择后端确认的新标签，前台仍须自动进入。
+      let selected = false;
+      await check(name + " terminal " + (i + 1), async () => {
+        if (!document.hasFocus() && !selected && (!active() || active() === old)) {
+          const added = (await sessions()).find(s => s.host_name === name && s.state === "Connected" && !ids.includes(s.id));
+          const tab = added && all(".tab").find(t => t.dataset.sid === added.id);
+          if (tab) {
+            tab.click();
+            selected = true;
+            report.backgroundSelections = (report.backgroundSelections ?? 0) + 1;
+          }
+        }
+        return active() && active() !== old && focused(active()) &&
+          !card(name).querySelector(".host-connect-btn").disabled;
+      });
       ids.push(active());
     }
     const actual = (await sessions()).filter(s => s.host_name === name && s.state === "Connected");
@@ -242,4 +257,49 @@ async function probeWorkspace({ check, find, test, report, accounts, fingerprint
     }
     report.returns[layout] = { clicks, sessions: rows.length };
   }
+
+  // 新选一个没有历史粘贴的 SSH 终端，交互正文只经 WebView 的输入控件。
+  const other = all(".tab").find(tab => tab.dataset.sid !== active());
+  other.click();
+  const sid = other.dataset.sid;
+  await check("interactive target", () => focused(sid));
+  await window.__TAURI_INTERNALS__.invoke("send_keys", { sid, keys: "sh /tmp/check-input.sh\r" });
+  await check("SSH echo disabled", async () => (await screen(sid)).includes("NOECHO_READY"));
+  test("console-mode-toggle").click();
+  const live = () => test("stream-live-input");
+  await check("live focus", () => live() && document.activeElement === live());
+  const key = (key, ctrlKey = false) => live().dispatchEvent(
+    new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true, cancelable: true }));
+  const type = text => {
+    live().value = text;
+    live().dispatchEvent(new InputEvent("input", { inputType: "insertText", data: text, bubbles: true }));
+  };
+  live().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  live().value = "zhongwen";
+  live().dispatchEvent(new CompositionEvent("compositionend", { data: "中文", bubbles: true }));
+  type("-42");
+  key("Enter");
+  await check("SSH exact input", async () => (await screen(sid)).includes("INPUT_OK"));
+  await check("no visible echo", async () => !live().value && !(await screen(sid)).includes("中文-42") &&
+    !test("stream-console").textContent.includes("中文-42"));
+  // 从按回车到核心快照、流式 DOM 首次可读，包含约 40ms 的采样间隔。
+  // 避开刚进入流式视图时的首次全量读取和 OSC 133 标记刷新。
+  for (let i = 0; i < 6; i++) await fetch("/tick", { cache: "no-store" });
+  report.replyMs = [];
+  for (let n = 1; n <= 5; n++) {
+    type("next");
+    const start = performance.now();
+    key("Enter");
+    const marker = "REPLY_OK_" + n;
+    await check("SSH reply " + n, async () => (await screen(sid)).includes(marker));
+    const core = Math.round(performance.now() - start);
+    await check("stream reply " + n, () => test("stream-console").textContent.includes(marker));
+    report.replyMs.push({ core, stream: Math.round(performance.now() - start) });
+  }
+  key("c", true);
+  await check("SSH interrupt", async () => (await screen(sid)).includes("INTERRUPTED"));
+  await check("composer focus restored", () => test("stream-composer-input") &&
+    document.activeElement === test("stream-composer-input") && !test("stream-composer-input").value);
+  test("console-mode-toggle").click();
+  await check("classic focus restored", () => focused(sid));
 }

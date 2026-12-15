@@ -8,7 +8,7 @@ unset DOCKER_CONTEXT
 export DOCKER_HOST="$endpoint"
 cargo build --locked -j 4 -p tinyssh-cli
 container=$(docker run -d --init -p 127.0.0.1::22 "${TINYSSH_SMOKE_IMAGE:-alpine:3.22}" timeout 900 sh -ec '
-  apk add --no-cache openssh-server
+  command -v sshd >/dev/null || apk add --no-cache openssh-server || { sleep 3; apk add --no-cache openssh-server; }
   mkdir -p /run/sshd
   for account in alpha bravo charlie; do adduser -D "$account"; done
   ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/ssh_host_ed25519_key
@@ -28,6 +28,25 @@ export TINYSSH_LIVE_PORT="${BASH_REMATCH[1]}"
 fingerprint=$(docker exec "$container" cat /etc/ssh/ssh_host_ed25519_key.pub | ssh-keygen -lf - | awk '{print $2}')
 [[ $fingerprint == SHA256:* ]]
 export TINYSSH_LIVE_FINGERPRINT="$fingerprint"
+# 仅读取合成字符，关闭回显时不输出正文。显式 OSC 133 标记可在 ash 上复验。
+docker exec -i "$container" sh -c 'cat >/tmp/check-input.sh' <<'SH'
+printf '\033]133;A\007$ \033]133;B\007check-input\r\n\033]133;C\007'
+trap 'stty echo; printf "INTERRUPTED\\n\\033]133;D;130\\007"; exit 130' INT
+stty -echo
+printf 'NOECHO_READY\n'
+IFS= read -r answer
+stty echo
+if [ "$answer" != '中文-42' ]; then printf 'INPUT_MISMATCH\n'; exit 1; fi
+unset answer
+printf 'INPUT_OK\n'
+n=0
+while IFS= read -r answer; do
+  case "$answer" in
+    next) n=$((n + 1)); printf 'REPLY_OK_%s\n' "$n" ;;
+    *) printf 'UNEXPECTED_INPUT\n' ;;
+  esac
+done
+SH
 password=$(openssl rand -hex 24)
 for account in alpha bravo charlie; do
   printf '%s:%s\n' "$account" "$password"

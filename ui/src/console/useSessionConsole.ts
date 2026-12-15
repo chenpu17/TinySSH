@@ -3,7 +3,7 @@ import type { Terminal } from "@xterm/xterm";
 import { invoke } from "../adapter/bridge";
 import type { BlockInfo, SessionInfo } from "../adapter/wire";
 import { t } from "../i18n";
-import type { ConsoleViewMode } from "./types";
+import { isTurnRunning, type ConsoleViewMode } from "./types";
 
 type TerminalMap = { current: ReadonlyMap<string, { term: Terminal }> };
 
@@ -100,6 +100,48 @@ export function useSessionConsole(
       }
     }
   }, [sid, stream, terms, switchClassic, toast, splitActive]);
+
+  // 交互问答、进度刷新只有普通输出，不会重复产生 OSC 133 边界。
+  // 只订阅前台运行中的 PTY，合并高频写入，始终最多一个增量读取在途。
+  const last = blocksList.at(-1);
+  const liveStart = last && isTurnRunning(last) ? last.start : null;
+  useLayoutEffect(() => {
+    if (!stream || streamAltScreen || !terminal || !sid || !liveStart) return;
+    let disposed = false, dirty = false, busy = false;
+    let timer: number | undefined;
+    const schedule = () => {
+      dirty = true;
+      if (!disposed && !busy && timer === undefined) timer = window.setTimeout(refresh, 64);
+    };
+    const refresh = async () => {
+      timer = undefined;
+      dirty = false;
+      busy = true;
+      const version = request.current;
+      try {
+        const rows = await invoke("read_blocks", { sid, limit: 1 });
+        const tail = rows.at(-1);
+        if (disposed || version !== request.current || !tail || tail.start !== liveStart) return;
+        setPage(prev => {
+          const old = prev?.rows.at(-1);
+          if (!prev || prev.sid !== sid || !old || old.start !== liveStart || !isTurnRunning(old)) return prev;
+          if (isTurnRunning(tail) && old.output === tail.output && old.output_ansi === tail.output_ansi &&
+              old.output_truncated === tail.output_truncated) return prev;
+          return { sid, rows: [...prev.rows.slice(0, -1), tail] };
+        });
+      } catch { /* 保留上次结果，完整轮询负责错误提示与降级 */ }
+      finally {
+        busy = false;
+        if (dirty) schedule();
+      }
+    };
+    const sub = terminal.onWriteParsed(schedule);
+    return () => {
+      disposed = true;
+      sub.dispose();
+      window.clearTimeout(timer);
+    };
+  }, [stream, streamAltScreen, terminal, sid, liveStart]);
 
   const toggleConsoleMode = useCallback(() => {
     if (stream) switchClassic();
