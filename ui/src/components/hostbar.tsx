@@ -2,7 +2,6 @@
 // 导入面板挂载点、设置钮与宽度抓手。从 App.tsx 原样出仓，本文件只收 props 呈现，
 // 零语义变更。过滤/排序/相位文案用 app-data 共享口径（hostMatches/byName/phaseText）。
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
-import { errMsg } from "../adapter/errors";
 import type { AppAction } from "../actions";
 import type {
   AttemptPhase, ErrorPayload, Host, HostDraft, LocalShell, SessionInfo, SshConfigPreview,
@@ -19,7 +18,8 @@ import { HostSymbol } from "./host-symbol";
 
 export interface HostbarProps {
   onLayout?: (byHost: boolean) => void;
-  onOpenHost?: (host: Host) => void;
+  byHost: boolean;
+  onOpenHost: (host: Host) => void;
   alerts?: ReadonlySet<string>;
   hints: ReadonlyMap<string, string>;
   actions?: ReactNode;
@@ -63,15 +63,13 @@ export interface HostbarProps {
   setEditingHost: (h: Host | null) => void;
   setPrefillEntry: (v: SshConfigPreview | null) => void;
   setHostMenu: (m: { x: number; y: number; hostId: string } | null) => void;
-  attachSession: (sid: string) => Promise<void>;
   createSession: (h: Host, intoSplit?: boolean, draft?: HostDraft) => void;
   cancelConnect: (hostId: string) => Promise<void>;
-  pushToast: (kind: "ok" | "err" | "info", text: string) => void;
   refreshLists: () => void;
 }
 
 export function Hostbar({
-  onLayout, onOpenHost, alerts, hints,
+  onLayout, byHost, onOpenHost, alerts, hints,
   actions, hostSessions, settingsOpen, hostbarWidth, hosts, sessions, activeHostId, hostsLoaded, hostsError,
   filteredHosts, favHosts, otherHosts, allTags, activeTag,
   localHost, localShells, onLocalShell,
@@ -79,13 +77,12 @@ export function Hostbar({
   hostSearchRef, hostDebounceRef, hostQuery, setHostQuery,
   gripDrag, gripDown, gripMove, gripUp, dispatchRef,
   setTagFilter, setShowImport, setShowAddHost, setEditingHost, setPrefillEntry,
-  setHostMenu, attachSession, createSession,
-  cancelConnect, pushToast, refreshLists,
+  setHostMenu, createSession,
+  cancelConnect, refreshLists,
 }: HostbarProps) {
   // 全局查找、快捷键和跨主机分屏都能从侧栏之外选中主机。
   // 只在目标切换或解除过滤时滚动，后台轮询不打断用户浏览。
   const list = useRef<HTMLDivElement>(null);
-  const byHost = !!onOpenHost;
   useLayoutEffect(() => {
     if (!byHost || !activeHostId) return;
     const host = list.current?.querySelector<HTMLElement>('.host-card[aria-current="true"]');
@@ -115,7 +112,7 @@ export function Hostbar({
   const hostAttempt = (hostId: string) => Object.values(attempts).find((a) => a.hostId === hostId) ?? null;
   return (
     <>
-      <aside className={"hostbar" + (onOpenHost ? " by-host" : "")} style={{ width: hostbarWidth }} aria-label={t("主机栏")}>
+      <aside className={"hostbar" + (byHost ? " by-host" : "")} style={{ width: hostbarWidth }} aria-label={t("主机栏")}>
         <div className="hb-top">
           <div className="hb-search">
             <IconSearch size={13} />
@@ -155,14 +152,7 @@ export function Hostbar({
                   .filter((h) => hostMatches(h, qN))
                   .sort(byName);
                 if (pool.length === 0) return;
-                const h = pool[0];
-                if (onOpenHost) { onOpenHost(h); return; }
-                if (connectingIds.has(h.id)) return;
-                const mine = sessions.filter((s) => s.host_id === h.id);
-                const live = mine.filter((s) => s.state !== "Disconnected");
-                const latest = [...live].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
-                if (latest) { void attachSession(latest.id).catch((er) => pushToast("err", errMsg(er))); }
-                else createSession(h);
+                onOpenHost(pool[0]);
               }} />
             {searchValue && (
               <button type="button" className="hb-search-clear" data-testid="host-search-clear"
@@ -182,9 +172,9 @@ export function Hostbar({
         </div>
         {onLayout && (
           <div className="host-layout" role="group" aria-label={t("标签显示范围")}>
-            <button className="ghost" data-testid="tabs-global" aria-pressed={!onOpenHost}
+            <button className="ghost" data-testid="tabs-global" aria-pressed={!byHost}
               onClick={() => onLayout(false)}>{t("全部标签")}</button>
-            <button className="ghost" data-testid="tabs-by-host" aria-pressed={!!onOpenHost}
+            <button className="ghost" data-testid="tabs-by-host" aria-pressed={byHost}
               onClick={() => onLayout(true)}>{t("按主机")}</button>
           </div>
         )}
@@ -225,20 +215,12 @@ export function Hostbar({
             const renderHostCard = (h: Host, isLocal = false) => {
               // 该主机的现有会话（五人走查·林姐：误点已连主机静默开重复会话）。
               // 在线徽章 + 点击切到最近会话；显式另开走右侧「连接」钮
-              const hint = onOpenHost && hints.get(h.id);
+              const hint = byHost && hints.get(h.id);
               const openLabel = t("打开主机工作区 {0}", hint ? h.name + " · " + endpointText(h) : h.name);
               const mine = sessions.filter((s) => s.host_id === h.id);
-              const live = mine.filter((s) => s.state !== "Disconnected");
+              const live = mine.filter((s) => s.state !== "Disconnected" && s.state !== "Closed");
               const anyOnline = mine.some((s) => s.state === "Connected");
-              // 最近会话按时间戳比较：chrono 秒级无小数、纳秒级带小数位，
-              // 字符串字典序在「同一秒内混合精度」时会错序（'Z' > '.'）
-              const latest = [...live].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
-              const activate = () => {
-                if (onOpenHost) { onOpenHost(h); return; }
-                if (connectingIds.has(h.id)) return; // §280：仅本主机连接中忽略，其他主机不受扰
-                if (latest) { void attachSession(latest.id).catch((e) => pushToast("err", errMsg(e))); return; }
-                createSession(h);
-              };
+              const activate = () => onOpenHost(h);
               return (
                 <Fragment key={h.id}>
                 <div className="host-card" data-disambiguate={hint ? true : undefined}
@@ -251,7 +233,7 @@ export function Hostbar({
                     setHostMenu({ x: e.clientX, y: e.clientY, hostId: h.id });
                   }}
                   role="button"
-                  aria-label={onOpenHost ? openLabel : latest
+                  aria-label={byHost ? openLabel : live.length > 0
                     ? t("主机 {0}（{1}）——Enter 切换到最近会话", h.name, `${h.username}@${h.address}:${h.port}`)
                     : t("主机 {0}（{1}）——Enter 连接", h.name, `${h.username}@${h.address}:${h.port}`)}
                   onKeyDown={(e) => {
@@ -264,8 +246,8 @@ export function Hostbar({
                     ? t("本机 PTY——内置条目：不可编辑、不可删除\n默认 shell 在 设置 → 终端 选择；右键可用指定 shell 新开")
                     : `${h.username}@${h.address}:${h.port}\n${t("指纹：")}${h.fingerprint ?? t("首次连接时确认")}\n${t("编码：")}${h.charset === "gbk" ? t("GBK（中文 Windows / 老旧设备）") : "UTF-8"}`}>
                   {/* R8：高频动作（连接）拿主区大点击目标；编辑/删除在右侧 hover 操作组 */}
-                  <div className="host-card-main" style={{ cursor: !onOpenHost && connectingIds.has(h.id) ? "default" : "pointer" }}
-                    title={onOpenHost ? openLabel : latest
+                  <div className="host-card-main" style={{ cursor: !byHost && connectingIds.has(h.id) ? "default" : "pointer" }}
+                    title={byHost ? openLabel : live.length > 0
                       ? (isLocal
                         ? t("已有 {0} 个本地终端——点击切换到最近会话，右侧「连接」可另开", mine.length)
                         : `${t("该主机已有会话——点击切换到最近会话，右侧「连接」可另开新会话")}\n${h.username}@${h.address}:${h.port}\n${t("指纹：")}${h.fingerprint ?? t("首次连接时确认")}\n${t("编码：")}${h.charset === "gbk" ? t("GBK（中文 Windows / 老设备）") : "UTF-8"}`)
@@ -277,7 +259,7 @@ export function Hostbar({
                     <div className="host-line">
                       <HostSymbol id={h.id} local={isLocal} />
                       <span className="host-name">{h.name}</span>
-                      {onOpenHost && mine.some(s => alerts?.has(s.id)) &&
+                      {byHost && mine.some(s => alerts?.has(s.id)) &&
                         <span className="host-alert" title={t("等待关注")}>◆</span>}
                       {mine.length > 0 && (
                         <span className={"auth-tag live-tag" + (anyOnline ? " on" : "")}

@@ -55,8 +55,15 @@ const ok = (name, cond, detail = "") => {
   eq("尚未访问过优先选在线会话", recentSession(entries, "A", []).id, "c");
   const visits = recordVisit([{host:"A", tab:"other", sid:"c"}], {host:"A", tab:"ab", sid:"a"});
   eq("最近主动使用的断线标签仍可找到", recentSession(entries, "A", visits).id, "a");
-  eq("排除正在关闭的会话", recentSession(entries, "A", visits, "a").id, "c");
-  eq("关掉最后一个标签不跨主机", recentSession(entries, "B", visits, "b"), undefined);
+  const live = {liveOnly:true};
+  eq("全部标签跳过断线历史", recentSession(entries, "A", visits, live).id, "c");
+  eq("全部标签仅有断线会话时可直连", recentSession([group], "A", visits, live), undefined);
+  const pair = [{kind:"group", tabId:"ac", members:[{...a,state:"Connected",created_at:"2026-01-01T00:00:00Z"},
+    {...c,created_at:"2026-01-01T00:00:00.123Z"}]}];
+  eq("全部标签无访问记录时按创建时间回退", recentSession(pair, "A", [], live).id, "c");
+  eq("同机分屏优先找回最近窗格", recentSession(pair, "A", [{host:"A",tab:"ac",sid:"a"}], live).id, "a");
+  eq("排除正在关闭的会话", recentSession(entries, "A", visits, {exclude:"a"}).id, "c");
+  eq("关掉最后一个标签不跨主机", recentSession(entries, "B", visits, {exclude:"b"}), undefined);
   eq("旧连接 ID 失效后通过稳定标签找回", recentSession(entries, "A", [{host:"A",tab:"ab",sid:"old"}]).id, "a");
 }
 

@@ -461,14 +461,14 @@ export default function App() {
     hostMember(e, scopeId, entryFocusSid(e, viewStateRef.current.groupFocus));
   const activeTabId = sid ? tabEntityOfSid(tabStateRef.current, sid)?.id : undefined;
   useLayoutEffect(() => {
-    if (assembling || !scopeId || !activeTabId || !sid) return;
-    setSelectedHost(scopeId);
-    visitsRef.current = recordVisit(visitsRef.current, { host: scopeId, tab: activeTabId, sid });
+    if (assembling || !current?.host_id || !activeTabId || !sid) return;
+    if (scopeId) setSelectedHost(scopeId);
+    visitsRef.current = recordVisit(visitsRef.current, { host: current.host_id, tab: activeTabId, sid });
     // 仅持久化主机与标签身份，运行期连接 ID 和输入都不写入。
     try {
       localStorage.setItem("ui.hostTabVisits", JSON.stringify(visitsRef.current.map(({ host, tab }) => ({ host, tab }))));
     } catch { /* 隐私模式只在本窗口内记忆 */ }
-  }, [assembling, scopeId, activeTabId, sid]);
+  }, [assembling, current?.host_id, scopeId, activeTabId, sid]);
   const visibleIds = useMemo(() => new Set(barEntries.map(e => e.tabId)), [barEntries]);
   const collapsedCount = barEntries.filter(e => e.collapsed).length;
   // 标签活跃度的节拍定时器要读最新条目（terminal/activity.ts 的 tick）：渲染期同步，免得为它再开一条依赖链
@@ -6586,10 +6586,13 @@ export default function App() {
   }, [commitSplitGroups]);
 
   const openHost = (host: Host) => {
-    setRightPanel(null);
-    const target = recentSession(tabEntries, host.id, visitsRef.current);
+    if (!byHost && connectingIds.has(host.id)) return;
+    if (byHost) setRightPanel(null);
+    const target = recentSession(tabEntries, host.id, visitsRef.current, { liveOnly: !byHost });
     if (target) {
       void attachSession(target.id).catch(e => pushToast("err", errMsg(e)));
+    } else if (!byHost) {
+      void createSession(host);
     } else {
       detach(true);
       setSelectedHost(host.id);
@@ -6855,7 +6858,7 @@ export default function App() {
   const restoreHostAfterClose = useCallback((id: string) => {
     const hostId = scopeRef.current;
     if (!hostId || sidRef.current !== id) return false;
-    const next = recentSession(tabStateRef.current.entries, hostId, visitsRef.current, id);
+    const next = recentSession(tabStateRef.current.entries, hostId, visitsRef.current, { exclude: id });
     detach(true);
     setSelectedHost(hostId);
     if (next) void attachSessionRef.current(next.id).catch(e => pushToast("err", errMsg(e)));
@@ -9978,7 +9981,7 @@ export default function App() {
              标签筛选、收藏分组卡片、导入面板挂载点、设置钮与宽度抓手 */
           <Hostbar
             onLayout={desktopLayout ? switchLayout : undefined}
-            onOpenHost={byHost ? openHost : undefined}
+            byHost={byHost} onOpenHost={openHost}
             alerts={bellSids}
             hints={hints}
             actions={dockActions ? workspaceActions : undefined}
@@ -10005,9 +10008,9 @@ export default function App() {
             setTagFilter={setTagFilter} setShowImport={setShowImport}
             setShowAddHost={setShowAddHost} setEditingHost={setEditingHost}
             setPrefillEntry={setPrefillEntry} setHostMenu={setHostMenu}
-            attachSession={attachSession} createSession={createSession}
+            createSession={createSession}
             cancelConnect={cancelConnect}
-            pushToast={pushToast} refreshLists={refreshLists}
+            refreshLists={refreshLists}
           />
         )}
         <main className="main">

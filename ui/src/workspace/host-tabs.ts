@@ -42,12 +42,13 @@ export function sessionNumbers(rows: SessionInfo[], previous: ReadonlyMap<string
   return next;
 }
 
-export function recentSession(entries: TabEntry[], hostId: string, recent: Visit[], exclude?: string) {
+export function recentSession(entries: TabEntry[], hostId: string, recent: Visit[],
+  { exclude, liveOnly }: { exclude?: string; liveOnly?: boolean } = {}) {
   const candidates = new Map<string, SessionInfo>();
   const tabs = new Map<string, SessionInfo>();
   for (const e of entries) {
     for (const s of e.kind === "session" ? [e.session] : e.members) {
-      if (s.host_id !== hostId || s.id === exclude || s.state === "Closed") continue;
+      if (s.host_id !== hostId || s.id === exclude || s.state === "Closed" || (liveOnly && s.state === "Disconnected")) continue;
       candidates.set(s.id, s);
       if (!tabs.has(e.tabId)) tabs.set(e.tabId, s);
     }
@@ -58,6 +59,8 @@ export function recentSession(entries: TabEntry[], hostId: string, recent: Visit
     if (session) return session;
   }
   const rows = [...candidates.values()];
+  // 全部标签保留原来的直连行为。仅在没有访问记录时按创建时间回退。
+  if (liveOnly) return rows.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
   return rows.find(s => s.state === "Connected" || s.state === "Reconfirming") ?? rows[0];
 }
 
