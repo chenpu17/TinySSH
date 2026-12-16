@@ -24,7 +24,6 @@ struct StreamState {
     replay_begin_sent: bool,
     replay_end_sent: bool,
     gapped: bool,
-    gap_payload: Option<ReplayGap>,
     exit_summary: Option<ExitSummary>,
     exit_sent: bool,
     last_ack_cursor: Cursor,
@@ -164,21 +163,35 @@ where
 
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<InternalEvent>();
     let mut read_buf = vec![0u8; 32 * 1024];
+    let mut output = WireOutput::new(writer);
+    let mut pump_needed = true;
     let mut fatal_close = false;
     let mut result = Ok(());
 
-    while !fatal_close {
-        // Drain any ready stream events allowed by credit into DRR scheduler and flush wire.
-        pump_streams(&daemon, &mut streams, &mut credit, &mut scheduler).await;
-        // SSH 断开时 BrokenPipe 可能先于读端 EOF 到达。保留写错误，
-        // 仍要走统一 detach，否则写租约会一直占用到超时。
-        if let Err(err) = flush_scheduler(&mut writer, &mut scheduler).await {
-            result = Err(err);
-            break;
+    // 控制帧无法入队时终止该桥，统一清理所有已接入流，避免带着丢帧继续处理输入。
+    'connection: while !fatal_close {
+        // 保留单帧偏移。客户端暂停读时仍可消费输入、续租、信用以及 EOF。
+        if output.idle() {
+            if pump_needed {
+                pump_streams(&daemon, &mut streams, &mut credit, &mut scheduler).await;
+                pump_needed = false;
+            }
+            if let Some(frame) = scheduler.pop_next() {
+                if let Err(e) = output.begin(frame) {
+                    result = Err(e);
+                    break;
+                }
+            }
         }
-
         tokio::select! {
+            write = output.advance(), if !output.idle() => {
+                if let Err(e) = write {
+                    result = Err(e);
+                    break;
+                }
+            }
             read_res = reader.read(&mut read_buf) => {
+                pump_needed = true;
                 let n = match read_res {
                     Ok(0) => break, // Clean EOF from SSH/bridge -> detach all streams, never kill PTYs.
                     Ok(n) => n,
@@ -186,7 +199,7 @@ where
                 };
                 if let Err(err) = decoder.push(&read_buf[..n]) {
                     send_error_now(
-                        &mut writer,
+                        &mut output,
                         0,
                         0,
                         ErrorPayload::new(err.wire_code(), ErrorScope::Connection, false, err.to_string()),
@@ -195,6 +208,12 @@ where
                 }
 
                 while let Some(raw) = decoder.next_frame() {
+                    // 背压期间连续快照等非信用帧也必须有硬上限。
+                    if scheduler.pending_stream_bytes() > remote_protocol::MAX_BRIDGE_OUTSTANDING_CREDIT
+                        + remote_protocol::MAX_SNAPSHOT_BYTES * 2 {
+                        result = Err(std::io::Error::other("bridge output queue full"));
+                        break 'connection;
+                    }
                     let stream_id = raw.header.stream_id;
                     let req_id = raw.header.request_id;
                     let msg = match Message::from_raw_frame(&raw) {
@@ -202,7 +221,7 @@ where
                         Err(err) => {
                             let scope = err.scope();
                             send_error_now(
-                                &mut writer,
+                                &mut output,
                                 stream_id,
                                 req_id,
                                 ErrorPayload::new(err.wire_code(), scope, false, err.to_string()),
@@ -217,7 +236,7 @@ where
 
                     if req_id != 0 {
                         if inflight_reqs.len() >= MAX_INFLIGHT_REQUESTS {
-                            let _ = push_err(
+                            if let Err(err) = push_err(
                                 &mut scheduler,
                                 stream_id,
                                 req_id,
@@ -227,12 +246,15 @@ where
                                     true,
                                     "max inflight requests exceeded",
                                 ),
-                            );
+                            ) {
+                                result = Err(std::io::Error::other(err));
+                                break 'connection;
+                            }
                             continue;
                         }
                         if !inflight_reqs.insert(req_id) {
                             send_error_now(
-                                &mut writer,
+                                &mut output,
                                 0,
                                 req_id,
                                 ErrorPayload::new(
@@ -253,7 +275,7 @@ where
                             Message::Hello(h) => {
                                 if h.major != negotiated_major {
                                     send_error_now(
-                                        &mut writer,
+                                        &mut output,
                                         0,
                                         req_id,
                                         ErrorPayload::new(
@@ -285,11 +307,14 @@ where
                                         })
                                         .to_raw_frame(0, req_id)
                                         .unwrap();
-                                        let _ = scheduler.push_control(ok);
+                                        if let Err(err) = scheduler.push_control(ok) {
+                                            result = Err(std::io::Error::other(err));
+                                            break 'connection;
+                                        }
                                     }
                                     Err(err) => {
                                         send_error_now(
-                                            &mut writer,
+                                            &mut output,
                                             0,
                                             req_id,
                                             ErrorPayload::new(
@@ -306,7 +331,7 @@ where
                             }
                             _ => {
                                 send_error_now(
-                                    &mut writer,
+                                    &mut output,
                                     0,
                                     req_id,
                                     ErrorPayload::new(
@@ -326,7 +351,7 @@ where
                         continue;
                     }
 
-                    handle_message(
+                    if let Err(err) = handle_message(
                         &daemon,
                         &ev_tx,
                         &mut streams,
@@ -338,7 +363,10 @@ where
                         req_id,
                         msg,
                     )
-                    .await;
+                    .await {
+                        result = Err(std::io::Error::other(err));
+                        break 'connection;
+                    }
 
                     if req_id != 0 {
                         inflight_reqs.remove(&req_id);
@@ -346,6 +374,7 @@ where
                 }
             }
             maybe_ev = ev_rx.recv() => {
+                pump_needed = true;
                 if let Some(InternalEvent::Subscriber { stream_id, notice }) = maybe_ev {
                     if let Some(st) = streams.get_mut(&stream_id) {
                         match notice {
@@ -361,7 +390,10 @@ where
                                     })
                                     .to_raw_frame(stream_id, 0)
                                     .unwrap();
-                                    let _ = scheduler.push_control(f);
+                                    if let Err(err) = scheduler.push_control(f) {
+                                        result = Err(std::io::Error::other(err));
+                                        break 'connection;
+                                    }
                                 }
                             }
                             SubscriberNotice::Exited(summary) => {
@@ -395,26 +427,26 @@ async fn handle_message(
     stream_id: u32,
     req_id: u64,
     msg: Message,
-) {
+) -> Result<(), remote_protocol::ProtocolError> {
     match msg {
         Message::Ping(p) => {
             let f = Message::Pong(Pong { nonce: p.nonce })
                 .to_raw_frame(0, req_id)
                 .unwrap();
-            let _ = scheduler.push_control(f);
+            scheduler.push_control(f)?;
         }
         Message::List(_) => {
             let sessions = daemon.list().await;
             let f = Message::Sessions(sessions).to_raw_frame(0, req_id).unwrap();
-            let _ = scheduler.push_control(f);
+            scheduler.push_control(f)?;
         }
         Message::Create(req) => match daemon.create(req).await {
             Ok(created) => {
                 let f = Message::Created(created).to_raw_frame(0, req_id).unwrap();
-                let _ = scheduler.push_control(f);
+                scheduler.push_control(f)?;
             }
             Err(e) => {
-                let _ = push_err(scheduler, 0, req_id, e.into_payload());
+                push_err(scheduler, 0, req_id, e.into_payload())?;
             }
         },
         Message::Terminate(req) => match daemon.terminate(req).await {
@@ -422,24 +454,24 @@ async fn handle_message(
                 let f = Message::TerminateResult(res)
                     .to_raw_frame(0, req_id)
                     .unwrap();
-                let _ = scheduler.push_control(f);
+                scheduler.push_control(f)?;
             }
             Err(e) => {
-                let _ = push_err(scheduler, 0, req_id, e.into_payload());
+                push_err(scheduler, 0, req_id, e.into_payload())?;
             }
         },
         Message::QueryOp(q) => match daemon.query_op(q.op_id).await {
             Ok(res) => {
                 let f = Message::OpResult(res).to_raw_frame(0, req_id).unwrap();
-                let _ = scheduler.push_control(f);
+                scheduler.push_control(f)?;
             }
             Err(e) => {
-                let _ = push_err(scheduler, 0, req_id, e.into_payload());
+                push_err(scheduler, 0, req_id, e.into_payload())?;
             }
         },
         Message::Attach(req) => {
             if stream_id <= *highest_stream_id || streams.contains_key(&stream_id) {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     req_id,
@@ -449,8 +481,8 @@ async fn handle_message(
                         false,
                         "stream_id must increase monotonically and never be reused",
                     ),
-                );
-                return;
+                )?;
+                return Ok(());
             }
             match daemon.attach(req).await {
                 Ok(success) => {
@@ -461,7 +493,8 @@ async fn handle_message(
                     let attached_frame = Message::Attached(success.attached)
                         .to_raw_frame(stream_id, req_id)
                         .unwrap();
-                    let _ = scheduler.push_control(attached_frame);
+                    // 建流、回放边界与数据共用 FIFO，避免控制队列达到突发上限后回放结束先发。
+                    scheduler.push_stream(stream_id, attached_frame);
 
                     let (read_cursor, cutover, gapped, gap_payload, replay_begin_msg) =
                         match success.plan {
@@ -506,16 +539,15 @@ async fn handle_message(
                     // Emit REPLAY_BEGIN (or REPLAY_GAP) immediately after ATTACHED.
                     let replay_begin_sent = if let Some(rb) = replay_begin_msg {
                         let f = Message::ReplayBegin(rb).to_raw_frame(stream_id, 0).unwrap();
-                        let _ = scheduler.push_control(f);
+                        scheduler.push_stream(stream_id, f);
                         true
                     } else {
                         false
                     };
 
-                    let mut gap_pending = gap_payload;
-                    if let Some(gap) = gap_pending.take() {
+                    if let Some(gap) = gap_payload {
                         let f = Message::ReplayGap(gap).to_raw_frame(stream_id, 0).unwrap();
-                        let _ = scheduler.push_control(f);
+                        scheduler.push_stream(stream_id, f);
                     }
 
                     // Forward subscriber notifications into this bridge's select loop.
@@ -543,7 +575,6 @@ async fn handle_message(
                             replay_begin_sent,
                             replay_end_sent: gapped,
                             gapped,
-                            gap_payload: None,
                             exit_summary: success.exit_summary,
                             exit_sent: false,
                             last_ack_cursor: read_cursor,
@@ -552,13 +583,13 @@ async fn handle_message(
                     );
                 }
                 Err(e) => {
-                    let _ = push_err(scheduler, stream_id, req_id, e.into_payload());
+                    push_err(scheduler, stream_id, req_id, e.into_payload())?;
                 }
             }
         }
         Message::StreamCredit(sc) => {
             let Some(st) = streams.get(&stream_id) else {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     0,
@@ -568,11 +599,11 @@ async fn handle_message(
                         false,
                         "stream not found for STREAM_CREDIT",
                     ),
-                );
-                return;
+                )?;
+                return Ok(());
             };
             if st.attachment_id != sc.attachment_id {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     0,
@@ -582,11 +613,11 @@ async fn handle_message(
                         false,
                         "attachment_id mismatch on STREAM_CREDIT",
                     ),
-                );
-                return;
+                )?;
+                return Ok(());
             }
             if let Err(err) = credit.apply_credit(stream_id, sc.credit_total.value()) {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     0,
@@ -596,7 +627,7 @@ async fn handle_message(
                         false,
                         err.to_string(),
                     ),
-                );
+                )?;
                 // Isolate violating stream
                 if let Some(removed) = streams.remove(&stream_id) {
                     credit.remove_stream(stream_id);
@@ -613,10 +644,10 @@ async fn handle_message(
         }
         Message::OutputAck(ack) => {
             let Some(st) = streams.get_mut(&stream_id) else {
-                return;
+                return Ok(());
             };
             if st.attachment_id != ack.attachment_id {
-                return;
+                return Ok(());
             }
             // Validate monotonic ACK not exceeding sent read_cursor
             if ack.applied_cursor.event() >= st.last_ack_cursor.event()
@@ -626,7 +657,7 @@ async fn handle_message(
             {
                 st.last_ack_cursor = ack.applied_cursor;
             } else {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     0,
@@ -636,12 +667,12 @@ async fn handle_message(
                         false,
                         "non-monotonic or future OUTPUT_ACK",
                     ),
-                );
+                )?;
             }
         }
         Message::AcquireWriter(req) => {
             let Some(st) = streams.get(&stream_id) else {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     req_id,
@@ -651,11 +682,11 @@ async fn handle_message(
                         false,
                         "stream not found",
                     ),
-                );
-                return;
+                )?;
+                return Ok(());
             };
             if st.attachment_id != req.attachment_id {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     req_id,
@@ -665,11 +696,11 @@ async fn handle_message(
                         false,
                         "attachment_id mismatch",
                     ),
-                );
-                return;
+                )?;
+                return Ok(());
             }
             if st.gapped {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     req_id,
@@ -679,8 +710,8 @@ async fn handle_message(
                         false,
                         "cannot acquire writer on gapped stream",
                     ),
-                );
-                return;
+                )?;
+                return Ok(());
             }
             match daemon
                 .acquire_writer(
@@ -701,16 +732,16 @@ async fn handle_message(
                     })
                     .to_raw_frame(stream_id, req_id)
                     .unwrap();
-                    let _ = scheduler.push_control(f);
+                    scheduler.push_control(f)?;
                 }
                 Err(e) => {
-                    let _ = push_err(scheduler, stream_id, req_id, e.into_payload());
+                    push_err(scheduler, stream_id, req_id, e.into_payload())?;
                 }
             }
         }
         Message::RenewWriter(req) => {
             let Some(st) = streams.get(&stream_id) else {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     req_id,
@@ -720,8 +751,8 @@ async fn handle_message(
                         false,
                         "stream not found",
                     ),
-                );
-                return;
+                )?;
+                return Ok(());
             };
             match daemon
                 .renew_writer(
@@ -734,16 +765,16 @@ async fn handle_message(
             {
                 Ok(r) => {
                     let f = Message::Renewed(r).to_raw_frame(stream_id, req_id).unwrap();
-                    let _ = scheduler.push_control(f);
+                    scheduler.push_control(f)?;
                 }
                 Err(e) => {
-                    let _ = push_err(scheduler, stream_id, req_id, e.into_payload());
+                    push_err(scheduler, stream_id, req_id, e.into_payload())?;
                 }
             }
         }
         Message::ReleaseWriter(req) => {
             let Some(st) = streams.get(&stream_id) else {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     req_id,
@@ -753,8 +784,8 @@ async fn handle_message(
                         false,
                         "stream not found",
                     ),
-                );
-                return;
+                )?;
+                return Ok(());
             };
             match daemon
                 .release_writer(
@@ -767,16 +798,16 @@ async fn handle_message(
             {
                 Ok(r) => {
                     let f = Message::Revoked(r).to_raw_frame(stream_id, req_id).unwrap();
-                    let _ = scheduler.push_control(f);
+                    scheduler.push_control(f)?;
                 }
                 Err(e) => {
-                    let _ = push_err(scheduler, stream_id, req_id, e.into_payload());
+                    push_err(scheduler, stream_id, req_id, e.into_payload())?;
                 }
             }
         }
         Message::Input(inp) => {
             let Some(st) = streams.get_mut(&stream_id) else {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     req_id,
@@ -786,15 +817,15 @@ async fn handle_message(
                         false,
                         "stream not found",
                     ),
-                );
-                return;
+                )?;
+                return Ok(());
             };
             // Always reject blind text input on a gapped stream (WIRE-SPEC §7),
             // EXCEPT pure interactive interrupt control bytes (Ctrl-C 0x03 / Ctrl-\ 0x1c)
             // so a runaway output flood that overflows the ring can never lock out Ctrl-C!
             let is_interrupt_ctrl = matches!(inp.data.as_slice(), [0x03] | [0x1c]);
             if st.gapped && !is_interrupt_ctrl {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     req_id,
@@ -804,8 +835,8 @@ async fn handle_message(
                         false,
                         "input rejected on gapped stream",
                     ),
-                );
-                return;
+                )?;
+                return Ok(());
             }
             match daemon
                 .submit_input_with_cursor(
@@ -848,16 +879,16 @@ async fn handle_message(
                     let f = Message::InputResult(receipt.result)
                         .to_raw_frame(stream_id, req_id)
                         .unwrap();
-                    let _ = scheduler.push_control(f);
+                    scheduler.push_control(f)?;
                 }
                 Err(e) => {
-                    let _ = push_err(scheduler, stream_id, req_id, e.into_payload());
+                    push_err(scheduler, stream_id, req_id, e.into_payload())?;
                 }
             }
         }
         Message::Resize(req) => {
             let Some(st) = streams.get(&stream_id) else {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     req_id,
@@ -867,8 +898,8 @@ async fn handle_message(
                         false,
                         "stream not found",
                     ),
-                );
-                return;
+                )?;
+                return Ok(());
             };
             match daemon
                 .resize(
@@ -884,16 +915,16 @@ async fn handle_message(
                     let f = Message::Resized(res)
                         .to_raw_frame(stream_id, req_id)
                         .unwrap();
-                    let _ = scheduler.push_control(f);
+                    scheduler.push_control(f)?;
                 }
                 Err(e) => {
-                    let _ = push_err(scheduler, stream_id, req_id, e.into_payload());
+                    push_err(scheduler, stream_id, req_id, e.into_payload())?;
                 }
             }
         }
         Message::SnapshotRequest(req) => {
             if !remote_screen_negotiated {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     req_id,
@@ -903,11 +934,11 @@ async fn handle_message(
                         false,
                         "remote_screen_v1 was not negotiated in HELLO",
                     ),
-                );
-                return;
+                )?;
+                return Ok(());
             }
             let Some(st) = streams.get_mut(&stream_id) else {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     req_id,
@@ -917,11 +948,11 @@ async fn handle_message(
                         false,
                         "stream not found for SNAPSHOT_REQUEST",
                     ),
-                );
-                return;
+                )?;
+                return Ok(());
             };
             if st.attachment_id != req.attachment_id {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     req_id,
@@ -931,8 +962,8 @@ async fn handle_message(
                         false,
                         "attachment_id mismatch on SNAPSHOT_REQUEST",
                     ),
-                );
-                return;
+                )?;
+                return Ok(());
             }
             match daemon
                 .export_snapshot(st.session_id, st.session_epoch)
@@ -972,7 +1003,7 @@ async fn handle_message(
                     st.pending_event_frame = None;
                 }
                 Err(e) => {
-                    let _ = push_err(scheduler, stream_id, req_id, e.into_payload());
+                    push_err(scheduler, stream_id, req_id, e.into_payload())?;
                 }
             }
         }
@@ -992,9 +1023,9 @@ async fn handle_message(
                 })
                 .to_raw_frame(stream_id, req_id)
                 .unwrap();
-                let _ = scheduler.push_control(f);
+                scheduler.push_control(f)?;
             } else {
-                let _ = push_err(
+                push_err(
                     scheduler,
                     stream_id,
                     req_id,
@@ -1004,11 +1035,11 @@ async fn handle_message(
                         false,
                         "stream not found for DETACH",
                     ),
-                );
+                )?;
             }
         }
         _ => {
-            let _ = push_err(
+            push_err(
                 scheduler,
                 stream_id,
                 req_id,
@@ -1018,9 +1049,10 @@ async fn handle_message(
                     false,
                     "unexpected message direction on server",
                 ),
-            );
+            )?;
         }
     }
+    Ok(())
 }
 
 /// Pull available events from each non-gapped stream's `EventRing` as credit allows,
@@ -1039,10 +1071,6 @@ async fn pump_streams(
             continue;
         };
         if st.gapped {
-            if let Some(gap) = st.gap_payload.take() {
-                let f = Message::ReplayGap(gap).to_raw_frame(sid, 0).unwrap();
-                let _ = scheduler.push_control(f);
-            }
             continue;
         }
 
@@ -1184,20 +1212,53 @@ async fn pump_streams(
     }
 }
 
-async fn flush_scheduler<W: AsyncWrite + Unpin>(
-    writer: &mut W,
-    scheduler: &mut DrrScheduler,
-) -> std::io::Result<()> {
-    let mut wrote = false;
-    while let Some(frame) = scheduler.pop_next() {
-        let bytes = frame.encode().expect("outgoing frame must be valid");
-        writer.write_all(&bytes).await?;
-        wrote = true;
+// write 是取消安全的。只在实际写入后推进偏移，不能在 select 中重试整帧。
+struct WireOutput<W> {
+    writer: W,
+    bytes: Vec<u8>,
+    offset: usize,
+    deadline: tokio::time::Instant,
+}
+
+impl<W: AsyncWrite + Unpin> WireOutput<W> {
+    fn new(writer: W) -> Self {
+        Self {
+            writer,
+            bytes: Vec::new(),
+            offset: 0,
+            deadline: tokio::time::Instant::now(),
+        }
     }
-    if wrote {
-        writer.flush().await?;
+
+    fn idle(&self) -> bool {
+        self.bytes.is_empty()
     }
-    Ok(())
+
+    fn begin(&mut self, frame: RawFrame) -> std::io::Result<()> {
+        debug_assert!(self.idle());
+        self.bytes = frame.encode().map_err(std::io::Error::other)?;
+        self.offset = 0;
+        self.deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        Ok(())
+    }
+
+    async fn advance(&mut self) -> std::io::Result<()> {
+        tokio::time::timeout_at(self.deadline, async {
+            if self.offset < self.bytes.len() {
+                let n = self.writer.write(&self.bytes[self.offset..]).await?;
+                if n == 0 {
+                    return Err(std::io::ErrorKind::WriteZero.into());
+                }
+                self.offset += n;
+            } else {
+                self.writer.flush().await?;
+                self.bytes.clear();
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
+    }
 }
 
 fn push_err(
@@ -1211,15 +1272,95 @@ fn push_err(
 }
 
 async fn send_error_now<W: AsyncWrite + Unpin>(
-    writer: &mut W,
+    writer: &mut WireOutput<W>,
     stream_id: u32,
     req_id: u64,
     payload: ErrorPayload,
 ) {
     if let Ok(raw) = Message::Error(payload).to_raw_frame(stream_id, req_id) {
-        if let Ok(bytes) = raw.encode() {
-            let _ = writer.write_all(&bytes).await;
-            let _ = writer.flush().await;
+        // 不能让错误帧插到半帧中间。
+        while !writer.idle() {
+            if writer.advance().await.is_err() {
+                return;
+            }
+        }
+        if writer.begin(raw).is_ok() {
+            while !writer.idle() {
+                if writer.advance().await.is_err() {
+                    return;
+                }
+            }
         }
     }
+}
+
+#[tokio::test]
+async fn control_overflow_propagates_for_replies_and_stream_errors() {
+    let daemon = crate::manager::spawn_session_manager(Default::default());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    for (sid, msg) in [
+        (
+            0,
+            Message::Ping(Ping {
+                nonce: Id128::random(),
+            }),
+        ),
+        (
+            1,
+            Message::Detach(Detach {
+                attachment_id: Id128::random(),
+            }),
+        ),
+    ] {
+        let mut scheduler = DrrScheduler::new(0, 1024, 4);
+        let outcome = handle_message(
+            &daemon,
+            &tx,
+            &mut HashMap::new(),
+            &mut 0,
+            &mut CreditTracker::default(),
+            &mut scheduler,
+            false,
+            sid,
+            1,
+            msg,
+        )
+        .await;
+        assert!(matches!(
+            outcome,
+            Err(remote_protocol::ProtocolError::ResourceLimit(_))
+        ));
+        assert!(scheduler.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn slow_output_does_not_block_client_eof() {
+    use std::time::Duration;
+    let daemon = crate::manager::spawn_session_manager(Default::default());
+    let (mut input, reader) = tokio::io::duplex(1024);
+    let (writer, mut output) = tokio::io::duplex(PREFACE_LEN);
+    let task = tokio::spawn(serve_bridge_connection(reader, writer, daemon));
+    input
+        .write_all(&ClientPreface::default_random().encode().unwrap())
+        .await
+        .unwrap();
+    output.read_exact(&mut [0; PREFACE_LEN]).await.unwrap();
+    let hello = Message::Hello(Hello {
+        major: PROTOCOL_MAJOR,
+        caps: REQUIRED_CAPS.iter().map(|s| s.to_string()).collect(),
+    })
+    .to_raw_frame(0, 1)
+    .unwrap()
+    .encode()
+    .unwrap();
+    input.write_all(&hello).await.unwrap();
+    output.read_exact(&mut [0; 1]).await.unwrap();
+    // HELLO_OK 剩余字节超过写缓冲区；不再读，关闭输入半端。
+    input.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
 }

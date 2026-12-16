@@ -23,7 +23,28 @@ impl SessionApi for SessionManager {
         if let Some(jid) = &host.jump_host_id {
             self.validate_jump_ref(&host, jid)?;
         }
+        let mut versions = self.host_revisions.lock().unwrap();
+        let retire = if let Some(id) = &host.id {
+            !matches!(host.auth, AuthDraft::None)
+                || self
+                    .center
+                    .vault
+                    .list_hosts()?
+                    .iter()
+                    .find(|saved| &saved.id == id)
+                    .is_none_or(|saved| {
+                        saved.address != host.address
+                            || saved.port != host.port.unwrap_or(22)
+                            || saved.username != host.username
+                            || saved.jump_host_id != host.jump_host_id
+                    })
+        } else {
+            false
+        };
         let id = self.center.vault.upsert_host(&host)?;
+        if retire {
+            self.retire_host(&id, &mut versions);
+        }
         Ok(id)
     }
 
@@ -38,7 +59,9 @@ impl SessionApi for SessionManager {
                 host_names: jump_refs,
             });
         }
+        let mut versions = self.host_revisions.lock().unwrap();
         self.center.vault.delete_host(&id)?;
+        self.retire_host(&id, &mut versions);
         Ok(())
     }
 
@@ -191,6 +214,9 @@ impl SessionApi for SessionManager {
             port: h.host.port,
             username: h.host.username.clone(),
             auth_type: h.host.auth_type,
+            identity_id: h.host.identity_id.clone(),
+            jump_host_id: h.host.jump_host_id.clone(),
+            jump_chain: h.jump_chain.clone(),
             fingerprint: h.host.fingerprint.clone(),
             charset: h.host.charset,
         })
@@ -337,6 +363,7 @@ impl SessionApi for SessionManager {
             .cloned()
             .ok_or(Error::SessionNotFound)?;
         *h.state.lock().await = SessionState::Closed;
+        h.invalidate_transfer_epoch();
         // 泵代际+1：正在 on_transport_reconnect 重试环里的旧泵醒后即退，
         // 不再对已关闭会话续跑 3 轮重试（只置 Closed 时它要到重试结束才自检）。
         h.pump_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

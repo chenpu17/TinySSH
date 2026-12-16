@@ -44,7 +44,7 @@ pub fn daemon_artifact_name(version: &str, os: &str, arch: &str, abi: &str) -> S
 /// using strict TDD §6 verification BEFORE any remote SFTP upload happens:
 /// 1. Explicit offline directory (`bundle_dir`), if provided by the user.
 /// 2. Local cache `<data_dir>/sessiond-cache/v<ver>/` if already downloaded & valid.
-/// 3. Official GitHub Release HTTPS download (`TINYSSH_SESSIOND_BASE_URL` or official release URL).
+/// 3. Official GitHub Release HTTPS download (only debug builds accept a test mirror).
 pub async fn acquire_daemon_bundle(
     data_dir: &Path,
     probe: &RemoteDaemonProbe,
@@ -90,14 +90,17 @@ pub async fn acquire_daemon_bundle(
         return Ok(cached);
     }
 
-    // 3. Download from official GitHub Release (or explicit mirror URL via TINYSSH_SESSIOND_BASE_URL)
+    // Release 仅从固定 HTTPS 源下载。调试构建保留本地镜像测试能力。
+    let base_url = format!("{OFFICIAL_RELEASE_DOWNLOAD_BASE}/v{version}");
+    #[cfg(debug_assertions)]
     let base_url = std::env::var("TINYSSH_SESSIOND_BASE_URL")
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("{OFFICIAL_RELEASE_DOWNLOAD_BASE}/v{version}"));
+        .unwrap_or(base_url);
 
     let client = reqwest::Client::builder()
+        .https_only(!cfg!(debug_assertions))
         .timeout(Duration::from_secs(30))
         .user_agent(format!("TinySSH/{version}"))
         .build()
@@ -242,7 +245,7 @@ pub fn default_verified_key_root() -> Result<Ed25519ManifestVerifier> {
     let verifier = Ed25519ManifestVerifier::default_release_verifier();
     if verifier.key_count() == 0 {
         return Err(Error::InvalidInput(
-            "当前构建未内置发布签名公钥（TINYSSH_SESSIOND_PUBKEY_HEX / TINYSSH_SESSIOND_TRUSTED_KEYS）；\
+            "当前构建未内置发布签名公钥（TINYSSH_SESSIOND_PUBKEY_HEX）；\
              为守住供应链安全红线，已拒绝安装未验签的远端助手"
                 .into(),
         ));
@@ -261,8 +264,50 @@ pub struct RemoteDaemonProbe {
     pub supported: bool,
     pub installed: bool,
     pub installed_version: Option<String>,
+    pub version_state: VersionState,
     pub install_dir: String,
     pub detail: Option<String>,
+}
+
+/// 比较的是 current 指向的磁盘文件，运行中的守护进程可能仍使用旧版本。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionState {
+    Unknown,
+    Current,
+    Older,
+    Newer,
+    Incompatible,
+}
+
+fn version_state(line: Option<&str>, target: &str) -> VersionState {
+    let Some(line) = line.and_then(|s| s.strip_prefix("tinyssh-sessiond ")) else {
+        return VersionState::Unknown;
+    };
+    let mut fields = line.split_whitespace();
+    let (Some(version), Some(protocol)) = (fields.next(), fields.next()) else {
+        return VersionState::Unknown;
+    };
+    let (Ok(installed), Ok(target)) = (
+        semver::Version::parse(version),
+        semver::Version::parse(target),
+    ) else {
+        return VersionState::Unknown;
+    };
+    let Some(major) = protocol
+        .strip_prefix("protocol=")
+        .and_then(|s| s.parse::<u16>().ok())
+    else {
+        return VersionState::Unknown;
+    };
+    if major != remote_protocol::PROTOCOL_MAJOR {
+        return VersionState::Incompatible;
+    }
+    match installed.cmp_precedence(&target) {
+        std::cmp::Ordering::Equal => VersionState::Current,
+        std::cmp::Ordering::Less => VersionState::Older,
+        std::cmp::Ordering::Greater => VersionState::Newer,
+    }
 }
 
 /// Structured result of an explicit user-authorized `tinyssh-sessiond` installation.
@@ -377,6 +422,7 @@ pub fn parse_probe_output(stdout: &str) -> Result<RemoteDaemonProbe> {
         remote_home: home,
         supported,
         installed,
+        version_state: version_state(ver.as_deref(), env!("CARGO_PKG_VERSION")),
         installed_version: ver,
         detail,
     })
@@ -428,6 +474,16 @@ pub async fn install_verified_daemon(
     )
     .map_err(|e| Error::InvalidInput(format!("远端助手清单校验失败: {e}")))?;
 
+    if manifest.version != env!("CARGO_PKG_VERSION") {
+        return Err(Error::InvalidInput(
+            "助手清单版本与客户端目标版本不一致".into(),
+        ));
+    }
+    if probe.installed && probe.version_state != VersionState::Older {
+        return Err(Error::InvalidInput(
+            "未确认远端为兼容的旧版本，已取消覆盖，请重新打开持久会话".into(),
+        ));
+    }
     let local_sha = hex::encode(Sha256::digest(&binary_bytes));
     let target_triple = format!(
         "{}-{}-{}",
@@ -567,6 +623,29 @@ mod tests {
         let p3 = parse_probe_output(darwin).unwrap();
         assert!(!p3.supported);
         assert!(p3.detail.is_some());
+    }
+
+    #[test]
+    fn compare_deployed_helper_before_update() {
+        let compare = |line| version_state(Some(line), "2.0.0-beta.10");
+        assert_eq!(
+            compare("tinyssh-sessiond 2.0.0-beta.9 protocol=2 range=2..=2"),
+            VersionState::Older
+        );
+        assert_eq!(
+            compare("tinyssh-sessiond 2.0.0-beta.10 protocol=2"),
+            VersionState::Current
+        );
+        assert_eq!(
+            compare("tinyssh-sessiond 2.0.0 protocol=2"),
+            VersionState::Newer
+        );
+        assert_eq!(
+            compare("tinyssh-sessiond 1.0.0 protocol=1"),
+            VersionState::Incompatible
+        );
+        assert_eq!(compare("tinyssh-sessiond 1.0.0"), VersionState::Unknown);
+        assert_eq!(compare("unexpected"), VersionState::Unknown);
     }
 
     #[test]

@@ -46,7 +46,7 @@ impl SessionManager {
         // ProxyJump（FR-9）：展平跳板链（快速连接主机无 vault 行恒直连；本机
         // kind="local" 无 jump_host_id）。每跳独立凭据/TOFU/2FA 门——门卡
         // jump_note 标注「第N跳」，指纹按各跳主机落 vault；失败文案归因到跳。
-        let (jump_hops, jump_ids) = resolve_jump_hops(&self.center, ctx, attempt, &host)?;
+        let (jump_hops, jump_chain) = resolve_jump_hops(&self.center, ctx, attempt, &host)?;
         let channel: Arc<dyn ChannelHandle> = if kind == "local" {
             // 本地终端一等公民轮：shell override 从 attempt opts 带入（None=默认解析）；
             // override 随通路存续，重连 respawn 复用同一选择
@@ -108,13 +108,14 @@ impl SessionManager {
         };
 
         let screen = term_core::Screen::new(term_core::ScreenConfig::default());
-        let handle = SessionHandle::new(
+        let handle = SessionHandle::with_route(
             sid.clone(),
             host.clone(),
             kind.clone(),
             channel,
             screen,
             self.center.clone(),
+            jump_chain,
         );
         // 本地终端一等公民轮：记下本会话选的 shell（与上面 spawn 用的是同一个值），
         // 进 SessionInfo 与退出快照——工作空间存档按标签记，恢复时原样新开
@@ -201,7 +202,6 @@ impl SessionManager {
             return Err(e);
         }
         let _ = self.center.vault.touch_host_connection(&host.id);
-        let _ = jump_ids;
         Ok(sid)
     }
 
@@ -213,36 +213,89 @@ impl SessionManager {
         Host,
         transport_ssh::BridgeKey,
         Arc<transport_ssh::SshChannel>,
+        Vec<session_api::JumpIdentity>,
     )> {
         if host_id == "local" {
             return Err(Error::InvalidInput("本地终端无需远端持久会话".into()));
         }
-        let host = if let Some(qh) = self.center.quick_hosts.lock().unwrap().get(host_id) {
-            qh.host.clone()
-        } else {
-            self.center
-                .vault
-                .list_hosts()?
-                .into_iter()
-                .find(|h| h.id == host_id)
-                .ok_or(Error::SessionNotFound)?
-        };
+        // 只在同步读取主机与跳板快照时持锁，网络握手和人机确认均在锁外。
+        let (host, mut jump_hops, revisions, route) = {
+            let versions = self.host_revisions.lock().unwrap();
+            let host = if let Some(qh) = self.center.quick_hosts.lock().unwrap().get(host_id) {
+                qh.host.clone()
+            } else {
+                self.center
+                    .vault
+                    .list_hosts()?
+                    .into_iter()
+                    .find(|h| h.id == host_id)
+                    .ok_or(Error::SessionNotFound)?
+            };
 
-        let (jump_hops, _jump_ids) = resolve_jump_hops(&self.center, ctx, None, &host)?;
+            let (jump_hops, route) = resolve_jump_hops(&self.center, ctx, None, &host)?;
+            let mut ids: Vec<_> = route.iter().map(|hop| hop.id.clone()).collect();
+            ids.push(host.id.clone());
+            let revisions = ids
+                .into_iter()
+                .map(|id| {
+                    let rev = versions.get(&id).copied().unwrap_or_default();
+                    (id, rev)
+                })
+                .collect::<Vec<_>>();
+            (host, jump_hops, revisions, route)
+        };
+        let manager = self.self_weak.lock().unwrap().clone().unwrap();
+        let verify = Arc::new(move || -> Result<()> {
+            let manager = manager.upgrade().ok_or(Error::SessionNotFound)?;
+            let current = manager.host_revisions.lock().unwrap();
+            if revisions
+                .iter()
+                .any(|(id, v)| current.get(id).copied().unwrap_or_default() != *v)
+            {
+                return Err(Error::ConnectFailed(
+                    "主机或跳板认证配置已更新，请重新连接".into(),
+                ));
+            }
+            Ok(())
+        });
         let (auth_type, secret) = match self.center.quick_hosts.lock().unwrap().get(&host.id) {
             Some(qh) => (host.auth_type, qh.secret.clone()),
             None => self.center.vault.host_secret(&host)?,
         };
 
+        for hop in &mut jump_hops {
+            if let Some(check) = hop.host_key_check.take() {
+                let validate = Arc::clone(&verify);
+                hop.host_key_check = Some(Arc::new(move |fp| {
+                    let check = check.clone();
+                    let validate = validate.clone();
+                    let fp = fp.to_string();
+                    Box::pin(async move {
+                        validate()?;
+                        let accepted = check(&fp).await?;
+                        validate()?;
+                        Ok(accepted)
+                    })
+                }));
+            }
+        }
+
         let center = self.center.clone();
         let gate_host = host.clone();
         let gate_ctx = ctx.clone();
+        let validate = Arc::clone(&verify);
         let gate: transport_ssh::HostKeyCheck = Arc::new(move |fp| {
             let center = center.clone();
             let host = gate_host.clone();
             let ctx = gate_ctx.clone();
             let fp = fp.to_string();
-            Box::pin(async move { host_key_gate(&center, &ctx, &host, &fp, None, None).await })
+            let validate = Arc::clone(&validate);
+            Box::pin(async move {
+                validate()?;
+                let result = host_key_gate(&center, &ctx, &host, &fp, None, None).await?;
+                validate()?;
+                Ok(result)
+            })
         });
         let kb_center = self.center.clone();
         let kb_host = host.clone();
@@ -270,10 +323,20 @@ impl SessionManager {
 
         let (bridge_key, ssh) = self
             .ssh_pool
-            .connect_bridge(|| self.build_bridge_key(&host), target)
+            .connect_bridge(
+                || {
+                    let key = self.build_bridge_key(&host);
+                    verify()?;
+                    Ok(key)
+                },
+                target,
+            )
             .await?;
-
-        Ok((host, bridge_key, ssh))
+        if let Err(e) = verify() {
+            self.ssh_pool.evict(&bridge_key);
+            return Err(e);
+        }
+        Ok((host, bridge_key, ssh, route))
     }
 
     /// Explicit discovery reads the daemon, even when the local vault has no saved refs.
@@ -282,7 +345,7 @@ impl SessionManager {
         ctx: &Actor,
         host_id: &str,
     ) -> Result<Vec<RemoteSessionRef>> {
-        let (host, key, ssh) = self.persistent_transport(ctx, host_id).await?;
+        let (host, key, ssh, _) = self.persistent_transport(ctx, host_id).await?;
         let client = self
             .persistent
             .connect_over_ssh(
@@ -385,7 +448,7 @@ impl SessionManager {
         };
         let cols = 120u16;
         let rows = 32u16;
-        let (host, bridge_key, ssh) = self.persistent_transport(ctx, host_id).await?;
+        let (host, bridge_key, ssh, route) = self.persistent_transport(ctx, host_id).await?;
         let label = session_name
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -431,9 +494,7 @@ impl SessionManager {
             last_cursor_byte: cursor.byte(),
         });
 
-        let sid = self
-            .register_persistent_channel(host, persistent_ch)
-            .await?;
+        let sid = self.register_with_route(host, persistent_ch, route).await?;
         Ok((sid, report))
     }
 
@@ -575,6 +636,21 @@ impl SessionManager {
         Ok(report)
     }
 
+    // 调用方持有 host_revisions，保证主机写入与认证代际切换不可分割。
+    pub(super) fn retire_host(&self, id: &str, versions: &mut HashMap<HostId, u64>) {
+        *versions.entry(id.to_owned()).or_default() += 1;
+        let prefix = format!("{}:{}:", id.len(), id);
+        let matches = |key: &transport_ssh::BridgeKey| {
+            key.auth_identity_ref.starts_with(&prefix)
+                || key
+                    .jump_chain
+                    .iter()
+                    .any(|jump| jump.auth_identity_ref.starts_with(&prefix))
+        };
+        self.ssh_pool.evict_matching(matches);
+        self.persistent.evict_matching(matches);
+    }
+
     /// Build a strictly security-context scoped `BridgeKey` (zero raw secrets).
     pub fn build_bridge_key(&self, host: &Host) -> transport_ssh::BridgeKey {
         let fp = match self.center.quick_hosts.lock().unwrap().get(&host.id) {
@@ -582,15 +658,18 @@ impl SessionManager {
             None => self.center.vault.host_fingerprint(&host.id).ok().flatten(),
         }
         .unwrap_or_else(|| format!("unpinned:{}", host.id));
-        let auth_ref = match host.auth_type {
-            AuthType::Key => format!(
-                "vault-key:{}",
-                host.identity_id.as_deref().unwrap_or(&host.id)
-            ),
-            AuthType::Password => format!("password-ref:{}", host.id),
-            AuthType::Agent => "ssh-agent".to_string(),
-            AuthType::KeyboardInteractive => format!("kb-interactive:{}", host.id),
+        let versions = self.host_revisions.lock().unwrap();
+        let reference = |h: &Host| {
+            let rev = versions.get(&h.id).copied().unwrap_or_default();
+            format!(
+                "{}:{}:{rev}:{:?}:{}",
+                h.id.len(),
+                h.id,
+                h.auth_type,
+                h.identity_id.as_deref().unwrap_or_default()
+            )
         };
+        let auth_ref = reference(host);
         let mut jump_chain = Vec::new();
         if let Ok(all_hosts) = self.center.vault.list_hosts() {
             let mut cur = host.jump_host_id.clone();
@@ -603,14 +682,7 @@ impl SessionManager {
                     .fingerprint
                     .clone()
                     .unwrap_or_else(|| format!("unpinned:{}", jh.id));
-                let jauth = match jh.auth_type {
-                    AuthType::Key => {
-                        format!("vault-key:{}", jh.identity_id.as_deref().unwrap_or(&jh.id))
-                    }
-                    AuthType::Password => format!("password-ref:{}", jh.id),
-                    AuthType::Agent => "ssh-agent".to_string(),
-                    AuthType::KeyboardInteractive => format!("kb-interactive:{}", jh.id),
-                };
+                let jauth = reference(jh);
                 jump_chain.push(transport_ssh::JumpKey::new(
                     &jh.address,
                     jh.port,
@@ -641,16 +713,26 @@ impl SessionManager {
         host: Host,
         channel: Arc<crate::persistent_channel::PersistentChannelHandle>,
     ) -> Result<SessionId> {
+        self.register_with_route(host, channel, vec![]).await
+    }
+
+    async fn register_with_route(
+        &self,
+        host: Host,
+        channel: Arc<crate::persistent_channel::PersistentChannelHandle>,
+        route: Vec<session_api::JumpIdentity>,
+    ) -> Result<SessionId> {
         let sid = format!("s-{}", uuid::Uuid::new_v4());
         let handle = channel
             .mount(|screen| {
-                SessionHandle::new(
+                SessionHandle::with_route(
                     sid.clone(),
                     host.clone(),
                     "ssh".to_string(),
                     channel.clone(),
                     screen,
                     self.center.clone(),
+                    route,
                 )
             })
             .await?;
@@ -1424,9 +1506,9 @@ pub(crate) fn resolve_jump_hops(
     ctx: &Actor,
     attempt: Option<&Arc<AttemptEntry>>,
     host: &Host,
-) -> Result<(Vec<transport_ssh::JumpHop>, Vec<String>)> {
+) -> Result<(Vec<transport_ssh::JumpHop>, Vec<session_api::JumpIdentity>)> {
     let mut hops = Vec::new();
-    let mut ids = Vec::new();
+    let mut route = Vec::new();
     let mut visited: Vec<String> = vec![host.id.clone()];
     let mut next = host.jump_host_id.clone();
     while let Some(jid) = next {
@@ -1459,10 +1541,19 @@ pub(crate) fn resolve_jump_hops(
             kb_prompt_check: Some(kbc),
             label: format!("第{}跳({})", hop_no, h.name),
         });
-        ids.push(h.id.clone());
         next = h.jump_host_id.clone();
+        route.push(session_api::JumpIdentity {
+            id: h.id,
+            address: h.address,
+            port: h.port,
+            username: h.username,
+            auth_type,
+            identity_id: h.identity_id,
+            fingerprint: h.fingerprint,
+            jump_host_id: h.jump_host_id,
+        });
     }
-    Ok((hops, ids))
+    Ok((hops, route))
 }
 
 /// ProxyJump：单跳的门对（TOFU + 2FA）。归属信息由 hop Host 带入（卡面显示

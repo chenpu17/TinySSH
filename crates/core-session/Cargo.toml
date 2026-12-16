@@ -12,6 +12,7 @@ authors.workspace = true
 mobile = ["tinyssh-vault/mobile"]
 
 [dependencies]
+semver = "1"
 session-api = { workspace = true }
 term-core = { workspace = true }
 transport-ssh = { workspace = true }

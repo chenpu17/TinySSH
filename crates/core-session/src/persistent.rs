@@ -10,7 +10,7 @@
 //!    duplicate historical OSC 9/99/777 notifications (T12).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::{Duration, Instant};
 
 use remote_protocol::client::{BridgeClient, ClientError, StreamEvent};
@@ -37,7 +37,7 @@ struct CachedWriterTakeover {
 /// and memory-only writer takeover tokens.
 #[derive(Default)]
 pub struct PersistentBridgeRegistry {
-    bridges: StdMutex<HashMap<BridgeKey, Arc<BridgeClient>>>,
+    bridges: StdMutex<HashMap<BridgeKey, Weak<BridgeClient>>>,
     opening: transport_ssh::BridgeKeyLocks,
     takeover_tokens: StdMutex<HashMap<(Id128, Id128), CachedWriterTakeover>>,
 }
@@ -50,9 +50,9 @@ impl PersistentBridgeRegistry {
     /// Return an existing live `BridgeClient` for `key`, evicting it if closed.
     pub fn get_live_bridge(&self, key: &BridgeKey) -> Option<Arc<BridgeClient>> {
         let mut guard = self.bridges.lock().unwrap();
-        if let Some(client) = guard.get(key) {
+        if let Some(client) = guard.get(key).and_then(Weak::upgrade) {
             if !client.is_closed() {
-                return Some(Arc::clone(client));
+                return Some(client);
             }
             guard.remove(key);
         }
@@ -62,20 +62,33 @@ impl PersistentBridgeRegistry {
     /// Register a connected `BridgeClient` under an exact `BridgeKey`.
     pub fn insert_bridge(&self, key: BridgeKey, client: Arc<BridgeClient>) {
         let mut guard = self.bridges.lock().unwrap();
-        guard.insert(key, client);
+        guard.retain(|_, client| client.strong_count() > 0);
+        guard.insert(key, Arc::downgrade(&client));
     }
 
     /// Evict a bridge (e.g. transport dropped or auth policy changed).
     pub fn evict_bridge(&self, key: &BridgeKey) -> Option<Arc<BridgeClient>> {
         let mut guard = self.bridges.lock().unwrap();
-        guard.remove(key)
+        guard.remove(key).and_then(|weak| weak.upgrade())
+    }
+
+    pub(crate) fn evict_matching(&self, matches: impl Fn(&BridgeKey) -> bool) {
+        self.bridges
+            .lock()
+            .unwrap()
+            .retain(|key, weak| weak.strong_count() > 0 && !matches(key));
+    }
+
+    pub(crate) fn clear(&self) {
+        self.bridges.lock().unwrap().clear();
+        self.takeover_tokens.lock().unwrap().clear();
     }
 
     pub fn evict_bridge_if_same(&self, key: &BridgeKey, stale: &Arc<BridgeClient>) {
         let mut guard = self.bridges.lock().unwrap();
         if guard
             .get(key)
-            .is_some_and(|current| Arc::ptr_eq(current, stale))
+            .is_some_and(|current| current.ptr_eq(&Arc::downgrade(stale)))
         {
             guard.remove(key);
         }

@@ -18,6 +18,7 @@ mod ssh_config;
 mod tmux_view;
 mod transfer_registry;
 pub mod triggers;
+mod workspace_dir;
 
 mod connection;
 mod session_api_impl;
@@ -129,6 +130,8 @@ pub struct SessionManager {
     pub transfer_tx: broadcast::Sender<TransferTask>,
     /// 2.0 安全上下文级 SSH 连接池（按 BridgeKey 严格隔离）。
     pub ssh_pool: Arc<transport_ssh::SshConnectionPool>,
+    // 主机删除或更改认证设置后，旧连接仍可交互，但不能用旧身份发起重连。
+    host_revisions: StdMutex<HashMap<HostId, u64>>,
     /// 2.0 原生持久会话 Bridge 注册表与内存态 takeover_token 缓存。
     pub persistent: Arc<persistent::PersistentBridgeRegistry>,
 }
@@ -206,6 +209,7 @@ impl SessionManager {
             tmux_claims: StdMutex::new(()),
             xfer_gate_global: Arc::new(tokio::sync::Semaphore::new(handle::TRANSFER_GLOBAL)),
             transfer_tx,
+            host_revisions: StdMutex::new(HashMap::new()),
             ssh_pool: Arc::new(transport_ssh::SshConnectionPool::new()),
             persistent: Arc::new(persistent::PersistentBridgeRegistry::new()),
         });
@@ -377,6 +381,9 @@ impl SessionManager {
                 }
             }
         }
+        self.persistent.clear();
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let _ = tokio::time::timeout(remaining, self.ssh_pool.shutdown()).await;
         n
     }
 
@@ -403,6 +410,7 @@ impl SessionManager {
             .store(false, std::sync::atomic::Ordering::SeqCst);
         // 先订阅：新传输的输出不得落入无订阅者窗口（§6.1-11 同源根因）
         let rx = h.channel.subscribe_output();
+        h.invalidate_transfer_epoch();
         let mut last_err = None;
         for attempt in 1..=3 {
             h.emit_state(SessionState::Reconnecting, Some(attempt), Some(3), None)

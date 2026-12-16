@@ -18,6 +18,7 @@
 # （方法签名 (Z)V / ()Z）。
 -keep class com.tinyssh.app.MainActivity {
     public static void setSystemBarsLight(boolean);
+    public static void setAutoOrientation(boolean);
     public static boolean hasHardwareKeyboard();
 }
 

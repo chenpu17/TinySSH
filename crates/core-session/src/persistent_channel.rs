@@ -26,6 +26,7 @@ use remote_protocol::messages::{
     Attach, BaselineKind, ErrorCode, InputStatus, ReplayGap, TerminalProfile, TerminationPolicy,
     CAP_REMOTE_SCREEN_V1,
 };
+use remote_protocol::state::InputPipelineWindow;
 use remote_protocol::{MAX_BRIDGE_OUTSTANDING_CREDIT, MAX_DATA_BODY_LEN, MAX_SNAPSHOT_BYTES};
 use session_api::transport::tokio_util_sync::CancellationToken;
 use session_api::transport::{ChannelHandle, FreshOutcome, InteractiveChannel, TransportSignal};
@@ -57,9 +58,48 @@ struct ActiveStream {
     stream_id: u32,
     attachment_id: Id128,
     control_epoch: u64,
-    next_input_id: u64,
+    inputs: InputPipelineWindow,
     pump_task: Option<tokio::task::JoinHandle<()>>,
     renew_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+// 首次接入和只读会话后续取得写权限，共用相同的租约生命周期。
+fn start_renewal(
+    client: &Arc<BridgeClient>,
+    alive: &Arc<AtomicBool>,
+    stream_id: u32,
+    attachment_id: Id128,
+    control_epoch: u64,
+) -> Option<tokio::task::JoinHandle<()>> {
+    // Spawn periodic writer lease renewer.
+    let renew_interval_ms = client
+        .hello_ok()
+        .limits
+        .writer_renew_interval_ms
+        .clamp(1_000, 10_000) as u64;
+    if control_epoch > 0 {
+        let renew_client = Arc::clone(client);
+        let renew_alive = Arc::clone(alive);
+        Some(tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_millis(renew_interval_ms));
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                if !renew_alive.load(Ordering::SeqCst) || renew_client.is_closed() {
+                    break;
+                }
+                if renew_client
+                    .renew_writer(stream_id, attachment_id, control_epoch)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }))
+    } else {
+        None
+    }
 }
 
 impl ActiveStream {
@@ -763,42 +803,14 @@ async fn establish_stream(
         pump_gap_notify.notify_waiters();
     });
 
-    // Spawn periodic writer lease renewer.
-    let renew_interval_ms = client
-        .hello_ok()
-        .limits
-        .writer_renew_interval_ms
-        .clamp(1_000, 10_000) as u64;
-    let renew_task = if control_epoch > 0 {
-        let renew_client = Arc::clone(&client);
-        let renew_alive = Arc::clone(&alive);
-        Some(tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_millis(renew_interval_ms));
-            ticker.tick().await;
-            loop {
-                ticker.tick().await;
-                if !renew_alive.load(Ordering::SeqCst) || renew_client.is_closed() {
-                    break;
-                }
-                if renew_client
-                    .renew_writer(stream_id, attachment_id, control_epoch)
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }))
-    } else {
-        None
-    };
+    let renew_task = start_renewal(&client, &alive, stream_id, attachment_id, control_epoch);
 
     Ok(ActiveStream {
         client,
         stream_id,
         attachment_id,
         control_epoch,
-        next_input_id: 1,
+        inputs: InputPipelineWindow::new(1, MAX_DATA_BODY_LEN),
         pump_task: Some(pump_task),
         renew_task,
     })
@@ -923,10 +935,25 @@ impl ChannelHandle for PersistentChannelHandle {
                 .await
                 .map_err(|e| Error::Io(format!("persistent writer unavailable: {e}")))?;
             st.control_epoch = lease.control_epoch.value();
-            st.next_input_id = 1;
+            st.renew_task = start_renewal(
+                &st.client,
+                &self.alive,
+                st.stream_id,
+                st.attachment_id,
+                st.control_epoch,
+            );
+            st.inputs = InputPipelineWindow::new(1, MAX_DATA_BODY_LEN);
         }
 
-        for (index, chunk) in data.chunks(MAX_DATA_BODY_LEN).enumerate() {
+        // 单次只发送一帧。上一次写入中途被取消时仍有预留，必须重新接入后才能继续。
+        let limits = &st.client.hello_ok().limits;
+        let max = MAX_DATA_BODY_LEN
+            .min(limits.max_frame_payload as usize)
+            .min(limits.max_input_inflight_bytes as usize);
+        if max == 0 || limits.max_input_inflight_frames == 0 {
+            return Err(Error::Io("远端输入窗口不可用".into()));
+        }
+        for (index, chunk) in data.chunks(max).enumerate() {
             // 大段粘贴已经写入前缀时，即使后续帧被明确拒绝，也不能建议重发整段。
             let failure = |reason: String| {
                 if index == 0 {
@@ -935,10 +962,15 @@ impl ChannelHandle for PersistentChannelHandle {
                     Error::InputUnconfirmed
                 }
             };
-            let input_id = st.next_input_id;
+            let input_id = st
+                .inputs
+                .reserve(chunk.len())
+                .map_err(|_| Error::InputUnconfirmed)?;
             let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
             let res = loop {
                 let notified = self.gap_resync_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
                 if !self.alive.load(Ordering::SeqCst) {
                     return Err(failure("persistent INPUT failed: stream closed".into()));
                 }
@@ -955,7 +987,13 @@ impl ChannelHandle for PersistentChannelHandle {
                     .await
                 {
                     Ok(ok) => {
-                        st.next_input_id = input_id.saturating_add(1);
+                        if ok.input_id.value() != input_id
+                            || (ok.status == InputStatus::Written
+                                && ok.written_bytes.is_some_and(|n| n as usize != chunk.len()))
+                        {
+                            return Err(Error::InputUnconfirmed);
+                        }
+                        st.inputs.on_result(&ok);
                         break ok;
                     }
                     Err(ClientError::Remote(ref e))
@@ -1191,6 +1229,25 @@ impl ChannelHandle for PersistentChannelHandle {
         self.require_ssh()?.remove_dir(path).await
     }
 
+    async fn read_remote_text(&self, _path: &str) -> Result<TextSnapshot> {
+        self.require_ssh()?.read_remote_text(_path).await
+    }
+    async fn replace_remote_text(
+        &self,
+        _path: &str,
+        _expected: &str,
+        _text: &str,
+        valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<TextSnapshot> {
+        self.require_ssh()?
+            .replace_remote_text(_path, _expected, _text, valid)
+            .await
+    }
+
+    async fn upload_private_png(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        self.require_ssh()?.upload_private_png(path, bytes).await
+    }
+
     async fn make_dir(&self, path: &str) -> Result<()> {
         self.require_ssh()?.make_dir(path).await
     }
@@ -1263,3 +1320,5 @@ impl ChannelHandle for PersistentChannelHandle {
         Ok(())
     }
 }
+
+use session_api::transport::TextSnapshot;

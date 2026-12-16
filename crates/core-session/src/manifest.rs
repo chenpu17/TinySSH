@@ -140,11 +140,7 @@ impl Ed25519ManifestVerifier {
         self.keys.len()
     }
 
-    /// Build the default release signature verifier from:
-    /// 1. Compile-time pinned public key (`TINYSSH_SESSIOND_PUBKEY_HEX` + optional `TINYSSH_SESSIOND_KEY_ID`);
-    /// 2. Runtime trusted keys override (`TINYSSH_SESSIOND_TRUSTED_KEYS="key_id=<64hex>,..."`),
-    ///    enabling enterprise self-hosted release mirrors or deterministic testing without
-    ///    weakening signature verification.
+    /// 发布构建只信任编译时固定的公钥，运行时测试公钥仅用于 debug 验收。
     pub fn default_release_verifier() -> Self {
         let mut verifier = Self::new();
         if let Some(pk) = option_env!("TINYSSH_SESSIOND_PUBKEY_HEX") {
@@ -157,6 +153,7 @@ impl Ed25519ManifestVerifier {
                 let _ = verifier.add_hex_key(key_id, trimmed);
             }
         }
+        #[cfg(debug_assertions)]
         if let Ok(extra) = std::env::var("TINYSSH_SESSIOND_TRUSTED_KEYS") {
             for entry in extra.split(',') {
                 let entry = entry.trim();

@@ -765,3 +765,50 @@ async fn peer_eof_rejects_requests_and_exited_sessions_are_listed_once() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn late_writer_acquisition_renews_past_original_ttl() {
+    use core_session::persistent_channel::PersistentChannelHandle;
+    use session_api::transport::ChannelHandle;
+    let daemon = spawn_session_manager(DaemonConfig {
+        session_ring_bytes: 512 * 1024,
+        writer_ttl_ms: 15_000,
+        shell_override: Some(("/bin/sh".into(), vec![])),
+    });
+    let client = connect_in_process_bridge(daemon.clone()).await;
+    let geometry = Geometry::new(80, 24);
+    let created = client
+        .create(
+            Id128::random(),
+            "late-writer",
+            geometry,
+            TerminalProfile::default(),
+        )
+        .await
+        .unwrap();
+    let attach = |client| {
+        PersistentChannelHandle::attach_from_client(
+            None,
+            client,
+            Arc::new(PersistentBridgeRegistry::new()),
+            None,
+            created.session_id,
+            created.session_epoch,
+            Some(Cursor::ZERO),
+            BaselineKind::Initial,
+            geometry,
+        )
+    };
+    let first = attach(client).await.unwrap();
+    let second = attach(connect_in_process_bridge(daemon.clone()).await)
+        .await
+        .unwrap();
+    assert!(second.persistent_read_only());
+    first.close().await.unwrap();
+    second.write(b"true\n").await.unwrap();
+    assert!(!second.persistent_read_only());
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    second.write(b"true\n").await.unwrap();
+    second.close().await.unwrap();
+    daemon.shutdown().await;
+}

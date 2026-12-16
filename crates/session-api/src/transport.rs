@@ -30,6 +30,16 @@ pub struct FreshOutcome {
     pub completed: bool,
 }
 
+/// 预览时的文件版本。权限、属主或内容改变时需要重新确认。
+pub struct TextSnapshot {
+    pub text: String,
+    pub revision: String,
+    pub editable: bool,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    pub mode: u32,
+}
+
 /// 持久 shell 通路（本地 PTY 或 SSH shell channel）+ 同连接上的 Fresh 通道能力。
 #[async_trait]
 pub trait ChannelHandle: Send + Sync {
@@ -170,6 +180,24 @@ pub trait ChannelHandle: Send + Sync {
     async fn remove_dir(&self, path: &str) -> Result<()> {
         let _ = path;
         Err(crate::Error::InvalidInput("该通路不支持目录删除".into()))
+    }
+
+    async fn read_remote_text(&self, _path: &str) -> Result<TextSnapshot> {
+        Err(crate::Error::InvalidInput("不支持文本预览".into()))
+    }
+    async fn replace_remote_text(
+        &self,
+        _path: &str,
+        _expected: &str,
+        _text: &str,
+        _valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<TextSnapshot> {
+        Err(crate::Error::InvalidInput("不支持文本编辑".into()))
+    }
+
+    /// 经人类确认的桌面截图。实现必须排他创建、先检查权限再写入。
+    async fn upload_private_png(&self, _path: &str, _bytes: &[u8]) -> Result<()> {
+        Err(crate::Error::InvalidInput("该通路不支持图片上传".into()))
     }
 
     /// #29 文件管理：建目录。**不递归**——父目录不存在即失败（不借建目录隐式造出

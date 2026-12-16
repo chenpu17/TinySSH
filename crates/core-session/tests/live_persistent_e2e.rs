@@ -373,6 +373,82 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
     );
     assert_ne!(rep1.session_id, rep2.session_id);
 
+    if env_req("TINYSSH_LIVE_ADDRESS").as_deref() == Some("127.0.0.1")
+        && env_req("TINYSSH_CONTAINER_SOAK_SECONDS").is_some()
+    {
+        // 1 × 1 PNG
+        let png = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15,
+            0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        for sid in [&direct_sid, &sid1] {
+            assert!(m.upload_clipboard_png(sid, b"invalid").await.is_err());
+            let txt = format!("/tmp/tinyssh-{}.txt", uuid::Uuid::new_v4());
+            exec_fresh_str(
+                &m,
+                &direct_sid,
+                &format!("printf original > {txt}; chmod 640 {txt}"),
+            )
+            .await;
+            let first = m.remote_text(sid, &txt, None).await.unwrap();
+            assert_eq!(first.text, "original");
+            assert!(first.editable);
+            let large = "编辑".repeat(12000);
+            let second = m
+                .remote_text(sid, &txt, Some((&first.revision, &large)))
+                .await
+                .unwrap();
+            assert_eq!(second.text, large);
+            assert!(m
+                .remote_text(sid, &txt, Some((&first.revision, "stale")))
+                .await
+                .is_err());
+            exec_fresh_str(&m, &direct_sid, &format!("chmod 600 {txt}")).await;
+            assert!(m
+                .remote_text(sid, &txt, Some((&second.revision, "permission conflict")))
+                .await
+                .is_err());
+            exec_fresh_str(
+                &m,
+                &direct_sid,
+                &format!("chmod 640 {txt} && ln -s {txt} {txt}.link"),
+            )
+            .await;
+            assert!(m.remote_text(sid, &txt, None).await.unwrap().text == large);
+            assert!(m
+                .remote_text(sid, &format!("{txt}.link"), None)
+                .await
+                .is_err());
+            exec_fresh_str(&m, &direct_sid, &format!("rm {txt}.link")).await;
+            let latest = m.remote_text(sid, &txt, None).await.unwrap();
+            m.remote_text(sid, &txt, Some((&latest.revision, "edited")))
+                .await
+                .unwrap();
+            assert_eq!(m.remote_text(sid, &txt, None).await.unwrap().text, "edited");
+            assert_eq!(
+                exec_fresh_str(&m, &direct_sid, &format!("stat -c %a {txt}; rm {txt}"))
+                    .await
+                    .trim(),
+                "640"
+            );
+            eprintln!("SFTP text edit and conflict OK");
+            let path = m.upload_clipboard_png(sid, &png).await.unwrap();
+            assert!(m.remote_text(sid, &path, None).await.is_err());
+            assert!(m.remove_clipboard_png(&sid2, &path).await.is_err());
+            let meta = exec_fresh_str(&m, &direct_sid, &format!("stat -c '%a %s' {path}")).await;
+            assert_eq!(meta.trim(), format!("600 {}", png.len()));
+            m.remove_clipboard_png(sid, &path).await.unwrap();
+            assert_eq!(
+                exec_fresh_str(&m, &direct_sid, &format!("test ! -e {path} && echo gone"))
+                    .await
+                    .trim(),
+                "gone"
+            );
+        }
+        eprintln!("clipboard PNG direct + persistent permissions and ownership OK");
+    }
+
     // Wait for non-invasive OSC 133 shell prompt ready in sid1
     tokio::time::sleep(Duration::from_millis(800)).await;
     m.send_keys(
@@ -700,6 +776,13 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
     let _ = m.close_session(&human(), sid1_gap).await;
     let _ = m.close_session(&human(), sid2).await;
 
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !m.ssh_pool.is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("last persistent user did not release the SSH transport");
     let rc_after = exec_fresh_str(&m, &direct_sid, rc_hash_cmd).await;
     assert_eq!(
         rc_before, rc_after,
@@ -958,6 +1041,63 @@ async fn g2_live_maxsessions_multiplex_and_real_tui_vim_htop() {
             let (sid, report) = &mut opened[2];
             soak(&mgr, &host_id, sid, report, Duration::from_secs(seconds)).await;
         }
+    }
+
+    // 仅在本地隔离夹具中轮换凭据，旧任务仍应存活，新请求不能走旧桥。
+    if env_req("TINYSSH_LIVE_ADDRESS").as_deref() == Some("127.0.0.1")
+        && env_req("TINYSSH_CONTAINER_SOAK_SECONDS").is_some()
+    {
+        let original = mgr
+            .list_hosts(&human())
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|h| h.id == host_id)
+            .unwrap();
+        let key = mgr.build_bridge_key(&original);
+        assert!(mgr.persistent.get_live_bridge(&key).is_some());
+        let unused = mgr
+            .create_identity(
+                &human(),
+                IdentityReq::Generate {
+                    label: "isolated-key".into(),
+                    kind: KeyKind::Ed25519,
+                },
+            )
+            .await
+            .unwrap();
+        mgr.upsert_host(
+            &human(),
+            HostDraft {
+                id: Some(host_id.clone()),
+                name: original.name,
+                address: original.address,
+                port: Some(port),
+                username: original.username,
+                auth: AuthDraft::Key {
+                    identity_id: unused.id,
+                },
+                tags: vec![],
+                charset: Charset::Utf8,
+                shell_integration: None,
+                jump_host_id: None,
+                startup_command: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(mgr.ssh_pool.is_empty());
+        assert!(mgr.persistent.get_live_bridge(&key).is_none());
+        assert!(mgr.list_remote_sessions(&human(), &host_id).await.is_err());
+        assert!(exec_fresh_str(&mgr, &opened[2].0, "printf STILL_ALIVE")
+            .await
+            .contains("STILL_ALIVE"));
+        mgr.delete_host(&human(), host_id.clone()).await.unwrap();
+        assert!(matches!(
+            mgr.list_remote_sessions(&human(), &host_id).await,
+            Err(session_api::Error::SessionNotFound)
+        ));
+        eprintln!("[Mux] credential rotation isolated, running tasks retained");
     }
 
     // 4. Cleanly exit all 12 remote shells so zero test processes linger on server

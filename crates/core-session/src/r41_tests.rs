@@ -304,3 +304,62 @@ async fn r41_identity_delete_checks_host_refs() {
         .iter()
         .any(|x| x.id == id.id));
 }
+
+#[tokio::test]
+async fn bridge_identity_tracks_credentials_and_jump_changes_without_exposing_secrets() {
+    let m = mgr();
+    let new_draft = |name: &str| HostDraft {
+        id: None,
+        name: name.into(),
+        address: "test.invalid".into(),
+        port: Some(22),
+        username: "test".into(),
+        auth: AuthDraft::Password {
+            password: uuid::Uuid::new_v4().to_string(),
+        },
+        tags: vec![],
+        charset: Charset::Utf8,
+        shell_integration: None,
+        jump_host_id: None,
+        startup_command: None,
+    };
+    let mut jump = new_draft("jump");
+    jump.id = Some(m.upsert_host(&Actor::Human, jump.clone()).await.unwrap());
+    let mut host = new_draft("target");
+    host.jump_host_id = jump.id.clone();
+    host.id = Some(m.upsert_host(&Actor::Human, host.clone()).await.unwrap());
+    let host_id = host.id.clone().unwrap();
+    let key = || {
+        let h = m
+            .center
+            .vault
+            .list_hosts()
+            .unwrap()
+            .into_iter()
+            .find(|h| h.id == host_id)
+            .unwrap();
+        m.build_bridge_key(&h)
+    };
+    let original = key();
+    if let AuthDraft::Password { password } = &host.auth {
+        assert!(!format!("{original:?}").contains(password));
+    }
+    host.auth = AuthDraft::None;
+    host.name = "renamed".into();
+    m.upsert_host(&Actor::Human, host.clone()).await.unwrap();
+    assert_eq!(key(), original);
+    host.auth = new_draft("replacement").auth;
+    m.upsert_host(&Actor::Human, host.clone()).await.unwrap();
+    let replaced = key();
+    assert_ne!(original.auth_identity_ref, replaced.auth_identity_ref);
+    jump.auth = new_draft("replacement").auth;
+    m.upsert_host(&Actor::Human, jump).await.unwrap();
+    assert_ne!(replaced.jump_chain, key().jump_chain);
+    let before_delete = m.host_revisions.lock().unwrap()[&host_id];
+    m.delete_host(&Actor::Human, host_id.clone()).await.unwrap();
+    assert!(m.host_revisions.lock().unwrap()[&host_id] > before_delete);
+    assert!(matches!(
+        m.list_remote_sessions(&Actor::Human, &host_id).await,
+        Err(Error::SessionNotFound)
+    ));
+}

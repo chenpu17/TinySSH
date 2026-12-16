@@ -15,12 +15,14 @@ mod commands;
 mod diagnostics;
 mod keepalive;
 mod metrics;
+#[cfg(debug_assertions)]
 mod smoke_scripts;
 mod updater;
 mod wire;
 use commands::*;
 use diagnostics::{export_diagnostics, APP_STARTED};
 use metrics::{read_host_metrics, read_npu_metrics, read_self_metrics, SelfMeter};
+#[cfg(debug_assertions)]
 use smoke_scripts::*;
 #[cfg(windows)]
 use updater::cleanup_update_leftovers;
@@ -196,6 +198,7 @@ pub fn run() {
             // dev harness：TINYSSH_SMOKE=1 时页面就绪后注入驱动脚本，走完
             // 「私钥导入→指纹确认→保存→TOFU 信任→建连」全流程（原生冒烟用；
             // 进度写进 document.title，外部用 CGWindowList 轮询窗口标题对账）
+            #[cfg(debug_assertions)]
             if payload.event() == tauri::webview::PageLoadEvent::Finished
                 && std::env::var("TINYSSH_SMOKE").map(|v| v == "1").unwrap_or(false)
                 && webview.label() == "main"
@@ -462,7 +465,7 @@ pub fn run() {
             }
             // SMOKE 冒烟专用：窗口置顶聚焦。WKWebView 会冻结不可见窗口的页面 JS
             //（信标停摆的根因），冒烟运行约 20s 即被外部终止，产品路径不受影响。
-            #[cfg(desktop)]
+            #[cfg(all(desktop, debug_assertions))]
             if std::env::var("TINYSSH_SMOKE").map(|v| v == "1").unwrap_or(false) {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.show();
@@ -480,7 +483,7 @@ pub fn run() {
             // ⌘, 加速器最终都走 app.emit("menu-settings")（上一行 on_menu_event）。
             // 冒烟模式轮询信标日志等脚本 armed 后补发同一事件（rev-r13 低-5：
             // 定时 emit 与冷启动进度有竞态；信标日志每轮按规程清空，无误触）。
-            #[cfg(desktop)]
+            #[cfg(all(desktop, debug_assertions))]
             if std::env::var("TINYSSH_SMOKE").map(|v| v == "1").unwrap_or(false)
                 && std::env::var("TINYSSH_SMOKE_MODE").map(|v| v == "r13").unwrap_or(false)
             {
@@ -514,6 +517,7 @@ pub fn run() {
                     arm_close_guard(app);
                 }
             });
+            #[cfg(debug_assertions)]
             if let Some(w) = app.get_webview_window("main") {
                 let r = w.eval("window.__TINYSSH_PROBE__ = 'set-by-rust'; 'ok';");
                 eprintln!("[app] eval probe: {r:?}");

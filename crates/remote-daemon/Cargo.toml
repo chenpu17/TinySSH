@@ -17,6 +17,7 @@ default = ["remote-screen"]
 remote-screen = ["dep:alacritty_terminal"]
 
 [dependencies]
+tempfile = { workspace = true }
 remote-protocol = { workspace = true, features = ["async-client"] }
 tokio = { workspace = true }
 portable-pty = { workspace = true }
@@ -29,7 +30,6 @@ tracing-subscriber = { workspace = true }
 alacritty_terminal = { workspace = true, optional = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 sha2 = { workspace = true }
 alacritty_terminal = { workspace = true }
 term-core = { workspace = true }

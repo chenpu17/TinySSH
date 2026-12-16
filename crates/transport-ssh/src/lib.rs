@@ -195,8 +195,49 @@ pub struct SshTarget {
     pub hops: Vec<JumpHop>,
 }
 
+// 池命中时临时构造的认证参数也需要清理。
+impl Drop for SshTarget {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.secret.zeroize();
+    }
+}
+
+impl Drop for JumpHop {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.secret.zeroize();
+    }
+}
+
+// 池只持弱引用。最后一个使用者释放传输时，显式断开 russh 主链与跳板。
+impl Drop for SshChannel {
+    fn drop(&mut self) {
+        let handle = self.handle.get_mut().take();
+        let hops = std::mem::take(self.hop_handles.get_mut());
+        if handle.is_none() && hops.is_empty() {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let disconnects = handle.into_iter().chain(hops).map(|h| async move {
+                    let _ = h
+                        .disconnect(Disconnect::ByApplication, "last user closed", "EN")
+                        .await;
+                });
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    futures::future::join_all(disconnects),
+                )
+                .await;
+            });
+        }
+    }
+}
+
 pub struct SshChannel {
     bridge_only: bool,
+    retired: AtomicBool,
     reconnecting: Mutex<()>,
     hop_fingerprints: Mutex<Vec<String>>,
     target: SshTarget,
@@ -359,7 +400,9 @@ impl SshChannel {
     }
 
     /// 只在打开独立通道时占用共享 SSH 句柄，后续 RPC 由通道自行报告断线。
-    async fn sftp_channel(&self) -> Result<russh_sftp::client::SftpSession> {
+    async fn sftp_stream(
+        &self,
+    ) -> Result<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static> {
         let guard = self.handle.lock().await;
         if guard.is_none() {
             return Err(Error::SessionClosed);
@@ -374,8 +417,12 @@ impl SshChannel {
             Error::ConnectFailed(format!("sftp subsystem: {e}"))
         })
         .await?;
+        Ok(channel.into_stream())
+    }
+
+    async fn sftp_channel(&self) -> Result<russh_sftp::client::SftpSession> {
         let sftp = sftp_step(
-            russh_sftp::client::SftpSession::new(channel.into_stream()),
+            russh_sftp::client::SftpSession::new(self.sftp_stream().await?),
             |e| Error::ConnectFailed(format!("sftp init: {e}")),
         )
         .await?;
@@ -405,6 +452,7 @@ impl SshChannel {
             self_ref: StdMutex::new(None),
             forward_cb: StdMutex::new(None),
             bridge_only: false,
+            retired: AtomicBool::new(false),
             reconnecting: Mutex::new(()),
             hop_fingerprints: Mutex::new(Vec::new()),
             target,
@@ -438,6 +486,7 @@ impl SshChannel {
             self_ref: StdMutex::new(None),
             forward_cb: StdMutex::new(None),
             bridge_only: true,
+            retired: AtomicBool::new(false),
             reconnecting: Mutex::new(()),
             hop_fingerprints: Mutex::new(Vec::new()),
             target,
@@ -1539,6 +1588,11 @@ impl ChannelHandle for SshChannel {
 
     async fn reconnect(&self) -> Result<()> {
         let _guard = self.reconnecting.lock().await;
+        if self.retired.load(Ordering::SeqCst) {
+            return Err(Error::ConnectFailed(
+                "主机认证信息已更新，请重新打开连接".into(),
+            ));
+        }
         // 同一连接上的多个会话可能同时发现断线。后到的重连不能拆掉刚恢复的桥。
         if self.bridge_only && self.is_alive().await {
             return Ok(());
@@ -1869,6 +1923,49 @@ impl ChannelHandle for SshChannel {
             )),
             Err(_e) => Ok(PublishOutcome::Ambiguous),
         }
+    }
+
+    async fn read_remote_text(&self, _path: &str) -> Result<TextSnapshot> {
+        text_file::Editor::open(self).await?.read(_path).await
+    }
+    async fn replace_remote_text(
+        &self,
+        _path: &str,
+        _expected: &str,
+        _text: &str,
+        valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<TextSnapshot> {
+        text_file::Editor::open(self)
+            .await?
+            .replace(_path, _expected, _text, valid)
+            .await
+    }
+
+    async fn upload_private_png(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        use russh_sftp::protocol::{FileAttributes, OpenFlags};
+        use tokio::io::AsyncWriteExt;
+        let sftp = self.sftp_channel().await?;
+        let mut attrs = FileAttributes::empty();
+        attrs.permissions = Some(0o600);
+        let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE;
+        let mut file = sftp_step(
+            sftp.open_with_flags_and_attributes(path, flags, attrs),
+            |e| Error::Io(format!("创建私有图片失败: {e}")),
+        )
+        .await?;
+        let result = async {
+            let meta = sftp_step(file.metadata(), |e| Error::Io(e.to_string())).await?;
+            if meta.permissions.map(|mode| mode & 0o777) != Some(0o600) {
+                return Err(Error::InvalidInput("远端不支持私有文件权限".into()));
+            }
+            sftp_step(file.write_all(bytes), |e| Error::Io(e.to_string())).await?;
+            sftp_step(file.shutdown(), |e| Error::Io(e.to_string())).await
+        }
+        .await;
+        if result.is_err() {
+            let _ = sftp_step(sftp.remove_file(path), |e| Error::Io(e.to_string())).await;
+        }
+        result
     }
 
     /// C6/R34：远端文件删除（temp 清理；不存在=幂等 Ok）。
@@ -2600,3 +2697,7 @@ mod t44_tests {
         }
     }
 }
+
+mod text_file;
+
+use session_api::transport::TextSnapshot;

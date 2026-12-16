@@ -1,8 +1,8 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd};
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -84,12 +84,12 @@ impl PtyHandle {
         let ambient: Vec<(String, String)> = std::env::vars().collect();
         let mut env_map = build_whitelisted_env(&account, profile, &ambient);
 
-        let mut cmd = if let Some((prog, args)) = shell_override {
+        let (mut cmd, init_dir) = if let Some((prog, args)) = shell_override {
             let mut c = CommandBuilder::new(prog);
             for arg in args {
                 c.arg(arg);
             }
-            c
+            (c, None)
         } else {
             let shell = if Path::new(&account.shell).exists() {
                 account.shell.clone()
@@ -178,6 +178,7 @@ impl PtyHandle {
                     }
                     Err(_) => (None, None),
                 };
+                drop(init_dir);
                 exited_flag.store(true, std::sync::atomic::Ordering::SeqCst);
                 let _ = event_tx.blocking_send(PtyEvent::Exited { exit_code, signal });
             })
@@ -318,55 +319,74 @@ fn build_integrated_shell_command(
     shell_path: &str,
     home: &str,
     env_map: &mut std::collections::BTreeMap<String, String>,
-) -> CommandBuilder {
+) -> (CommandBuilder, Option<tempfile::TempDir>) {
     let base = Path::new(shell_path)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("");
-    let init_root = ephemeral_init_root();
-
-    match base {
-        "bash" => {
-            if let Some(rc_path) = write_bash_rcfile(&init_root) {
-                let mut c = CommandBuilder::new(shell_path);
-                c.arg("--rcfile");
-                c.arg(rc_path);
-                c.arg("-i");
-                return c;
+    let mut cmd = CommandBuilder::new(shell_path);
+    if base == "fish" {
+        cmd.arg("-i");
+        cmd.arg("-C");
+        cmd.arg(FISH_OSC133_INIT);
+    } else if matches!(base, "bash" | "zsh") {
+        // 任何一项校验或写入失败都使用普通 shell。目录随子进程回收，不跨会话复用。
+        if let Ok(dir) = ephemeral_init_root() {
+            if base == "bash" {
+                let rc = dir.path().join("bashrc.sh");
+                if write_init(&rc, BASH_OSC133_RC).is_ok() {
+                    cmd.arg("--rcfile");
+                    cmd.arg(rc);
+                    cmd.arg("-i");
+                    return (cmd, Some(dir));
+                }
+            } else if let Some(path) = dir.path().to_str() {
+                let content = format!(
+                    "__TSSH_ORIG_ZDOTDIR={}\n{}",
+                    sh_single_quote(home),
+                    ZSH_OSC133_RC
+                );
+                if write_init(&dir.path().join(".zshrc"), &content).is_ok() {
+                    env_map.insert("ZDOTDIR".to_string(), path.to_owned());
+                    cmd.arg("-i");
+                    return (cmd, Some(dir));
+                }
             }
         }
-        "zsh" => {
-            if let Some(zdot) = write_zsh_zdotdir(&init_root, home) {
-                env_map.insert("ZDOTDIR".to_string(), zdot.to_string_lossy().into_owned());
-                let mut c = CommandBuilder::new(shell_path);
-                c.arg("-i");
-                return c;
-            }
-        }
-        "fish" => {
-            let mut c = CommandBuilder::new(shell_path);
-            c.arg("-i");
-            c.arg("-C");
-            c.arg(FISH_OSC133_INIT);
-            return c;
-        }
-        _ => {}
     }
-
-    CommandBuilder::new(shell_path)
+    (cmd, None)
 }
 
-fn ephemeral_init_root() -> PathBuf {
-    let base = std::env::var("XDG_RUNTIME_DIR")
-        .ok()
-        .filter(|s| !s.is_empty() && Path::new(s).is_dir())
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let uid = unsafe { libc::getuid() };
-    let dir = base.join(format!("tinyssh-sessiond-init-{uid}"));
-    let _ = fs::create_dir_all(&dir);
-    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-    dir
+fn ephemeral_init_root() -> std::io::Result<tempfile::TempDir> {
+    // 只在系统固定的、root 持有且带 sticky bit 的临时目录中原子创建随机私有目录。
+    let parent = Path::new(if cfg!(target_os = "macos") {
+        "/private/tmp"
+    } else {
+        "/tmp"
+    });
+    let meta = fs::symlink_metadata(parent)?;
+    if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o1000 == 0 {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let dir = tempfile::Builder::new()
+        .prefix("tinyssh-sessiond-init-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)?;
+    let meta = fs::symlink_metadata(dir.path())?;
+    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o777 != 0o700 {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(dir)
+}
+
+fn write_init(path: &Path, content: &str) -> std::io::Result<()> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?
+        .write_all(content.as_bytes())
 }
 
 const BASH_OSC133_RC: &str = r#"# TinySSH 2.0 session-scoped OSC 133 + OSC 7 integration (non-invasive)
@@ -436,28 +456,6 @@ const FISH_OSC133_INIT: &str = concat!(
     "printf '\\e]133;D;%d\\a' $status; end"
 );
 
-fn write_bash_rcfile(root: &Path) -> Option<PathBuf> {
-    let path = root.join("bashrc.sh");
-    fs::write(&path, BASH_OSC133_RC).ok()?;
-    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    Some(path)
-}
-
-fn write_zsh_zdotdir(root: &Path, home: &str) -> Option<PathBuf> {
-    let zdir = root.join("zdotdir");
-    fs::create_dir_all(&zdir).ok()?;
-    let _ = fs::set_permissions(&zdir, fs::Permissions::from_mode(0o700));
-    let rc_path = zdir.join(".zshrc");
-    let content = format!(
-        "__TSSH_ORIG_ZDOTDIR={}\n{}",
-        sh_single_quote(home),
-        ZSH_OSC133_RC
-    );
-    fs::write(&rc_path, content).ok()?;
-    let _ = fs::set_permissions(&rc_path, fs::Permissions::from_mode(0o600));
-    Some(zdir)
-}
-
 fn sh_single_quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');
@@ -505,6 +503,23 @@ mod tests {
         let outcome = outcome.expect("PTY write blocked");
         task.join().unwrap();
         assert!(matches!(outcome, PtyWriteOutcome::Partial(n) if n > 0 && n < 1024 * 1024));
+    }
+
+    #[test]
+    fn shell_files_are_private_unique_and_removed_after_use() {
+        let mut env = BTreeMap::new();
+        let (_, a) = build_integrated_shell_command("/bin/bash", "/home/alice", &mut env);
+        let (_, b) = build_integrated_shell_command("/bin/bash", "/home/alice", &mut env);
+        let a = a.unwrap();
+        let b = b.unwrap();
+        assert_ne!(a.path(), b.path());
+        let rc = a.path().join("bashrc.sh");
+        assert_eq!(fs::metadata(&rc).unwrap().mode() & 0o777, 0o600);
+        assert!(write_init(&rc, "overwrite").is_err());
+        assert_eq!(fs::read_to_string(&rc).unwrap(), BASH_OSC133_RC);
+        drop(a);
+        assert!(!rc.exists());
+        assert!(b.path().join("bashrc.sh").exists());
     }
 
     #[test]

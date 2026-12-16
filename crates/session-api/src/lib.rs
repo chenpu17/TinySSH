@@ -650,6 +650,19 @@ pub struct PaneInfo {
     pub alive: bool,
 }
 
+/// 转发授权只包含建连时每跳的必要标识，不含启动命令、口令或密钥材料。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JumpIdentity {
+    pub id: HostId,
+    pub address: String,
+    pub port: u16,
+    pub username: String,
+    pub auth_type: AuthType,
+    pub identity_id: Option<IdentityId>,
+    pub fingerprint: Option<String>,
+    pub jump_host_id: Option<HostId>,
+}
+
 /// R41（§6.6/S09）连接详情：**连接当时**的完整身份快照 + 会话运行时态。
 ///
 /// 与 `SessionInfo` 分开的理由：详情要展示地址/端口/用户/认证类型/指纹/编码，这些字段
@@ -674,6 +687,13 @@ pub struct SessionDetail {
     pub port: u16,
     pub username: String,
     pub auth_type: AuthType,
+    /// 建连时的引用标识，用于校验转发授权。绝不包含凭据内容。
+    #[serde(default)]
+    pub identity_id: Option<IdentityId>,
+    #[serde(default)]
+    pub jump_host_id: Option<HostId>,
+    #[serde(default)]
+    pub jump_chain: Vec<JumpIdentity>,
     /// 连接时已信任的主机指纹；None = 首连确认前/未记录（不虚构）。
     pub fingerprint: Option<String>,
     pub charset: Charset,
@@ -2861,6 +2881,7 @@ mod wire_format_tests {
     fn r41_session_detail_wire_format() {
         use serde_json::json;
         let d = SessionDetail {
+            jump_chain: vec![],
             id: "s-1".into(),
             host_id: "h-1".into(),
             host_name: "生产机".into(),
@@ -2874,6 +2895,8 @@ mod wire_format_tests {
             port: 2222,
             username: "root".into(),
             auth_type: AuthType::Key,
+            identity_id: None,
+            jump_host_id: None,
             fingerprint: Some("SHA256:abc".into()),
             charset: Charset::Gbk,
         };

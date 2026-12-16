@@ -159,7 +159,7 @@ impl BridgeKeyLocks {
 /// Never merges distinct security contexts, even when targeting the same physical IP.
 #[derive(Default)]
 pub struct SshConnectionPool {
-    entries: Mutex<HashMap<BridgeKey, Arc<SshChannel>>>,
+    entries: Mutex<HashMap<BridgeKey, Weak<SshChannel>>>,
     opening: BridgeKeyLocks,
 }
 
@@ -170,18 +170,18 @@ impl SshConnectionPool {
 
     pub async fn connect_bridge(
         &self,
-        resolve_key: impl Fn() -> BridgeKey,
+        resolve_key: impl Fn() -> session_api::Result<BridgeKey>,
         target: crate::SshTarget,
     ) -> session_api::Result<(BridgeKey, Arc<SshChannel>)> {
         // 首连等待信任确认时，后来的请求可能已读到新指纹。等待用的键允许跨
         // 这次变更，查表及登记则必须使用完整安全上下文，不能复用旧指纹。
-        let mut opening = resolve_key();
+        let mut opening = resolve_key()?;
         opening.verified_host_fingerprint.clear();
         for hop in &mut opening.jump_chain {
             hop.verified_host_fingerprint.clear();
         }
         let _guard = self.opening.acquire(&opening).await;
-        let mut key = resolve_key();
+        let mut key = resolve_key()?;
         if let Some(channel) = self.get_alive(&key).await {
             return Ok((key, channel));
         }
@@ -215,7 +215,7 @@ impl SshConnectionPool {
     pub async fn get_alive(&self, key: &BridgeKey) -> Option<Arc<SshChannel>> {
         let candidate = {
             let guard = self.entries.lock().unwrap();
-            guard.get(key).cloned()
+            guard.get(key).and_then(Weak::upgrade)
         }?;
         if candidate.is_alive().await
             && candidate.seen_fingerprint().await.as_ref() == Some(&key.verified_host_fingerprint)
@@ -229,7 +229,7 @@ impl SshConnectionPool {
             let mut guard = self.entries.lock().unwrap();
             if guard
                 .get(key)
-                .is_some_and(|existing| Arc::ptr_eq(existing, &candidate))
+                .is_some_and(|existing| existing.ptr_eq(&Arc::downgrade(&candidate)))
             {
                 guard.remove(key);
             }
@@ -240,25 +240,61 @@ impl SshConnectionPool {
     /// Insert or replace the pooled SSH connection for `key`.
     pub fn insert(&self, key: BridgeKey, channel: Arc<SshChannel>) -> Option<Arc<SshChannel>> {
         let mut guard = self.entries.lock().unwrap();
-        guard.insert(key, channel)
+        guard.retain(|_, entry| entry.strong_count() > 0);
+        guard
+            .insert(key, Arc::downgrade(&channel))
+            .and_then(|prev| prev.upgrade())
     }
 
     /// Explicitly evict a connection (e.g. on disconnect, policy change, or logout).
     pub fn evict(&self, key: &BridgeKey) -> Option<Arc<SshChannel>> {
         let mut guard = self.entries.lock().unwrap();
-        guard.remove(key)
+        guard.remove(key).and_then(|entry| entry.upgrade())
     }
 
     /// Evict all dead entries and return the count removed.
     pub fn evict_dead(&self) -> usize {
         let mut guard = self.entries.lock().unwrap();
         let before = guard.len();
-        guard.retain(|_, ch| ch.is_transport_alive());
+        guard.retain(|_, ch| ch.upgrade().is_some_and(|c| c.is_transport_alive()));
         before - guard.len()
     }
 
+    /// 编辑主机时摘除匹配的连接。正在使用的标签保留至用户关闭。
+    pub fn evict_matching(&self, matches: impl Fn(&BridgeKey) -> bool) {
+        self.entries.lock().unwrap().retain(|key, entry| {
+            let Some(channel) = entry.upgrade() else {
+                return false;
+            };
+            if !matches(key) {
+                return true;
+            }
+            channel
+                .retired
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            false
+        });
+    }
+
+    /// 退出时不等待最后一个订阅者释放引用，不在索引锁内等待网络。
+    pub async fn shutdown(&self) {
+        let channels: Vec<_> = self
+            .entries
+            .lock()
+            .unwrap()
+            .drain()
+            .filter_map(|(_, weak)| weak.upgrade())
+            .collect();
+        futures::future::join_all(channels.iter().map(|ch| ch.close())).await;
+    }
+
     pub fn len(&self) -> usize {
-        self.entries.lock().unwrap().len()
+        self.entries
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|ch| ch.strong_count() > 0)
+            .count()
     }
 
     pub fn is_empty(&self) -> bool {

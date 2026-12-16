@@ -8,6 +8,58 @@ use crate::*;
 use session_api::*;
 
 impl SessionManager {
+    /// 仅桌面的人类粘贴入口可调用。文件名由内核生成，不接受调用方传入路径。
+    pub async fn upload_clipboard_png(&self, sid: &str, bytes: &[u8]) -> Result<String> {
+        if bytes.len() > 8 * 1024 * 1024
+            || bytes.len() < 33
+            || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+        {
+            return Err(Error::InvalidInput("需要不超过 8 MiB 的 PNG 图片".into()));
+        }
+        let h = self.get(sid)?;
+        let generation = h.transfer_epoch.load(std::sync::atomic::Ordering::Acquire);
+        if h.kind != "ssh"
+            || *h.state.lock().await != SessionState::Connected
+            || h.channel.persistent_read_only()
+        {
+            return Err(Error::InvalidInput("请先选择已连接的可写 SSH 终端".into()));
+        }
+        let path = format!("/tmp/tinyssh-{}.png", uuid::Uuid::new_v4().simple());
+        h.channel.upload_private_png(&path, bytes).await?;
+        if *h.state.lock().await != SessionState::Connected
+            || h.transfer_epoch.load(std::sync::atomic::Ordering::Acquire) != generation
+        {
+            return Err(Error::InvalidInput(format!(
+                "连接已变更，未插入。请在原主机检查 {path}"
+            )));
+        }
+        h.clipboard_pngs
+            .lock()
+            .unwrap()
+            .insert(path.clone(), generation);
+        Ok(path)
+    }
+
+    pub async fn remove_clipboard_png(&self, sid: &str, path: &str) -> Result<()> {
+        let valid = path
+            .strip_prefix("/tmp/tinyssh-")
+            .and_then(|s| s.strip_suffix(".png"))
+            .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        let h = self.get(sid)?;
+        if !valid
+            || h.kind != "ssh"
+            || *h.state.lock().await != SessionState::Connected
+            || h.channel.persistent_read_only()
+            || h.clipboard_pngs.lock().unwrap().get(path).copied()
+                != Some(h.transfer_epoch.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return Err(Error::InvalidInput("图片路径无效".into()));
+        }
+        h.channel.remove_file(path).await?;
+        h.clipboard_pngs.lock().unwrap().remove(path);
+        Ok(())
+    }
+
     // ---- C5（R32）注册表辅助：节流合并 + journal 落库 ----
 
     /// 注册新任务（Queued）并立即对外发一帧（revision 从 1 起）。
@@ -453,3 +505,59 @@ impl SessionManager {
             .collect()
     }
 }
+
+impl SessionManager {
+    pub async fn remote_text(
+        &self,
+        sid: &str,
+        path: &str,
+        change: Option<(&str, &str)>,
+    ) -> Result<TextSnapshot> {
+        let h = self.get(sid)?;
+        if h.kind != "ssh"
+            || *h.state.lock().await != SessionState::Connected
+            || !path.starts_with('/')
+            || path.chars().any(char::is_control)
+            || path.split('/').any(|x| x == "..")
+        {
+            return Err(Error::InvalidInput(
+                "请选择已连接的 SSH 会话和绝对路径".into(),
+            ));
+        }
+        // 文件内容、权限相同也不能在不同连接、路径或重连前后沿用预览。
+        use sha2::{Digest, Sha256};
+        let generation = || h.transfer_epoch.load(std::sync::atomic::Ordering::Acquire);
+        let epoch = generation();
+        let scope = format!("{:x}:", Sha256::digest(format!("{sid}\0{epoch}\0{path}")));
+        let stale = || Error::InvalidInput("连接或文件已变更，请重新预览".into());
+        let mut snapshot = if let Some((expected, text)) = change {
+            let revision = expected.strip_prefix(&scope).ok_or_else(stale)?;
+            let valid = || generation() == epoch && !h.channel.persistent_read_only();
+            if !valid() {
+                return Err(stale());
+            }
+            h.channel
+                .replace_remote_text(path, revision, text, &valid)
+                .await?
+        } else {
+            h.channel.read_remote_text(path).await?
+        };
+        if generation() != epoch {
+            return Err(stale());
+        }
+        snapshot.revision.insert_str(0, &scope);
+        Ok(snapshot)
+    }
+}
+
+impl SessionManager {
+    pub fn edit_epoch(&self, sid: &str) -> Result<u64> {
+        let h = self.get(sid)?;
+        if h.channel.persistent_read_only() {
+            return Err(Error::InvalidInput("只读会话".into()));
+        }
+        Ok(h.transfer_epoch.load(std::sync::atomic::Ordering::Acquire))
+    }
+}
+
+use session_api::transport::TextSnapshot;

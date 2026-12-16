@@ -306,6 +306,7 @@ pub struct DrrScheduler {
     consecutive_control: usize,
 
     quantum: usize,
+    stream_bytes: usize,
     stream_queues: HashMap<u32, VecDeque<RawFrame>>,
     deficits: HashMap<u32, usize>,
     active_ring: VecDeque<u32>,
@@ -326,6 +327,7 @@ impl DrrScheduler {
             max_control_burst: max_control_burst.max(1),
             consecutive_control: 0,
             quantum: quantum.max(1024),
+            stream_bytes: 0,
             stream_queues: HashMap::new(),
             deficits: HashMap::new(),
             active_ring: VecDeque::new(),
@@ -334,6 +336,10 @@ impl DrrScheduler {
 
     pub fn control_queue_bytes(&self) -> usize {
         self.control_queue_bytes
+    }
+
+    pub fn pending_stream_bytes(&self) -> usize {
+        self.stream_bytes
     }
 
     pub fn pending_stream_frames(&self, stream_id: u32) -> usize {
@@ -363,6 +369,7 @@ impl DrrScheduler {
 
     /// Enqueue a data/event frame for a logical stream (FIFO within stream).
     pub fn push_stream(&mut self, stream_id: u32, frame: RawFrame) {
+        self.stream_bytes += frame.encoded_len();
         let queue = self.stream_queues.entry(stream_id).or_default();
         let was_empty = queue.is_empty();
         queue.push_back(frame);
@@ -374,7 +381,9 @@ impl DrrScheduler {
 
     /// Discard all queued frames for a closed/revoked/gapped stream.
     pub fn drop_stream(&mut self, stream_id: u32) {
-        self.stream_queues.remove(&stream_id);
+        if let Some(frames) = self.stream_queues.remove(&stream_id) {
+            self.stream_bytes -= frames.iter().map(RawFrame::encoded_len).sum::<usize>();
+        }
         self.deficits.remove(&stream_id);
         self.active_ring.retain(|&id| id != stream_id);
     }
@@ -393,6 +402,7 @@ impl DrrScheduler {
 
         if has_data {
             if let Some(frame) = self.pop_drr_data() {
+                self.stream_bytes -= frame.encoded_len();
                 self.consecutive_control = 0;
                 return Some(frame);
             }

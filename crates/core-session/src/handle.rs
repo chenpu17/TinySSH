@@ -258,6 +258,7 @@ impl TmuxPane {
 }
 
 pub struct SessionHandle {
+    pub(crate) jump_chain: Vec<session_api::JumpIdentity>,
     pub id: SessionId,
     pub host: Host,
     pub kind: String, // "local" | "ssh"
@@ -284,6 +285,9 @@ pub struct SessionHandle {
 
     pub state: AsyncMutex<SessionState>,
     pub generation: AtomicU64,
+    /// 连接关闭或重连后，旧的文件编辑及临时图片删除授权同时失效。
+    pub(crate) transfer_epoch: AtomicU64,
+    pub(crate) clipboard_pngs: StdMutex<HashMap<String, u64>>,
     pub transitions: AsyncMutex<Vec<(chrono::DateTime<chrono::Utc>, String)>>,
     pub last_human_input: AsyncMutex<Option<Instant>>,
     pub verification_hits: AtomicU64,
@@ -407,6 +411,11 @@ impl ReplayRing {
 }
 
 impl SessionHandle {
+    pub(crate) fn invalidate_transfer_epoch(&self) {
+        self.transfer_epoch.fetch_add(1, Ordering::SeqCst);
+        self.clipboard_pngs.lock().unwrap().clear();
+    }
+
     pub fn new(
         id: SessionId,
         host: Host,
@@ -414,6 +423,18 @@ impl SessionHandle {
         channel: Arc<dyn ChannelHandle>,
         screen: Screen,
         center: Arc<ApprovalCenter>,
+    ) -> Arc<Self> {
+        Self::with_route(id, host, kind, channel, screen, center, vec![])
+    }
+
+    pub(crate) fn with_route(
+        id: SessionId,
+        host: Host,
+        kind: String,
+        channel: Arc<dyn ChannelHandle>,
+        screen: Screen,
+        center: Arc<ApprovalCenter>,
+        jump_chain: Vec<session_api::JumpIdentity>,
     ) -> Arc<Self> {
         let (output_tx, _) = broadcast::channel(4096);
         // 转发状态事件桥（T44 真机冒烟补口）：transport 写口回调 → Changed 广播。
@@ -430,8 +451,11 @@ impl SessionHandle {
         Arc::new(Self {
             id,
             host,
+            jump_chain,
             kind,
             created_at: chrono::Utc::now(),
+            transfer_epoch: AtomicU64::new(0),
+            clipboard_pngs: StdMutex::new(HashMap::new()),
             tab_name: StdMutex::new(None),
             local_shell: StdMutex::new(None),
             view_id: StdMutex::new(None),
@@ -1132,6 +1156,7 @@ impl SessionHandle {
                 return;
             }
             *st = SessionState::Degraded;
+            self.invalidate_transfer_epoch();
         }
         self.retry_stop.store(false, Ordering::SeqCst);
         self.note_transition("连接退化，尝试重连").await;
@@ -1139,6 +1164,9 @@ impl SessionHandle {
             .await;
         let mut attempt = 0;
         loop {
+            if *self.state.lock().await == SessionState::Closed {
+                return;
+            }
             attempt += 1;
             if attempt > 3 {
                 *self.state.lock().await = SessionState::Disconnected;
@@ -1183,10 +1211,31 @@ impl SessionHandle {
                     }
                     return;
                 }
+                Err(Error::SessionNotFound) if self.channel.is_persistent() => {
+                    // 助手明确报告 PTY 退出。重试无法恢复已结束的进程。
+                    {
+                        let mut state = self.state.lock().await;
+                        if *state == SessionState::Closed {
+                            return;
+                        }
+                        *state = SessionState::Disconnected;
+                    }
+                    self.emit_state(
+                        SessionState::Disconnected,
+                        None,
+                        None,
+                        Some("远端会话已结束".into()),
+                    )
+                    .await;
+                    return;
+                }
                 Err(e) => {
                     tracing::warn!(session = %self.id, attempt, "reconnect failed: {e}");
                     // 分片睡眠：停止重试的等待延迟 ≤250ms（整段 2s sleep 会吞停止请求）
                     for _ in 0..8 {
+                        if *self.state.lock().await == SessionState::Closed {
+                            return;
+                        }
                         if self.retry_stop.load(Ordering::SeqCst) {
                             break;
                         }
@@ -1761,9 +1810,13 @@ impl SessionHandle {
     /// C3：后台等集成标记（≤10s）→ Ready/Unavailable + 事件（DC3.5 就绪独立表达，
     /// create_session 不等集成——Ready 判据=通道建立）。
     pub fn spawn_integration_watcher(self: &Arc<Self>, center: Arc<ApprovalCenter>) {
-        let h = self.clone();
+        // 快照恢复后可能一直等不到新提示符。观察任务不应占住已关闭的 SSH。
+        let session = Arc::downgrade(self);
         tokio::spawn(async move {
             for _ in 0..200 {
+                let Some(h) = session.upgrade() else {
+                    return;
+                };
                 if h.screen.lock().await.shell_integration_present() {
                     *h.integration.lock().unwrap() = session_api::IntegrationState::Ready;
                     let _ = center.shell_tx.send(session_api::ShellIntegrationEvent {
@@ -1772,8 +1825,12 @@ impl SessionHandle {
                     });
                     return;
                 }
+                drop(h);
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
+            let Some(h) = session.upgrade() else {
+                return;
+            };
             *h.integration.lock().unwrap() = session_api::IntegrationState::Unavailable;
             let _ = center.shell_tx.send(session_api::ShellIntegrationEvent {
                 session_id: h.id.clone(),
