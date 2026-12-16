@@ -15,7 +15,7 @@ const tools = {
 } as const;
 type Tool = keyof typeof tools;
 type Agent = keyof typeof agents;
-type Running = { name: string; project?: string };
+type Running = { name: string; project?: string; start?: string };
 type Command = { started: number; timer?: number; agent?: Running; notified?: boolean };
 export type ActiveAgents = ReadonlyMap<string, Running>;
 export type AgentNotice = Running & { kind: "attention" | "exit" | "failed" };
@@ -170,12 +170,13 @@ export function useSessionHistory(current?: SessionInfo) {
         if (key) update(key, { tool });
         if (Object.hasOwn(agents, tool)) {
           const name = agents[tool as Agent];
+          const start = block.start;
           token.agent = { name };
-          setAgents(prev => new Map(prev).set(sid, { name }));
+          setAgents(prev => new Map(prev).set(sid, { name, start }));
           const project = projectName(await invoke("session_cwd", { sid }));
           if (!project || !current()) return;
           token.agent = { name, project };
-          setAgents(prev => new Map(prev).set(sid, { name, project }));
+          setAgents(prev => new Map(prev).set(sid, { name, project, start }));
         }
       } catch { /* 辅助标识不干扰终端 */ }
     }, 180);

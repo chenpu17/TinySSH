@@ -1,0 +1,42 @@
+.draft-trigger { position: relative; }
+.draft-trigger[data-filled]::after {
+  content: ""; position: absolute; right: 1px; top: 1px;
+  width: 6px; height: 6px; border-radius: 50%; background: var(--accent-fill);
+}
+.draft-pad {
+  width: min(620px, 90vw); max-height: 88vh; overflow: auto; margin: auto;
+  padding: 16px 18px; border-radius: 16px;
+  color: var(--text); background: var(--panel); border: 1px solid var(--border-hover);
+  box-shadow: 0 18px 70px var(--shadow-dialog);
+  font-size: calc(13px * var(--ui-font-scale)); line-height: 1.55;
+}
+.draft-pad::backdrop { background: #0005; }
+.draft-pad[data-review="true"] { margin-top: 14px; }
+.draft-pad[data-review="true"]::backdrop { background: transparent; }
+.draft-pad :is(header,footer,.draft-destination,button) { display: flex; align-items: center; gap: 8px; }
+.draft-pad header strong { white-space: nowrap; font-size: 1.06em; }
+.draft-destination { flex: 1; min-width: 0; color: var(--dim); margin-inline-start: 8px; }
+.draft-destination bdi { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.draft-pad textarea {
+  display: block; width: 100%; margin-top: 14px; height: clamp(120px, 30vh, 300px); resize: vertical;
+  font: inherit; font-size: 1.08em; line-height: 1.65; padding: 12px 14px;
+  background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 10px;
+  user-select: text; -webkit-user-select: text;
+}
+.draft-pad textarea[hidden] { display: none; }
+.draft-pad textarea:focus { outline: 2px solid color-mix(in srgb, var(--accent-text) 40%, transparent); }
+.draft-note { margin: 12px 0; color: var(--dim); font-size: .94em; }
+.draft-pad[data-review="true"] .draft-note { color: var(--text); }
+.draft-pad footer { flex-wrap: wrap; justify-content: flex-end; }
+.draft-pad footer span { color: var(--dim); margin-inline-end: auto; font-variant-numeric: tabular-nums; }
+.draft-pad footer button { min-height: 32px; }
+.draft-templates { margin-top: 10px; }
+.draft-template-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 15vh; overflow: auto; }
+.draft-template-list > div, .draft-template-save { display: flex; align-items: center; }
+.draft-template-list > div { border-radius: 8px; background: var(--quiet-hover); }
+.draft-pad .draft-template-list button.ghost { border-color: transparent; background: transparent; padding: 4px 7px; }
+.draft-pad .draft-template-list button.ghost:hover, .draft-pad button.ghost[aria-expanded="true"] { background: var(--quiet-hover); color: var(--accent-text); }
+.draft-template-list bdi { max-width: 180px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.draft-template-save { gap: 8px; margin: 8px 0 4px; }
+.draft-template-save input { flex: 1; min-width: 0; }
+.draft-templates small { color: var(--dim); }

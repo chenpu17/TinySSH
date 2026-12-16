@@ -9,7 +9,7 @@ import type { SessionInfo } from "../adapter/wire";
 import { stateLabel, reconfirmNote } from "../app-data";
 import { t } from "../i18n";
 import type { SplitGroup } from "../app-data";
-import { IconMore, IconChevronDown, IconSearch, IconSplit, IconTerminal, IconBlocks, IconPersistent, IconInfo, IconFolder, IconRoute, IconKeyboard, IconFile, IconX } from "../icons";
+import { IconPencil, IconMore, IconChevronDown, IconSearch, IconSplit, IconTerminal, IconBlocks, IconPersistent, IconInfo, IconFolder, IconRoute, IconKeyboard, IconFile, IconX } from "../icons";
 import { TmuxQuick } from "./tmux-quick";
 import { clampIntoView } from "./ctx-menus";
 
@@ -85,6 +85,8 @@ export interface SessionToolbarProps {
   onToggleConsoleMode?: () => void;
   /** 2.0 显式启用/接入远端原生持久会话（仅 SSH 会话显示，绝不静默上传） */
   onOpenPersistent?: () => void;
+  onDraft?: () => void;
+  hasDraft?: boolean;
 }
 
 export function SessionToolbar({
@@ -100,7 +102,7 @@ export function SessionToolbar({
   tmuxCreateTarget, onTmuxCreateTarget,
   onTmuxCreateOpen, onTmuxCreateCancel, onTmuxCreateName, onTmuxCreateSubmit,
   paneNames, paneCapReached, splitActive, isViewedElsewhere, renderTmuxQuick = true,
-  consoleMode = "classic", onToggleConsoleMode, onOpenPersistent,
+  consoleMode = "classic", onToggleConsoleMode, onOpenPersistent, onDraft, hasDraft,
 }: SessionToolbarProps) {
   // 工具菜单开合的收口（原内联 setToolsOpen(false) 同款）
   const closeTools = () => setToolsOpen(false);
@@ -124,6 +126,13 @@ export function SessionToolbar({
           <span className="st-path-label" title={cwd}><IconFolder size={13} /><bdi className="mono">{cwd}</bdi></span>
         )}
       </div>
+      {onDraft && (
+        <button type="button" className="ghost st-mode-toggle draft-trigger"
+          data-testid="draft-open" data-filled={hasDraft || undefined} data-tool-hint=""
+          aria-label={hasDraft ? t("继续编辑草稿") : t("草稿板")} onClick={onDraft}>
+          <IconPencil size={15} /><span>{t("草稿")}</span>
+        </button>
+      )}
       {sid && current.kind === "ssh" && onOpenPersistent && !splitPanes && (
         <button
           type="button"

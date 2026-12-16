@@ -79,6 +79,7 @@ import { MonitorView, type MonitorCardHost } from "./components/monitor-view";
 import { StreamConsole } from "./console/StreamConsole";
 import { ConnectionTimeline } from "./console/ConnectionTimeline";
 import { PersistentInstallCard } from "./console/PersistentInstallCard";
+import { useDraftPad } from "./console/DraftPad";
 import { useClipboardImage } from "./console/ClipboardImage";
 import { isTurnRunning } from "./console/types";
 import { useSessionConsole } from "./console/useSessionConsole";
@@ -570,7 +571,7 @@ export default function App() {
   // 菜单「下载」都改为弹原生保存对话框；右键「另存为…」无条件直通，不受开关影响
   const [sftpSaveAs, setSftpSaveAs] = useState(false);
   const [sftpSort, setSftpSort] = useState<{ key: "name" | "size" | "mtime"; dir: 1 | -1 }>({ key: "name", dir: 1 });
-  const [sftpMenu, setSftpMenu] = useState<{ name: string; x: number; y: number; isDir?: boolean; kind?: string | null } | null>(null);
+  const [sftpMenu, setSftpMenu] = useState<{ source: string | null; dir: string; generation: number; name: string; x: number; y: number; isDir?: boolean; kind?: string | null } | null>(null);
   const [sftpListW, setSftpListW] = useState(9999);
   // R33（§354/§356）上传下载入口：拖入终端的确认卡——目标会话在拖放开始时固定（§354
   // 「不随切标签转移」），目录输入预填可信 cwd（brief.cwd → 可见面板浏览目录；都无=
@@ -6069,6 +6070,7 @@ export default function App() {
   const escKeepFocusRef = useRef(false);
   const closeTopOverlayRef = useRef<() => boolean>(() => false);
   closeTopOverlayRef.current = (): boolean => {
+    if (draftPad.open) { draftPad.close(); return true; }
     // 文件动作菜单 z-index 高于一切遮罩（z200），先关它、且只关它（保留文件面板）。
     // 它此前不在这条链里：移动端返回会先关掉整个文件面板，菜单孤零零留在终端上。
     if (sftpMenu) { setSftpMenu(null); return true; }
@@ -6249,6 +6251,7 @@ export default function App() {
       if (keyCaptureRef.current) return;
       // §7.4：表单编辑焦点判定（终端 textarea 不算——终端里 ⌘ 组合照常响应）
       const ae = document.activeElement;
+      if (ae?.closest(".draft-pad") && (ev.isComposing || ev.keyCode === 229)) return;
       if (ev.key === "Escape" && ae?.closest(".session-picker")) return;
       const inForm = !!(ae instanceof HTMLElement &&
         (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT" || ae.isContentEditable) &&
@@ -7292,10 +7295,22 @@ export default function App() {
     broadcast: broadcastTargets.length > 0, toast: pushToast,
     paste: (term, id, path) => pasteTextIntoRef.current(term, id, path),
   });
-  const dialogModal = !!(editor.modal || clipImage.open || paletteOpen || persistentModal || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
+  const draftPad = useDraftPad({
+    sessions, current, agent: current && activeAgents.get(current.id),
+    endpoint: current ? sessionEndpoint(current) : "",
+    available: !isMobilePlatform() && !splitPanes && !current?.panes?.length &&
+      (activeConsoleMode === "classic" || streamAltScreen),
+    term: () => sidRef.current ? termsRef.current.get(sidRef.current)?.term : undefined,
+    broadcast: () => broadcastRef.current.length > 0,
+    epoch: term => commandEpoch.current.get(term), navigation: () => focusGenRef.current,
+    interrupted: () => !!(confirm || authPromptQueue.length || hostKeyQueue.length || quitSummary ||
+      pasteConfirm || osc52Ask || pendingDrop || paletteOpen || persistentModal || monitorOpen || tmuxWallSid),
+    identity: JSON.stringify(current && endpoints.get(current.id)) ?? "",
+  });
+  const dialogModal = !!(draftPad.open || editor.modal || clipImage.open || paletteOpen || persistentModal || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
     || detail || detailErr || showAddHost || showQuickConnect || showSettings
     || !!restoring);
-  const modal = !!(editor.modal || clipImage.open || paletteOpen || persistentModal || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
+  const modal = !!(draftPad.open || editor.modal || clipImage.open || paletteOpen || persistentModal || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
     || detail || detailErr || showAddHost || showQuickConnect || showSettings
     // 大屏覆盖层与 tmux 墙是整幅视觉顶层：不收进模态门的话，Ctrl/⌘F 会在遮罩
     // 后面打开看不见的搜索框并抢焦，Ctrl/⌘W 还会在墙后面弹「关闭会话」确认。
@@ -8100,7 +8115,7 @@ export default function App() {
     // Enter/双击激活：目录进入、链接探明（R30 语义）、文件弹可用动作（不直接执行 §350）
     if (e.is_dir) void navigateTo(joinPath(sftpPathRef.current, e.name));
     else if (e.kind === "symlink") void openSymlink(e);
-    else if (at) setSftpMenu({ name: e.name, x: at.x, y: at.y, isDir: e.is_dir, kind: e.kind });
+    else if (at) setSftpMenu({ source: sidRef.current, dir: sftpPathRef.current, generation: sftpGenRef.current, name: e.name, x: at.x, y: at.y, isDir: e.is_dir, kind: e.kind });
   }, [navigateTo, openSymlink, sessionOnline]);
   // #29：右键任意条目开同一动作菜单（含目录——重命名/删除对目录同样可用）。
   // 双击语义不变（目录进入/链接探明/文件弹菜单），右键只是多一条入口。
@@ -8108,7 +8123,7 @@ export default function App() {
     ev.preventDefault();
     ev.stopPropagation();
     if (!sessionOnline) return;
-    setSftpMenu({ name: e.name, x: ev.clientX, y: ev.clientY, isDir: e.is_dir, kind: e.kind });
+    setSftpMenu({ source: sidRef.current, dir: sftpPathRef.current, generation: sftpGenRef.current, name: e.name, x: ev.clientX, y: ev.clientY, isDir: e.is_dir, kind: e.kind });
   }, [sessionOnline]);
   useEffect(() => { if (!sessionOnline) setSftpMenu(null); }, [sessionOnline]);
   const sftpDownloadSelected = useCallback(async () => {
@@ -10184,6 +10199,7 @@ export default function App() {
   );
   const sessionToolbar = current && (
     <SessionToolbar
+      onDraft={draftPad.show} hasDraft={draftPad.hasDraft}
       current={current} cwd={currentCwd} sid={sid} oscTitles={oscTitles}
       searchOpen={searchOpen} splitMenu={splitMenu} splitPanes={visibleSplit} autoStacked={autoStack === splitPanes?.id}
       keyHint={(id) => formatBinding(keymap[id], isMacPlatform())}
@@ -10903,6 +10919,7 @@ export default function App() {
         )}
         {/* R23/P1 危险确认对话框群（拆分③出仓 components/confirm-dialogs.tsx） */}
         {clipImage.view}
+        {draftPad.view}
         <ConfirmDialogs
           confirm={confirm} setConfirm={setConfirm}
           closeConfirmRef={closeConfirmRef} confirmImpact={confirmImpact} confirmAction={confirmAction}
@@ -11763,6 +11780,17 @@ export default function App() {
       {editor.view}
       {sftpMenu && (
         <SftpFileMenu
+          onDraftPath={current?.kind === "ssh" && draftPad.appendPath && !sftpLoading && !sftpErr ? () => {
+            const { source, dir, generation, name } = sftpMenu;
+            const path = joinPath(dir, name);
+            if (!source || source !== sidRef.current || source !== current.id || source !== sftpPrevSidRef.current ||
+                dir !== sftpPathRef.current || generation !== sftpGenRef.current || !sftpEntries?.some(e => e.name === name) ||
+                !path.startsWith("/") || /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(path)) {
+              pushToast("info", t("无法核实远端路径，请重新选择。"));
+              return;
+            }
+            draftPad.appendPath?.(path);
+          } : undefined}
           preview={!isMobilePlatform() && current?.kind === "ssh" ? path => void editor.open({
             sid:current.id, path, host:sessionEndpoint(current) || current.host_name,
           }) : undefined}

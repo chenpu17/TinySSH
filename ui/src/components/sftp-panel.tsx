@@ -588,12 +588,13 @@ export function TransferQueueDrawer({
 // 再点才执行」语义：破坏性动作不一点即发，也不额外弹窗打断。目录右键同菜单
 // （下载/另存为对目录无意义，隐去）。
 interface SftpFileMenuProps {
+  onDraftPath?: () => void;
   preview?: (path:string)=>void;
   sftpMenu: { name: string; x: number; y: number; isDir?: boolean; kind?: string | null } | null;
   sftpMenuRef: { current: HTMLDivElement | null };
   winW: number;
   sftpPathRef: { current: string };
-  setSftpMenu: (v: { name: string; x: number; y: number; isDir?: boolean; kind?: string | null } | null) => void;
+  setSftpMenu: (v: null) => void;
   /** 进目录/探明链接（宿主 sftpActivate：与双击/Enter 同一语义）——触屏没有双击，
    *  菜单必须自带这一项，否则目录行在手机上只能选中、打不开 */
   onOpen: (name: string) => void;
@@ -603,7 +604,7 @@ interface SftpFileMenuProps {
   loadDir: (p: string) => Promise<boolean>;
 }
 export function SftpFileMenu({
-  preview, sftpMenu, sftpMenuRef, winW, sftpPathRef, setSftpMenu, onOpen, downloadRemote, pushToast, sid, loadDir,
+  onDraftPath, preview, sftpMenu, sftpMenuRef, winW, sftpPathRef, setSftpMenu, onOpen, downloadRemote, pushToast, sid, loadDir,
 }: SftpFileMenuProps) {
   const [delArm, setDelArm] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -711,6 +712,9 @@ export function SftpFileMenu({
               <button role="menuitem" data-testid="sftp-menu-copypath"
                 onClick={() => { const n = sftpMenu.name; const p = joinPath(sftpPathRef.current, n); setSftpMenu(null); copyText(p).then(() => pushToast("ok", t("已复制"))).catch(() => pushToast("err", t("复制失败"))); }}
               ><IconCopy size={12} /> {t("复制路径")}</button>
+              {onDraftPath && <button role="menuitem" data-testid="sftp-menu-draft" disabled={busy}
+                onClick={() => { setSftpMenu(null); onDraftPath(); }}
+              ><IconPencil size={12} /> {t("将路径加入草稿")}</button>}
               <button role="menuitem" data-testid="sftp-menu-rename" disabled={busy}
                 title={t("重命名（同目录改名；目标已存在会被拒绝，不覆盖）")}
                 onClick={() => { setNewName(sftpMenu.name); setRenaming(true); }}
