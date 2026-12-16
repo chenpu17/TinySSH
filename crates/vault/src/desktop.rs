@@ -1,4 +1,5 @@
 //! 桌面预发布通道：独立写库，启动时读取正式库的一致快照。
+pub mod portable;
 use super::*;
 use rusqlite::{OpenFlags, OptionalExtension};
 use sha2::{Digest, Sha256};
@@ -6,7 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 pub fn beta_channel() -> bool {
-    env!("CARGO_PKG_VERSION_PRE").starts_with("beta.")
+    // 任何预发布版都不能打开默认正式库进行写入。
+    !env!("CARGO_PKG_VERSION_PRE").is_empty()
 }
 
 pub fn default_db(home: &Path) -> Result<PathBuf> {
@@ -44,6 +46,7 @@ pub struct SyncReport {
     pub added: usize,
     pub updated: usize,
     pub conflicts: usize,
+    pub needs_password: i64,
 }
 
 // 白名单只包含连接配置。时间戳不足以分辨同一毫秒内的两次写入。
@@ -180,6 +183,7 @@ impl Vault {
         // 已被 Beta 删除、编辑或独立创建的行不能被同 ID 的来源配置覆盖。
         // 先判定跳板与凭据依赖，再写主机，避免引用不同账户或错误跳板。
         let mut identities = HashSet::new();
+        let mut unreadable = HashSet::new();
         let mut passwords = Vec::new();
         let mut keys = source
             .prepare(&format!(
@@ -202,10 +206,18 @@ impl Vault {
                 (Some(l), Some((src_hash, local_hash)))
                     if *local_hash == digest(l) && *src_hash == digest(&json) => {}
                 (None, None) => {
-                    if field(&row, 2)? == "password" {
+                    let password = field(&row, 2)? == "password";
+                    let plain = match decrypt(&key, field(&row, 5)?) {
+                        Ok(plain) => plain,
+                        Err(_) if password => {
+                            unreadable.insert(id);
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    if password {
                         passwords.push(id.clone());
                     }
-                    let plain = decrypt(&key, field(&row, 5)?)?;
                     row[5] = base64::engine::general_purpose::STANDARD
                         .encode(seal(&self.master, &plain))
                         .into();
@@ -217,6 +229,10 @@ impl Vault {
                 _ => continue,
             }
             identities.insert(id);
+        }
+        // 全部凭据均不可用时可能用了错误的主密钥，仍需整批回滚。
+        if !unreadable.is_empty() && identities.is_empty() {
+            return Err(conflict());
         }
 
         let mut pending = HashMap::new();
@@ -232,21 +248,30 @@ impl Vault {
             .map_err(db_err)?
         {
             let json = json.map_err(db_err)?;
-            let row: Vec<serde_json::Value> =
+            let mut row: Vec<serde_json::Value> =
                 serde_json::from_str(&json).map_err(|_| conflict())?;
             let id = field(&row, 0)?.to_owned();
             let local = read_row(&tx, "hosts", HOST, &id)?;
             let base = baseline("host", &id)?;
+            // 仅允许密码主机以待补录状态首次导入。绝不清空已有的 Beta 凭据。
+            let missing =
+                row[6] == "password" && row[7].as_str().is_some_and(|iid| unreadable.contains(iid));
+            if missing {
+                row[7] = serde_json::Value::Null;
+            }
             let changed = match (&local, &base) {
                 (None, None) => true,
                 (Some(l), Some((src_hash, local_hash))) if *local_hash == digest(l) => {
                     let before: Vec<serde_json::Value> =
                         serde_json::from_str(l).map_err(|_| conflict())?;
                     // 已信任的指纹不能静默替换或清空。
-                    if !before[12].is_null() && before[12] != row[12] {
+                    if (!before[12].is_null() && before[12] != row[12])
+                        || (missing && !before[7].is_null())
+                    {
                         blocked.insert(id.clone());
                     }
-                    *src_hash != digest(&json)
+                    // 来源密码修复后即使主机字段未变，也要恢复关联。
+                    *src_hash != digest(&json) || before[7] != row[7]
                 }
                 _ => {
                     blocked.insert(id.clone());
@@ -259,6 +284,11 @@ impl Vault {
             pending.insert(
                 id,
                 (
+                    if missing {
+                        serde_json::to_string(&row).map_err(|_| conflict())?
+                    } else {
+                        json.clone()
+                    },
                     json,
                     row[8].as_str().map(str::to_owned),
                     local.is_some(),
@@ -270,7 +300,7 @@ impl Vault {
         let mut ready = HashSet::new();
         loop {
             let count = ready.len();
-            for (id, (json, jump, existing, changed)) in &pending {
+            for (id, (json, original, jump, existing, changed)) in &pending {
                 if blocked.contains(id)
                     || ready.contains(id)
                     || jump.as_ref().is_some_and(|j| !ready.contains(j))
@@ -280,7 +310,7 @@ impl Vault {
                 if *changed {
                     write_row(&tx, "hosts", HOST, json)?;
                     let saved = read_row(&tx, "hosts", HOST, id)?.ok_or_else(conflict)?;
-                    remember("host", id, json, &saved)?;
+                    remember("host", id, original, &saved)?;
                     if *existing {
                         report.updated += 1;
                     } else {
@@ -322,6 +352,14 @@ impl Vault {
             }
         }
         report.conflicts = pending.len() - ready.len();
+        report.needs_password = tx
+            .query_row(
+                "SELECT COUNT(*) FROM hosts WHERE deleted_at IS NULL AND id!='local'
+             AND auth_type='password' AND identity_id IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(Some(report))
     }
@@ -357,6 +395,18 @@ mod tests {
     }
 
     #[test]
+    fn prerelease_database_isolation() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = default_db(temp.path()).unwrap();
+        let expected = if env!("CARGO_PKG_VERSION").contains('-') {
+            ".tinyssh-beta/tinyssh.db"
+        } else {
+            ".tinyssh/tinyssh.db"
+        };
+        assert_eq!(path, temp.path().join(expected));
+    }
+
+    #[test]
     fn reject_shared_files_before_opening_either_vault() {
         let dir = tempfile::tempdir().unwrap();
         let path = beta_db(dir.path()).unwrap();
@@ -367,6 +417,150 @@ mod tests {
         std::fs::hard_link(&stable, &path).unwrap();
         assert!(beta_db(dir.path()).is_err());
         assert_eq!(std::fs::read(&stable).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn portable_rejects_wrong_local_key_and_changed_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = vault(&dir.path().join("a.db"));
+        let mut b = vault(&dir.path().join("b.db"));
+        let path = dir.path().join("test.tssh");
+        let pass = "test migration only";
+        let key = IdentityReq::Generate {
+            label: "signed".into(),
+            kind: KeyKind::Ed25519,
+        };
+        let saved = a.create_identity(&key).unwrap();
+        b.create_identity(&key).unwrap();
+        a.upsert_host(&host("edge", "edge")).unwrap();
+        a.export_connections(&path, pass).unwrap();
+        let first = b.import_connections(&path, pass, None).unwrap();
+        assert_eq!(first.credentials.len(), 1);
+        assert!(first.credentials[0].contains(&saved.fingerprint));
+        b.master = Zeroizing::new([21; 32]);
+        assert!(b
+            .import_connections(&path, pass, Some(&first.token))
+            .is_err());
+        b.master = Zeroizing::new([19; 32]);
+        b.upsert_host(&host("local-copy", "local-copy")).unwrap();
+        assert!(b
+            .import_connections(&path, pass, Some(&first.token))
+            .is_err());
+        assert_eq!(b.list_hosts().unwrap().len(), 1);
+        assert!(b.identity_public_key(&saved.id).is_err());
+        let second = b.import_connections(&path, pass, None).unwrap();
+        assert_eq!(second.skipped.len(), 1);
+        b.import_connections(&path, pass, Some(&second.token))
+            .unwrap();
+        assert_eq!(
+            a.identity_public_key(&saved.id).unwrap(),
+            b.identity_public_key(&saved.id).unwrap()
+        );
+    }
+
+    #[test]
+    fn portable_repairs_legacy_key_kind_without_modifying_source() {
+        use russh::keys::ssh_key::{Algorithm, EcdsaCurve, LineEnding, PrivateKey};
+        let dir = tempfile::tempdir().unwrap();
+        let a = vault(&dir.path().join("a.db"));
+        let b = vault(&dir.path().join("b.db"));
+        let private = PrivateKey::random(
+            &mut OsRandom10,
+            Algorithm::Ecdsa {
+                curve: EcdsaCurve::NistP256,
+            },
+        )
+        .unwrap();
+        let saved = a
+            .create_identity(&IdentityReq::Import {
+                label: "test".into(),
+                pem: private.to_openssh(LineEnding::LF).unwrap().to_string(),
+                passphrase: None,
+            })
+            .unwrap();
+        assert!(matches!(
+            a.list_identities().unwrap()[0].kind,
+            IdentityKind::Ecdsa
+        ));
+        a.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE identities SET kind='ed25519'", [])
+            .unwrap();
+        let path = dir.path().join("legacy.tssh");
+        let pass = "test only passphrase";
+        a.export_connections(&path, pass).unwrap();
+        assert!(matches!(
+            a.list_identities().unwrap()[0].kind,
+            IdentityKind::Ed25519
+        ));
+        let plan = b.import_connections(&path, pass, None).unwrap();
+        assert!(plan.credentials[0].contains("ecdsa"));
+        assert!(plan.credentials[0].contains(&saved.fingerprint));
+        b.import_connections(&path, pass, Some(&plan.token))
+            .unwrap();
+        assert!(b
+            .identity_public_key(&saved.id)
+            .unwrap()
+            .starts_with("ecdsa-sha2-nistp256 "));
+        assert!(matches!(
+            b.list_identities().unwrap()[0].kind,
+            IdentityKind::Ecdsa
+        ));
+    }
+
+    #[test]
+    fn portable_migration_between_independent_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = vault(&dir.path().join("a.db"));
+        let mut b = vault(&dir.path().join("b.db"));
+        b.master = Zeroizing::new([42; 32]);
+        let path = dir.path().join("safe.tssh");
+        let pass = "long random backup phrase";
+        let mut h = host("h1", "edge");
+        h.auth = AuthDraft::Password {
+            password: "TEST-ONLY-SECRET".into(),
+        };
+        h.startup_command = Some("echo ignored".into());
+        a.upsert_host(&h).unwrap();
+        let mut h2 = host("h2", "jumped");
+        h2.address = "192.0.2.8".into();
+        h2.jump_host_id = Some("h1".into());
+        a.upsert_host(&h2).unwrap();
+        let config = dir.path().join("config");
+        a.export_ssh_config(&config).unwrap();
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(
+            text.contains("ProxyJump edge")
+                && !text.contains("SECRET")
+                && !text.contains("ignored")
+        );
+        assert!(a.export_ssh_config(&config).is_err());
+        a.export_connections(&path, pass).unwrap();
+        assert!(b.import_connections(&path, "wrong", None).is_err());
+        let preview = b.import_connections(&path, pass, None).unwrap();
+        assert_eq!(preview.hosts.len(), 2);
+        assert!(b.list_hosts().unwrap().is_empty());
+        assert!(b.import_connections(&path, pass, Some("stale")).is_err());
+        assert!(b.list_hosts().unwrap().is_empty());
+        b.import_connections(&path, pass, Some(&preview.token))
+            .unwrap();
+        let list = b.list_hosts().unwrap();
+        let h = list.iter().find(|h| h.id == "h1").unwrap();
+        assert!(h.startup_command.is_none());
+        assert!(*b.host_secret(h).unwrap().1 == *a.host_secret(h).unwrap().1);
+        assert_eq!(
+            b.import_connections(&path, pass, None)
+                .unwrap()
+                .skipped
+                .len(),
+            2
+        );
+        let mut data = std::fs::read(&path).unwrap();
+        assert!(!String::from_utf8_lossy(&data).contains("TEST-ONLY-SECRET"));
+        data[40] ^= 1;
+        std::fs::write(&path, data).unwrap();
+        assert!(b.import_connections(&path, pass, None).is_err());
     }
 
     #[test]
@@ -478,6 +672,85 @@ mod tests {
         assert_eq!(beta.sync_stable(&path).unwrap().unwrap().conflicts, 1);
         assert!(*read() == next);
         assert_eq!(beta.list_identities().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn isolate_bad_password_retry_and_preserve_local_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stable.db");
+        let stable = vault(&path);
+        let beta = vault(&dir.path().join("beta.db"));
+        let mut draft = host("old", "old");
+        draft.auth = AuthDraft::Password {
+            password: uuid::Uuid::new_v4().to_string(),
+        };
+        stable.upsert_host(&draft).unwrap();
+        let original: String = stable
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT secret_blob FROM identities", [], |r| r.get(0))
+            .unwrap();
+        let replace = |blob: &str| {
+            stable.conn.lock().unwrap().execute(
+                "UPDATE identities SET secret_blob=?1 WHERE id=(SELECT identity_id FROM hosts WHERE id='old')",
+                [blob]).unwrap();
+        };
+        replace("bad");
+        assert!(beta.sync_stable(&path).is_err());
+        assert!(beta.list_hosts().unwrap().is_empty());
+        let mut jump = host("jump", "jump");
+        jump.auth = AuthDraft::Password {
+            password: uuid::Uuid::new_v4().to_string(),
+        };
+        stable.upsert_host(&jump).unwrap();
+        stable
+            .conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE hosts SET jump_host_id='jump' WHERE id='old'", [])
+            .unwrap();
+        let sync = || beta.sync_stable(&path).unwrap().unwrap();
+        let first = sync();
+        assert_eq!(
+            (first.added, first.needs_password, first.conflicts),
+            (2, 1, 0)
+        );
+        let old = || {
+            beta.list_hosts()
+                .unwrap()
+                .into_iter()
+                .find(|h| h.id == "old")
+                .unwrap()
+        };
+        assert!(old().identity_id.is_none());
+        assert_eq!(old().jump_host_id.as_deref(), Some("jump"));
+        assert_eq!(sync().updated, 0);
+        replace(&original);
+        assert_eq!(sync().updated, 1);
+        assert_eq!(sync().needs_password, 0);
+        assert!(beta.host_secret(&old()).is_ok());
+        let mut broken = host("lost", "lost");
+        broken.auth = AuthDraft::Password {
+            password: uuid::Uuid::new_v4().to_string(),
+        };
+        stable.upsert_host(&broken).unwrap();
+        stable.conn.lock().unwrap().execute("UPDATE identities SET secret_blob='bad' WHERE id=(SELECT identity_id FROM hosts WHERE id='lost')", []).unwrap();
+        assert_eq!(sync().needs_password, 1);
+        beta.upsert_host(&broken).unwrap();
+        let saved = beta
+            .list_hosts()
+            .unwrap()
+            .into_iter()
+            .find(|h| h.id == "lost")
+            .unwrap();
+        stable.upsert_host(&broken).unwrap();
+        assert_eq!(sync().needs_password, 0);
+        assert!(beta
+            .list_hosts()
+            .unwrap()
+            .iter()
+            .any(|h| h.id == "lost" && h.identity_id == saved.identity_id));
     }
 
     #[test]

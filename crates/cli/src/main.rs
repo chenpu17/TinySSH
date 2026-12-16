@@ -196,8 +196,13 @@ async fn main() -> Result<()> {
             .unwrap()
             .join(".tinyssh/tinyssh.db");
         match m.center.vault.sync_stable(&source) {
-            Ok(Some(report)) if report.conflicts > 0 => {
-                eprintln!("保留 Beta 本地主机配置，跳过 {} 项", report.conflicts)
+            Ok(Some(report)) => {
+                if report.conflicts > 0 {
+                    eprintln!("保留 Beta 本地主机配置，跳过 {} 项", report.conflicts);
+                }
+                if report.needs_password > 0 {
+                    eprintln!("{} 台主机需要在 Beta 中重新填写密码", report.needs_password);
+                }
             }
             Err(_) => eprintln!("正式版主机同步失败，已保留 Beta 数据。请检查主密钥和数据库版本。"),
             _ => {}

@@ -38,6 +38,9 @@ tauri-build = { version = "2", features = [] }
 chrono = { workspace = true }
 
 [dependencies]
+zeroize = { workspace = true }
+tempfile = { workspace = true }
+sha2 = { workspace = true }
 tauri = { version = "2", features = [] }
 serde = { workspace = true }
 serde_json = { workspace = true }

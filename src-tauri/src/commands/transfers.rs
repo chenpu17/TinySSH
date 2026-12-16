@@ -2,6 +2,39 @@
 
 use super::*;
 
+#[tauri::command]
+pub(crate) async fn upload_clipboard_png(
+    state: ApiState<'_>,
+    sid: String,
+    png: String,
+) -> CmdResult<String> {
+    use base64::Engine;
+    if png.len() > 11_184_812 {
+        return Err(Error::InvalidInput("图片超过 8 MiB".into()).into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png)
+        .map_err(|_| Error::InvalidInput("图片编码无效".into()))?;
+    state
+        .api
+        .upload_clipboard_png(&sid, &bytes)
+        .await
+        .map_err(WireError::from)
+}
+
+#[tauri::command]
+pub(crate) async fn remove_clipboard_png(
+    state: ApiState<'_>,
+    sid: String,
+    path: String,
+) -> CmdResult<()> {
+    state
+        .api
+        .remove_clipboard_png(&sid, &path)
+        .await
+        .map_err(WireError::from)
+}
+
 /// SFTP 上传（T20）：本地绝对路径 → 远端路径。人类直传（Agent 侧走 MCP 工具且必审），
 /// 结果经审计 transfer_done/transfer_failed 广播（payload 带 transfer id 供 UI 对账）。
 /// R34：人类路径 collision 恒 None——冲突进 AwaitingDecision 决策卡（DF6.2 参数仅 Agent）。

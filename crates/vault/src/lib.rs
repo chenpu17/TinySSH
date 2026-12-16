@@ -883,6 +883,25 @@ use std::os::unix::io::AsRawFd;
 
 use std::sync::Mutex;
 
+fn identity_kind(algorithm: russh::keys::ssh_key::Algorithm) -> Result<IdentityKind> {
+    use russh::keys::ssh_key::Algorithm;
+    match algorithm {
+        Algorithm::Ed25519 => Ok(IdentityKind::Ed25519),
+        Algorithm::Rsa { .. } => Ok(IdentityKind::Rsa),
+        Algorithm::Ecdsa { .. } => Ok(IdentityKind::Ecdsa),
+        _ => Err(Error::InvalidInput("不支持此密钥算法".into())),
+    }
+}
+
+fn identity_kind_name(kind: &IdentityKind) -> &'static str {
+    match kind {
+        IdentityKind::Ed25519 => "ed25519",
+        IdentityKind::Rsa => "rsa",
+        IdentityKind::Ecdsa => "ecdsa",
+        IdentityKind::Password => "password",
+    }
+}
+
 impl Vault {
     /// 打开库并**取得单实例写锁**（R44 §10.2）。库被另一实例持有时返回错误，
     /// 不静默降级为只读——调用方（app/CLI）据此提示用户。
@@ -1555,9 +1574,29 @@ impl Vault {
     }
 
     // ---- 身份（生成/导入）----
+    /// 只读取公开列，并通过 SSH 解析器生成可直接使用的 OpenSSH 公钥行。
+    pub fn identity_public_key(&self, id: &str) -> Result<String> {
+        use rusqlite::OptionalExtension;
+        let conn = self.conn.lock().unwrap();
+        let pk: Option<String> = conn
+            .query_row(
+                "SELECT public_key FROM identities WHERE id=?1 AND deleted_at IS NULL AND kind IN ('ed25519','rsa','ecdsa')",
+                params![id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .flatten();
+        let pk = pk.ok_or_else(|| Error::InvalidInput("凭据没有可用公钥".into()))?;
+        russh::keys::parse_public_key_base64(&pk)
+            .ok()
+            .and_then(|key| key.to_openssh().ok())
+            .ok_or_else(|| Error::InvalidInput("公钥格式无效".into()))
+    }
+
     pub fn create_identity(&self, req: &IdentityReq) -> Result<IdentityMeta> {
         use russh::keys::PublicKeyBase64;
-        let (label, kind, pem, fingerprint, kkind) = match req {
+        let (label, kind, pem, fingerprint) = match req {
             IdentityReq::Password { label, password } => {
                 let blob = seal(&self.master, password.as_bytes());
                 let b64 = base64::engine::general_purpose::STANDARD.encode(blob);
@@ -1599,7 +1638,6 @@ impl Vault {
                     },
                     pem,
                     format!("{fp}"),
-                    *kind,
                 )
             }
             IdentityReq::Import {
@@ -1624,16 +1662,9 @@ impl Vault {
                     .to_string();
                 (
                     label.clone(),
-                    if key.algorithm() == russh::keys::ssh_key::Algorithm::Ed25519 {
-                        IdentityKind::Ed25519
-                    } else if key.algorithm().as_str().starts_with("rsa") {
-                        IdentityKind::Rsa
-                    } else {
-                        IdentityKind::Ecdsa
-                    },
+                    identity_kind(key.algorithm())?,
                     pem_plain,
                     format!("{fp}"),
-                    KeyKind::Ed25519,
                 )
             }
         };
@@ -1654,10 +1685,7 @@ impl Vault {
             params![
                 id,
                 label,
-                match kkind {
-                    KeyKind::Ed25519 => "ed25519",
-                    KeyKind::Rsa => "rsa",
-                },
+                identity_kind_name(&kind),
                 pk,
                 fingerprint,
                 b64,
@@ -2005,6 +2033,10 @@ mod tests {
             .unwrap();
         assert_eq!(meta.kind, IdentityKind::Ed25519);
         assert!(meta.fingerprint.starts_with("SHA256:"));
+        let public = v.identity_public_key(&meta.id).unwrap();
+        assert!(public.starts_with("ssh-ed25519 "));
+        assert_eq!(public.split_whitespace().count(), 2);
+        assert!(v.identity_public_key("missing").is_err());
         let pem = v.identity_pem(&meta.id).unwrap();
         assert!(pem.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
     }

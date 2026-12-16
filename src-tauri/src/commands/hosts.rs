@@ -42,6 +42,16 @@ pub(crate) async fn create_identity(
 }
 
 #[tauri::command]
+pub(crate) async fn identity_public_key(state: ApiState<'_>, id: String) -> CmdResult<String> {
+    state
+        .api
+        .center
+        .vault
+        .identity_public_key(&id)
+        .map_err(WireError::from)
+}
+
+#[tauri::command]
 pub(crate) async fn list_identities(state: ApiState<'_>) -> CmdResult<Vec<IdentityMeta>> {
     state
         .api
@@ -90,4 +100,43 @@ pub(crate) async fn ssh_config_import(
             overwrite.unwrap_or(false),
         )
         .await)
+}
+
+#[tauri::command]
+pub(crate) async fn connection_archive(
+    state: ApiState<'_>,
+    mode: String,
+    path: String,
+    pass: String,
+    token: Option<String>,
+) -> CmdResult<serde_json::Value> {
+    #[cfg(feature = "mobile")]
+    {
+        let _ = (state, mode, path, pass, token);
+        Err(Error::InvalidInput("仅支持桌面端".into()).into())
+    }
+    #[cfg(not(feature = "mobile"))]
+    {
+        let vault = state.api.center.vault.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value> {
+            let pass = zeroize::Zeroizing::new(pass);
+            let path = std::path::Path::new(&path);
+            match mode.as_str() {
+                "backup" => vault.export_connections(path, &pass)?,
+                "config" => vault.export_ssh_config(path)?,
+                "import" => {
+                    return Ok(serde_json::json!(vault.import_connections(
+                        path,
+                        &pass,
+                        token.as_deref()
+                    )?))
+                }
+                _ => return Err(Error::InvalidInput("操作无效".into())),
+            }
+            Ok(serde_json::Value::Null)
+        })
+        .await
+        .map_err(|e| Error::Io(e.to_string()))?
+        .map_err(WireError::from)
+    }
 }

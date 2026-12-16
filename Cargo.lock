@@ -6371,12 +6371,14 @@ dependencies = [
  "serde",
  "serde_json",
  "session-api",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
  "tauri-plugin-dialog",
  "tauri-plugin-notification",
  "tauri-plugin-updater",
+ "tempfile",
  "tinyssh-platform-android",
  "tinyssh-platform-api",
  "tinyssh-vault",
@@ -6386,6 +6388,7 @@ dependencies = [
  "tracing-subscriber",
  "transport-pty",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

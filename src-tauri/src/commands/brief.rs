@@ -47,3 +47,17 @@ pub(crate) async fn save_triggers(
         .await
         .map_err(WireError::from)
 }
+
+#[tauri::command]
+pub(crate) async fn enter_workspace_dir(
+    state: ApiState<'_>,
+    source: String,
+    sid: String,
+    path: String,
+) -> CmdResult<()> {
+    state
+        .api
+        .enter_workspace_dir(&source, &sid, &path)
+        .await
+        .map_err(WireError::from)
+}

@@ -12,6 +12,7 @@ use tauri::Emitter;
 
 mod bench;
 mod brief;
+mod editor;
 mod forwards;
 mod hosts;
 mod native;
@@ -25,6 +26,7 @@ mod transfers;
 
 pub(crate) use bench::*;
 pub(crate) use brief::*;
+pub(crate) use editor::*;
 pub(crate) use forwards::*;
 pub(crate) use hosts::*;
 pub(crate) use native::*;

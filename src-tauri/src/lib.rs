@@ -703,7 +703,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            list_hosts, upsert_host, delete_host, create_identity, list_identities, delete_identity,
+            list_hosts, remote_editor, connection_archive, upsert_host, delete_host, create_identity, identity_public_key, list_identities, upload_clipboard_png, remove_clipboard_png, delete_identity,
             ssh_config_preview, ssh_config_import,
             list_sessions, session_detail, create_session, begin_connection, begin_connection_draft, connection_status, cancel_connection, set_session_logging, session_log_path, set_tab_name, set_view_id,
             close_session, reconnect_session, stop_auto_reconnect, tmux_probe, tmux_wall_snapshot, tmux_wall_input, tmux_wall_fit, tmux_wall_fit_restore, tmux_session_create, tmux_restore,
@@ -717,7 +717,7 @@ pub fn run() {
             get_setting, set_setting, get_workspace, set_workspace, set_host_favorite,
             scan_paste_danger,
             list_host_metadata, list_recent_hosts,
-            read_screen, pty_size, send_keys, exec_human, read_host_metrics, read_npu_metrics, read_self_metrics, session_cwd, read_blocks, read_triggers, save_triggers, read_restore,
+            read_screen, pty_size, send_keys, exec_human, read_host_metrics, read_npu_metrics, read_self_metrics, session_cwd, enter_workspace_dir, read_blocks, read_triggers, save_triggers, read_restore,
             get_build_time, beta_sync_status,
             check_update, export_diagnostics, updater_info, updater_install,
             shell_capability,
