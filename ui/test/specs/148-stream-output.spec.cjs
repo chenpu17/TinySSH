@@ -39,7 +39,10 @@ module.exports = {
     await page.getByTestId("console-mode-toggle").click();
     const cards = page.getByTestId("stream-turn-card");
     await page.getByTestId("stream-running-bar").waitFor();
+    // 把进入运行态时的补读与下面的并发测试分开计数。
+    await page.waitForFunction(() => window.traceBlocks.length > 0);
     await page.evaluate(() => {
+      window.traceBlocks.length = 0;
       window.holdTail = true;
       return window.output("OLD_RESPONSE");
     });
@@ -71,9 +74,20 @@ module.exports = {
     });
     await page.waitForFunction(() => !!window.releaseTail, null, { timeout: 3000 });
     await page.locator('.tab[data-sid="s-demo-0002"]').click();
-    await page.evaluate(() => { window.holdTail = false; window.releaseTail(); });
+    // 旧请求已捕获 STALE_RESPONSE。切回后的补读必须得到另一份新数据，
+    // 否则断言只是在和 64 ms 补读定时器赛跑，无法区分新旧请求。
+    await page.evaluate(async () => {
+      window.holdTail = false;
+      await window.output("FRESH_RESPONSE");
+    });
     await page.locator('.tab[data-sid="s-demo-0001"]').click();
     await page.getByTestId("stream-running-bar").waitFor();
-    ck.check("切走后迟到的输出不覆盖新页面", !(await cards.last().textContent()).includes("STALE_RESPONSE"));
+    await cards.last().filter({hasText:"FRESH_RESPONSE"}).waitFor();
+    await page.evaluate(async () => {
+      window.releaseTail();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    const final = await cards.last().textContent();
+    ck.check("切走后迟到的输出不覆盖新页面", final.includes("FRESH_RESPONSE") && !final.includes("STALE_RESPONSE"));
   },
 };
