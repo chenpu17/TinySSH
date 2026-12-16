@@ -6,17 +6,22 @@
 //! 3. 可丢 broadcast 流（UI 渲染）+ 无损环形缓冲（wait_output / 审批卡片）。
 
 mod block;
+// 2.1 协议原型只运行单元测试，2.0 没有接入实际终端。
+#[cfg(test)]
 pub mod kitty_keys;
 mod osc;
 mod render;
 mod screen;
+#[cfg(test)]
 pub mod sync_output;
 mod wait;
 
 pub use block::{BlockIndex, BlockSource, CommandBlock};
+#[cfg(test)]
 pub use kitty_keys::{encode_key, KeyModifiers, KittyKeyboardFlags, LogicalKey};
 pub use osc::{NotificationSource, OscEvent, OscScanner};
 pub use screen::{Screen, ScreenConfig, TerminalNotice};
+#[cfg(test)]
 pub use sync_output::SyncOutputCoalescer;
 pub use wait::{ScreenWaitErr, ScreenWaitOk};
 
@@ -181,6 +186,10 @@ pub fn sanitize_sgr_ansi(input: &[u8]) -> String {
 
 /// 剥离 ANSI 转义序列（渲染后文本域，wait_output 匹配与 ExecResult 输出用）。
 pub fn strip_ansi(input: &[u8]) -> String {
+    strip_ansi_inner(input, false)
+}
+
+fn strip_ansi_inner(input: &[u8], preserve_cr: bool) -> String {
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
     let n = input.len();
@@ -230,6 +239,8 @@ pub fn strip_ansi(input: &[u8]) -> String {
             if i + 1 < n && input[i + 1] == b'\n' {
                 out.push('\n');
                 i += 1;
+            } else if preserve_cr {
+                out.push('\r');
             }
             i += 1;
         } else if b == 0x08 {

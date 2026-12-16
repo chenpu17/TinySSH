@@ -70,14 +70,16 @@ struct CaptureState {
 /// 堆栈/摘要通常在尾部，头部价值最低）。
 #[derive(Debug, Default)]
 struct BlockTap {
+    alternate: bool,
+    mode_carry: Vec<u8>,
     buf: String,
-    decoder: AnsiTextDecoder,
     /// 2.0 保留安全 CSI SGR 颜色码的输出缓冲（用于 Stream Console 彩色回合渲染），
     /// 并对独立 `\r` 进度条做原地行覆写归约。
     ansi_buf: String,
     ansi_decoder: SgrAnsiDecoder,
     /// D 已过：进入尾窗（B 到达即收口回填到块）。
     tail_active: bool,
+    late_frame: bool,
     /// 缓冲超上限丢过头部（截断如实标注，不静默伪装完整）。
     clipped: bool,
 }
@@ -87,24 +89,20 @@ const BLOCK_OUTPUT_CAP: usize = 8 * 1024;
 /// 单块彩色 SGR 文本上限：16 KiB（为 SGR 转义码预留空间，避免过早截断正文）。
 const BLOCK_ANSI_CAP: usize = 16 * 1024;
 
-fn append_with_cr_collapse(dst: &mut String, chunk: &str) {
-    if !chunk.contains('\r') {
-        dst.push_str(chunk);
-        return;
+fn collapse_progress(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\r') {
+        return text.into();
     }
-    let mut parts = chunk.split('\r');
-    if let Some(first) = parts.next() {
-        dst.push_str(first);
-    }
-    for part in parts {
-        // 独立 \r：将当前行（最后一个 \n 之后）覆写为最新进度文本
-        if let Some(nl) = dst.rfind('\n') {
-            dst.truncate(nl + 1);
-        } else {
-            dst.clear();
+    // CRLF 可能分两包到达。行尾 CR 只移动光标，收到下一帧正文才覆盖。
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches('\n').trim_end_matches('\r');
+        out.push_str(body.rsplit('\r').next().unwrap_or_default());
+        if line.ends_with('\n') {
+            out.push('\n');
         }
-        dst.push_str(part);
     }
+    out.into()
 }
 
 fn trim_ansi_tail(buf: &mut String, cap: usize) {
@@ -136,7 +134,63 @@ impl BlockTap {
     /// 保证 buf 在任意无锁观察点 ≤ 上限（read_blocks 与 feed 共享屏锁，
     /// 投影看到的输出不会超出 JSON 契约）。
     fn absorb(&mut self, data: &[u8]) {
-        let text = self.decoder.strip(data);
+        // 全屏程序的逐帧重绘只送终端网格，不能拼成命令历史。切换序列可能
+        // 跨 PTY 读包，或与切换前后的普通输出共用一包。
+        let mut pending = std::mem::take(&mut self.mode_carry);
+        let data = if pending.is_empty() {
+            data
+        } else {
+            pending.extend_from_slice(data);
+            &pending
+        };
+        let mut start = 0;
+        let mut pos = 0;
+        while let Some(offset) = data[pos..].iter().position(|&b| b == 0x1b) {
+            let esc = pos + offset;
+            pos = esc + 1;
+            let tail = &data[esc..];
+            if b"\x1b[?".starts_with(tail) {
+                self.mode_carry.extend_from_slice(tail);
+                break;
+            }
+            let Some(params) = tail.strip_prefix(b"\x1b[?") else {
+                continue;
+            };
+            let Some(end) = params
+                .iter()
+                .position(|&b| !(b.is_ascii_digit() || b == b';'))
+            else {
+                if tail.len() <= 64 {
+                    self.mode_carry.extend_from_slice(tail);
+                    break;
+                }
+                continue;
+            };
+            if matches!(params[end], b'h' | b'l')
+                && params[..end]
+                    .split(|&b| b == b';')
+                    .any(|p| matches!(p, b"47" | b"1047" | b"1049"))
+            {
+                if !self.alternate {
+                    self.absorb_main(&data[start..esc]);
+                }
+                self.alternate = params[end] == b'h';
+                pos = esc + 3 + end + 1;
+                start = pos;
+            }
+        }
+        if !self.alternate {
+            self.absorb_main(&data[start..data.len() - self.mode_carry.len()]);
+        }
+    }
+
+    fn absorb_main(&mut self, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        // 两种投影共用跨包解码，避免切在颜色码中间时纯文本残留半截转义序列。
+        let ansi = self.ansi_decoder.sanitize(data);
+        let text = crate::strip_ansi_inner(ansi.as_bytes(), true);
         if !text.is_empty() {
             self.buf.push_str(&text);
             if self.buf.len() > BLOCK_OUTPUT_CAP {
@@ -149,31 +203,54 @@ impl BlockTap {
             }
         }
 
-        let ansi = self.ansi_decoder.sanitize(data);
         if !ansi.is_empty() {
-            append_with_cr_collapse(&mut self.ansi_buf, &ansi);
+            self.ansi_buf.push_str(&ansi);
             trim_ansi_tail(&mut self.ansi_buf, BLOCK_ANSI_CAP);
         }
     }
 
     fn format_for_command(&self, command: &str) -> (String, Option<String>, bool) {
-        let cmd = command.trim_end();
-        let clean_plain = |raw: &str| -> String {
-            let mut text = raw.to_string();
-            if !cmd.is_empty() {
-                if let Some(idx) = text.find(cmd) {
-                    text = text[idx + cmd.len()..]
-                        .trim_start_matches(['\r', '\n'])
-                        .to_string();
+        let mut plain = self.buf.as_str();
+        let mut ansi = self.ansi_buf.as_str();
+        // zsh PROMPT_SP 会在 precmd 前写入反显的 %（root 为 #）、补齐空格再回车擦除。
+        // 在处理进度条回车前精确识别整段，保留命令自己输出的百分号与无换行正文。
+        if let Some(last) = ansi.strip_suffix("\r \r") {
+            let padded = last.trim_end_matches(' ');
+            for marker in ["%", "#"] {
+                if let Some(body) =
+                    padded.strip_suffix(&format!("\x1b[1m\x1b[7m{marker}\x1b[27m\x1b[1m\x1b[0m"))
+                {
+                    ansi = body;
+                    if let Some(body) = plain
+                        .strip_suffix("\r \r")
+                        .and_then(|s| s.trim_end_matches(' ').strip_suffix(marker))
+                    {
+                        plain = body;
+                    }
+                    break;
                 }
             }
-            text.trim_start_matches(['\r', '\n'])
-                .trim_end_matches(['\r', '\n'])
-                .to_string()
+        }
+        let cmd = command.trim_end();
+        let clean = |raw: &str| -> String {
+            let raw = collapse_progress(raw);
+            let mut text = raw.trim_matches(['\r', '\n']);
+            // 只有 ConPTY 主窗为空、D 后才出现重绘时，首行可能是提示符与命令回显。
+            // 禁止在正文中搜索命令名，否则会截掉 command not found 等诊断。
+            if self.late_frame && !self.clipped && !cmd.is_empty() {
+                if let Some((first, rest)) = text.split_once('\n') {
+                    let first = crate::strip_ansi(first.as_bytes());
+                    if first.trim_end().strip_suffix(cmd).is_some_and(|prefix| {
+                        prefix.is_empty() || prefix.trim_end().ends_with(['$', '>', '#', '%'])
+                    }) {
+                        text = rest.trim_start_matches(['\r', '\n']);
+                    }
+                }
+            }
+            text.to_owned()
         };
-
-        let plain = clean_plain(&self.buf);
-        let ansi_clean = clean_plain(&self.ansi_buf);
+        let plain = clean(plain);
+        let ansi_clean = clean(ansi);
         let output_ansi = if ansi_clean.contains("\x1b[") {
             Some(ansi_clean)
         } else {
@@ -483,6 +560,7 @@ impl Screen {
                     // C→D 主窗收口：标记前正文进缓冲；转尾窗（D→B 续采）
                     if let Some(t) = &mut self.block_tap {
                         t.absorb(&data[last_off..ev_start.max(last_off).min(data.len())]);
+                        t.late_frame = t.buf.trim().is_empty();
                         t.tail_active = true;
                     }
                     self.blocks.on_osc(&ev, now, current_line);
@@ -675,9 +753,7 @@ impl Screen {
 
     /// 把当前采集窗回填到最近一个块（「块输出文本」增量）。
     /// D 时回填主窗、B 时整体回填（主窗+尾窗）——都指向同一个刚收口的块（D 与 B
-    /// 之间无新块入账）。命令回显剥离与 exec 捕获同款自门控：Windows 重绘流序下
-    /// 回显行随帧混入尾窗，按已知命令文本剥首处（find 不到即无操作，unix 流序
-    /// 回显在 C 之前天然不在窗内）；窗口边界的换行噪音一并修剪。
+    /// 之间无新块入账）。仅处理 Windows 晚到的首行回显，主窗正文原样保留。
     fn attach_block_output(&mut self) {
         let Some(tap) = self.block_tap.as_ref() else {
             return;
@@ -1452,7 +1528,7 @@ mod tests {
     // ---- 块输出采集（「块输出文本」增量）----
 
     /// unix 流序：输出在 C→D 主窗；B 收口后整体回填。回显在 C 之前（不采），
-    /// 命令文本自门控剥离 find 不到即无操作。
+    /// 正文即使包含命令名也原样保留。
     #[test]
     fn block_output_captured_in_c_to_d_window() {
         let mut s = screen();
@@ -1470,7 +1546,7 @@ mod tests {
     }
 
     /// Windows ConPTY 流序：D 先到、命令文本整帧落在 D 后 B 前——尾窗兜住，
-    /// 回显行随帧混入按已知命令文本剥首处（与 exec 捕获同款语义）。
+    /// 仅剥离混入尾窗的首行命令回显。
     #[test]
     fn block_output_late_text_via_tail_window() {
         let mut s = screen();
@@ -1579,6 +1655,74 @@ mod tests {
         assert!(snap.contains("after"));
         // 1×1 网格渲染/检查点路径不 panic
         let _ = s.checkpoint();
+    }
+
+    #[test]
+    fn stream_split_crlf_preserves_lines_and_progress_for_copy() {
+        let mut tap = BlockTap::default();
+        for byte in "行一\r\n10%\r50%\r100%\r\n\x1b[32m完成\x1b[0m\r".as_bytes() {
+            tap.absorb(&[*byte]);
+        }
+        let (plain, styled, _) = tap.format_for_command("test");
+        assert_eq!(plain, "行一\n100%\n完成");
+        assert_eq!(styled.unwrap(), "行一\n100%\n\x1b[32m完成\x1b[0m");
+    }
+
+    #[test]
+    fn stream_zsh_preserves_errors_and_only_removes_prompt_spacer() {
+        for (cmd, expected, exit) in [
+            ("whoani", "zsh: command not found: whoani", 127),
+            ("?", "zsh: no matches found: ?", 1),
+            ("hi", "zsh: command not found: hi", 127),
+            ("ls", "ls\nls -l", 0),
+            ("true", "", 0),
+            ("printf '100%%'", "100%", 0),
+        ] {
+            let mut s = screen();
+            s.feed(b"\x1b]133;A\x07\x1b]133;B\x07");
+            s.register_outgoing(format!("{cmd}\r").as_bytes(), BlockSource::Human);
+            s.feed(b"\x1b]133;C\x07");
+            s.feed(expected.as_bytes());
+            if exit != 0 {
+                s.feed(b"\r\n");
+            }
+            let marker = b"\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m                  \r \r";
+            for chunk in marker.chunks(3) {
+                s.feed(chunk);
+            }
+            s.feed(
+                format!(
+                    "\x1b]7;file://host/tmp\x07\x1b]133;D;{exit}\x07\x1b]133;A\x07\x1b]133;B\x07"
+                )
+                .as_bytes(),
+            );
+            let b = &s.snapshot_blocks(1)[0];
+            assert_eq!(b.output, expected);
+            assert_eq!(b.output_ansi, None);
+            assert_eq!(b.exit_code, Some(exit));
+        }
+    }
+
+    #[test]
+    fn stream_history_omits_alternate_screen_frames() {
+        let mut s = screen();
+        s.feed(b"\x1b]133;A\x07\x1b]133;B\x07");
+        s.register_outgoing(b"top\r", BlockSource::Human);
+        s.feed(b"\x1b]133;C\x07before\r\n\x1b[?10");
+        s.feed(b"49h\x1b[H\x1b[2JProcesses: 412\x1b[2;8H\x1b[31mCPU\x1b[0m");
+        assert!(s.alt_screen());
+        assert_eq!(s.snapshot_blocks(1)[0].output, "before");
+        s.feed(&vec![b'x'; 20000]);
+        s.feed(b"\x1b[?1049");
+        s.feed(b"l\x1b[32mafter\x1b[0m\r\n\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07");
+        assert!(!s.alt_screen());
+        let b = &s.snapshot_blocks(1)[0];
+        assert_eq!(b.command, "top");
+        assert_eq!(b.output.lines().collect::<Vec<_>>(), ["before", "after"]);
+        assert!(!b.output_truncated);
+        let ansi = b.output_ansi.as_ref().unwrap();
+        assert!(!ansi.contains("CPU") && ansi.contains("\x1b[32mafter"));
+        assert_eq!(b.exit_code, Some(0));
     }
 
     /// 2.0 Stream Console：保留安全 CSI SGR 彩色序列、独立 `\r` 进度条原地覆写，
