@@ -4,7 +4,7 @@ import type { SessionInfo } from "../adapter/wire";
 import type { Endpoint } from "./identity";
 
 // 编辑主机后，已打开的 SSH 仍连着旧地址。只读取建连快照，按连接 ID 缓存；
-// 不保留指纹、凭据等其他详情。列表轮询和切换标签均复用在途查询。
+// 保留指纹以校验转发授权，不保留凭据。列表轮询和切换标签均复用在途查询。
 export function useSessionEndpoints(sessions: SessionInfo[]) {
   const [snapshot, setSnapshot] = useState(new Map<string, Endpoint>());
   const requests = useRef(new Map<string, Promise<Endpoint | null>>());
@@ -17,7 +17,8 @@ export function useSessionEndpoints(sessions: SessionInfo[]) {
     const rows = [...live].map(async id => {
       if (!cache.has(id)) {
         cache.set(id, invoke("session_detail", { sid: id })
-          .then(({ address, username, port }) => ({ address, username, port }))
+          .then(({ address, username, port, fingerprint, auth_type, identity_id, jump_host_id, jump_chain }) =>
+            ({ address, username, port, fingerprint, auth_type, identity_id, jump_host_id, jump_chain }))
           .catch(() => null));
       }
       return [id, await cache.get(id)!] as const;

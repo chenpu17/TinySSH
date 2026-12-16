@@ -6,17 +6,20 @@ import type { AppAction } from "../actions";
 import type {
   AttemptPhase, ErrorPayload, Host, HostDraft, LocalShell, SessionInfo, SshConfigPreview,
 } from "../adapter/wire";
-import { byName, hostMatches, phaseText } from "../app-data";
+import { hostMatches, needsHostPassword, phaseText } from "../app-data";
 import { t } from "../i18n";
 import { SshConfigImportPanel } from "./ssh-import";
 import { SelfMeterSummary } from "../self-meter";
 import {
   IconChevronUp, IconLoader, IconMore, IconPlus, IconRotateCcw, IconSearch, IconSliders, IconImport, IconX,
 } from "../icons";
+import { environmentTag } from "../workspace/environment";
 import { endpointText } from "../workspace/identity";
 import { HostSymbol } from "./host-symbol";
 
 export interface HostbarProps {
+  attentionCount: number;
+  onAttention: () => void;
   onLayout?: (byHost: boolean) => void;
   byHost: boolean;
   onOpenHost: (host: Host) => void;
@@ -32,7 +35,7 @@ export interface HostbarProps {
   hostsLoaded: boolean;
   /** list_hosts 本次失败（列表可能是空/旧数据）：显式错误态 + 重试，不伪装成空主机栏 */
   hostsError: boolean;
-  filteredHosts: Host[];
+  matchingHosts: (query: string) => Host[];
   favHosts: Host[];
   otherHosts: Host[];
   // 本地终端一等公民轮：本机置顶节（不过滤链）+ 探测 shell 清单与「用 … 新开」回调
@@ -69,9 +72,9 @@ export interface HostbarProps {
 }
 
 export function Hostbar({
-  onLayout, byHost, onOpenHost, alerts, hints,
+  attentionCount, onAttention, onLayout, byHost, onOpenHost, alerts, hints,
   actions, hostSessions, settingsOpen, hostbarWidth, hosts, sessions, activeHostId, hostsLoaded, hostsError,
-  filteredHosts, favHosts, otherHosts, allTags, activeTag,
+  matchingHosts, favHosts, otherHosts, allTags, activeTag,
   localHost, localShells, onLocalShell,
   connectingIds, lastFailed, showImport, showAddHost, attempts,
   hostSearchRef, hostDebounceRef, hostQuery, setHostQuery,
@@ -148,11 +151,9 @@ export function Hostbar({
                 // filteredHosts 可能还停留在 150ms 前的查询词
                 const qN = (hostSearchRef.current?.value ?? "").trim().toLowerCase();
                 if (!qN) return;
-                const pool = (activeTag ? hosts.filter((h) => (h.tags ?? []).includes(activeTag)) : hosts)
-                  .filter((h) => hostMatches(h, qN))
-                  .sort(byName);
-                if (pool.length === 0) return;
-                onOpenHost(pool[0]);
+                const first = matchingHosts(qN)[0];
+                if (first) onOpenHost(first);
+                else if (!activeTag && localHost && hostMatches(localHost, qN)) onOpenHost(localHost);
               }} />
             {searchValue && (
               <button type="button" className="hb-search-clear" data-testid="host-search-clear"
@@ -177,6 +178,11 @@ export function Hostbar({
             <button className="ghost" data-testid="tabs-by-host" aria-pressed={byHost}
               onClick={() => onLayout(true)}>{t("按主机")}</button>
           </div>
+        )}
+        {attentionCount > 0 && (
+          <button className="ghost hb-attention" data-testid="attention-open" aria-haspopup="dialog" onClick={onAttention}>
+            {t("等待关注")} <strong>{attentionCount}</strong>
+          </button>
         )}
         {allTags.length > 0 && (
           <div className="hb-tags" role="group" aria-label={t("按标签筛选")}>
@@ -223,7 +229,7 @@ export function Hostbar({
               const activate = () => onOpenHost(h);
               return (
                 <Fragment key={h.id}>
-                <div className="host-card" data-disambiguate={hint ? true : undefined}
+                <div className="host-card" data-environment={environmentTag(h.tags)} data-disambiguate={hint ? true : undefined}
                   aria-current={activeHostId === h.id || undefined}
                   tabIndex={0}
                   onContextMenu={(e) => {
@@ -258,7 +264,9 @@ export function Hostbar({
                         （用户走查 P1：224px 侧栏 hover 时名称曾被徽章+按钮挤成 0px） */}
                     <div className="host-line">
                       <HostSymbol id={h.id} local={isLocal} />
-                      <span className="host-name">{h.name}</span>
+                      <span className="host-name" title={h.name}>{h.name}</span>
+                      {needsHostPassword(h) && <span className="auth-tag host-needs-password"
+                        data-testid="host-needs-password">{t("待补密码")}</span>}
                       {byHost && mine.some(s => alerts?.has(s.id)) &&
                         <span className="host-alert" title={t("等待关注")}>◆</span>}
                       {mine.length > 0 && (
@@ -279,7 +287,7 @@ export function Hostbar({
                     </div>
                     {(h.tags ?? []).length > 0 && (
                       <div className="host-tags">
-                        {(h.tags ?? []).slice(0, 2).map((tag) => <span key={tag} className="host-tag">{tag}</span>)}
+                        {(h.tags ?? []).slice(0, 2).map((tag) => <span key={tag} className="host-tag" data-environment={environmentTag([tag])}>{tag}</span>)}
                         {(h.tags ?? []).length > 2 && <span className="host-tag more">+{(h.tags ?? []).length - 2}</span>}
                       </div>
                     )}
@@ -323,7 +331,7 @@ export function Hostbar({
                           const a = hostAttempt(h.id);
                           return a
                             ? <><IconLoader size={11} className="spin" /> {phaseText(a.phase)}</>
-                            : t("连接");
+                            : needsHostPassword(h) ? t("补录") : t("连接");
                         })()}
                       </button>
                       {hostAttempt(h.id) && (
@@ -351,7 +359,7 @@ export function Hostbar({
                 </button>
               </div>
             );
-            const noMatch = hostsLoaded && !hostsError && savedHostCount > 0 && filteredHosts.length === 0 && (
+            const noMatch = hostsLoaded && !hostsError && savedHostCount > 0 && !favHosts.length && !otherHosts.length && (
               <>
                 <div className="side-quiet">{t("没有匹配的主机——可清除搜索或标签筛选，或添加新主机：")}</div>
                 <div className="row" style={{ marginTop: 6 }}>

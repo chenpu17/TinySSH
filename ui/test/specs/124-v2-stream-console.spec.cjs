@@ -169,8 +169,9 @@ module.exports = {
           },
         ]),
       );
+      window.__t_terms.get("s-demo-0001").write("\x1b]133;C\x07");
     });
-    await page.waitForTimeout(1700);
+    await page.getByTestId("stream-running-bar").waitFor({timeout:1700});
     const runningBarInfo = await page.evaluate(() => {
       const bar = document.querySelector('[data-testid="stream-running-bar"]');
       return {
@@ -190,8 +191,11 @@ module.exports = {
       () => document.querySelector('[data-testid="stream-running-bar"]')?.textContent?.includes("secret123") ?? false,
     );
     ck.check("活块直通键入密码绝不回显明文到 DOM", !leakedPassword, "");
-    await page.evaluate(() => localStorage.removeItem("ui.v2.blocksExtra:s-demo-0001"));
-    await page.waitForTimeout(1700);
+    await page.evaluate(() => {
+      localStorage.removeItem("ui.v2.blocksExtra:s-demo-0001");
+      window.__t_terms.get("s-demo-0001").write("\x1b]133;D;0\x07");
+    });
+    await page.getByTestId("stream-running-bar").waitFor({state:"hidden",timeout:1700});
 
     // 7d. 危险命令（shutdown -h now）经 Composer 提交触发人类粘贴安全护栏
     await page.fill(inputSel, "shutdown -h now");

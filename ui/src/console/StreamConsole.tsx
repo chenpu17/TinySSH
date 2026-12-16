@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BlockInfo, PersistentResumeReport, SessionInfo } from "../adapter/wire";
+import { IconSearch, IconX } from "../icons";
 import { t } from "../i18n";
 import { resumeStatus } from "./resume";
 import { CommandComposer } from "./CommandComposer";
@@ -13,7 +14,7 @@ export interface StreamConsoleProps {
   onPasteLive: (text: string | null, start: string | null) => void;
   session: SessionInfo;
   username?: string;
-  contextBar?: React.ReactNode;
+  contextBar?: false | ((search: React.ReactNode) => React.ReactNode);
   recovery?: React.ReactNode;
   blocks: BlockInfo[];
   cwd: string | null;
@@ -59,6 +60,40 @@ export function StreamConsole({
   const listRef = useRef<HTMLDivElement | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   const pinToBottom = useRef<() => void>(() => {});
+  const awaitingTurn = useRef(false);
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState("");
+  const [failedOnly, setFailedOnly] = useState(false);
+  const searchToggle = useRef<HTMLButtonElement>(null);
+  const closeSearch = () => {
+    setSearching(false);
+    setQuery("");
+    setFailedOnly(false);
+  };
+  // 只在检索期间缓存当前查询的匹配结果，增量输出只需检查变化的回合。
+  const matches = useMemo(() => {
+    const cache = new WeakMap<BlockInfo, boolean>();
+    const needle = query.trim().toLowerCase();
+    return (block: BlockInfo) => {
+      if (failedOnly && (block.exit_code == null || block.exit_code === 0)) return false;
+      if (!needle) return true;
+      const hit = cache.get(block);
+      if (hit !== undefined) return hit;
+      const found = block.command.toLowerCase().includes(needle) || block.output.toLowerCase().includes(needle);
+      cache.set(block, found);
+      return found;
+    };
+  }, [query, failedOnly]);
+  const results = useMemo(() => {
+    const indices:number[] = [];
+    blocks.forEach((block,i)=>{ if(matches(block)) indices.push(i); });
+    return indices;
+  }, [blocks, matches]);
+  const submitAndFollow = () => {
+    closeSearch();
+    awaitingTurn.current = true;
+    pinToBottom.current();
+  };
   const turnKeys = useMemo(() => {
     const seen = new Map<string, number>();
     return blocks.map(b => {
@@ -68,6 +103,13 @@ export function StreamConsole({
       return id + ":" + occurrence;
     });
   }, [blocks]);
+
+  const tail = blocks.at(-1);
+  useLayoutEffect(() => {
+    if (!awaitingTurn.current) return;
+    awaitingTurn.current = false;
+    pinToBottom.current();
+  }, [tail?.start, tail?.end, tail?.output]);
 
   const connected = session.state === "Connected" || session.state === "Reconfirming";
   const running = useMemo(
@@ -82,37 +124,60 @@ export function StreamConsole({
   useLayoutEffect(() => {
     const list = listRef.current;
     if (!list) return;
+    const inner = list.firstElementChild as HTMLElement;
     let pinned = true;
     let lastTop = 0;
-    const onScroll = () => {
-      lastTop = list.scrollTop;
-      pinned = list.scrollHeight - lastTop - list.clientHeight < 32;
-      setAtBottom(pinned);
-    };
+    let lastHeight = inner.offsetHeight;
+    const onGesture = () => { awaitingTurn.current = false; };
     const follow = () => {
-      // 占位行换成实测高度时，ResizeObserver 可能先于 scroll 事件。保留已经发生的上翻。
-      if (list.scrollTop < lastTop) onScroll();
       if (!pinned) return;
       list.scrollTop = list.scrollHeight;
       lastTop = list.scrollTop;
+      lastHeight = inner.offsetHeight;
+    };
+    const onScroll = () => {
+      const top = list.scrollTop;
+      // 历史占位行替换或折叠时，浏览器会先收紧滚动上限，随后才报告新高度。
+      // 无滚动手势且内容刚重排的回退不算上翻。读历史期间只在真正回到底部时恢复跟随。
+      if (pinned && top < lastTop && awaitingTurn.current && inner.offsetHeight !== lastHeight) {
+        follow();
+        return;
+      }
+      if (top < lastTop || !pinned) pinned = list.scrollHeight - top - list.clientHeight < 32;
+      lastTop = top;
+      if (!pinned) awaitingTurn.current = false;
+      setAtBottom(pinned);
     };
     pinToBottom.current = () => {
       pinned = true;
-      lastTop = 0;
       setAtBottom(true);
       follow();
     };
     pinToBottom.current();
+    const gestures = ["wheel", "touchmove", "pointerdown", "keydown"];
+    for (const key of gestures) list.addEventListener(key, onGesture, { passive: true });
     list.addEventListener("scroll", onScroll);
-    const observer = new ResizeObserver(follow);
+    const observer = new ResizeObserver(() => {
+      if (list.scrollTop < lastTop) onScroll();
+      follow();
+    });
     observer.observe(list);
-    if (list.firstElementChild) observer.observe(list.firstElementChild);
+    observer.observe(inner);
     return () => {
       pinToBottom.current = () => {};
+      awaitingTurn.current = false;
       observer.disconnect();
+      for (const key of gestures) list.removeEventListener(key, onGesture);
       list.removeEventListener("scroll", onScroll);
     };
   }, [session.id, isAltScreen]);
+
+  useLayoutEffect(() => {
+    if (isAltScreen || !contextBar) closeSearch();
+  }, [isAltScreen, !!contextBar]);
+  useLayoutEffect(() => {
+    if (query || failedOnly) pinToBottom.current();
+  }, [query, failedOnly]);
 
   // Fullscreen TUI (DEC 1049): yield completely to native xterm canvas with zero chrome!
   if (isAltScreen) {
@@ -127,7 +192,30 @@ export function StreamConsole({
       data-testid="stream-console"
       aria-label={t("流式命令终端")}
     >
-      {contextBar}
+      {contextBar && contextBar(
+        <button type="button" className="ghost sc-find-toggle" data-testid="turn-search-toggle"
+          title={t("搜索命令和输出")} aria-label={t("搜索命令和输出")} ref={searchToggle}
+          aria-expanded={searching} onClick={() => searching ? closeSearch() : setSearching(true)}>
+          <IconSearch size={15}/>
+        </button>
+      )}
+      {searching && <div className="sc-find" role="search" onKeyDown={e=>{
+        e.stopPropagation();
+        if(e.key==="Escape" && !e.nativeEvent.isComposing){
+          e.preventDefault();
+          closeSearch();
+          searchToggle.current?.focus();
+        }
+      }}>
+        <input autoFocus data-testid="turn-search" value={query} onChange={e=>setQuery(e.target.value)}
+          placeholder={t("搜索命令和输出")} aria-label={t("搜索命令和输出")}/>
+        <span className="mono" role="status">{results.length}/{blocks.length}</span>
+        <button type="button" className="ghost" data-testid="turn-errors" aria-pressed={failedOnly}
+          onClick={()=>setFailedOnly(v=>!v)}>{t("仅失败")}</button>
+        <button type="button" className="ghost" aria-label={t("关闭")} onClick={()=>{
+          closeSearch(); searchToggle.current?.focus();
+        }}><IconX size={14}/></button>
+      </div>}
       {recovery}
       <div ref={listRef} className="sc-feed" data-pinned={atBottom}>
         <div className="sc-feed-inner">
@@ -151,15 +239,16 @@ export function StreamConsole({
               </div>
             </div>
           ) : (
-            <TurnWindow>{blocks.map((b, i) => (
+            searching && !results.length ? <div className="sc-empty" data-testid="turn-no-results">{t("当前记录中没有匹配的命令")}</div> :
+            <TurnWindow>{results.map(i => (
               <TurnCard
                 key={turnKeys[i]}
-                block={b}
+                block={blocks[i]}
                 index={i}
                 cwd={cwd}
                 onCopyCommand={(cmd) => onCopyText(cmd, t("已复制命令"))}
                 onCopyOutput={(out) => onCopyText(out, t("已复制输出"))}
-                onRerun={onRerunCommand}
+                onRerun={(cmd) => { submitAndFollow(); onRerunCommand(cmd); }}
                 onOpenUrl={onOpenUrl}
                 onOpenPath={onOpenPath}
               />
@@ -189,8 +278,11 @@ export function StreamConsole({
         running={running}
         runningStartedAt={running ? blocks[blocks.length - 1]?.start ?? null : null}
         history={history}
-        onSubmitCommand={onSubmitCommand}
-        onSendRawKeys={onSendRawKeys}
+        onSubmitCommand={(cmd) => { submitAndFollow(); onSubmitCommand(cmd); }}
+        onSendRawKeys={onSendRawKeys && (keys => {
+          if (keys === "\r" || keys === "\n") submitAndFollow();
+          onSendRawKeys(keys);
+        })}
         onInterrupt={onInterrupt}
         onSwitchClassic={onSwitchClassic}
       />

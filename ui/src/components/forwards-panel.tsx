@@ -1,10 +1,13 @@
 // 端口转发任务面板（R40 §6.6，从 App.tsx 拆出，零语义变更）
 
+import { describe, type useForwardPresets } from "../hooks/use-forward-presets";
 import type { ForwardInfo } from "../adapter/wire";
 import { isLoopbackAddr } from "../hooks/use-forwards";
 import { t } from "../i18n";
 
 export interface ForwardsPanelProps {
+  presets: ReturnType<typeof useForwardPresets>;
+  openExternal: (url: string) => void;
   sid: string | null;
   forwards: ForwardInfo[];
   fwdKind: "Local" | "Remote" | "Dynamic";
@@ -39,6 +42,24 @@ export function ForwardsPanel(p: ForwardsPanelProps) {
   return (
     <div className="section">
       <h4>{t("端口转发")}</h4>
+      {p.presets.legacy.map(item => <div className="card fwd-preset" key={"legacy-"+describe(item.spec)} data-testid="preset-legacy">
+        <div className="mono">{describe(item.spec)}</div>
+        <span className="dim">{t("旧预设已暂停。确认后绑定当前连接，自启需重新勾选。")}</span>
+        <div className="row">
+          <button className="ghost" disabled={p.presets.busy} data-testid="preset-confirm"
+            onClick={()=>p.presets.confirmLegacy(item)}>{t("绑定当前连接")}</button>
+          <button className="ghost" disabled={p.presets.busy} onClick={()=>p.presets.remove(item)}>{t("移除")}</button>
+        </div>
+      </div>)}
+      {p.presets.items.map(item => <div className="card fwd-preset" key={describe(item.spec)} data-testid="forward-preset">
+        <div className="mono">{describe(item.spec)}</div>
+        <div className="row">
+          <label><input type="checkbox" data-testid="preset-auto" checked={item.auto} disabled={p.presets.busy}
+            onChange={()=>p.presets.toggle(item)} />{t("下次连接时启动")}</label>
+          <button className="ghost" data-testid="preset-start" onClick={()=>p.presets.start(item)}>{t("启动")}</button>
+          <button className="ghost" disabled={p.presets.busy} data-testid="preset-remove" onClick={()=>p.presets.remove(item)}>{t("移除")}</button>
+        </div>
+      </div>)}
       {!sid ? (
         <div className="side-quiet">{t("连接 SSH 会话后可建本地 / 远程 / SOCKS5 转发，随会话断开自动失效、重连自动恢复。")}</div>
       ) : (
@@ -98,6 +119,11 @@ export function ForwardsPanel(p: ForwardsPanelProps) {
             const k = "Local" in f.spec ? "Local" : "Remote" in f.spec ? "Remote" : "Dynamic";
             const v = (f.spec as Record<string, { listen_addr?: string; listen_port: number; target_host?: string; target_port?: number }>)[k];
             const laddr = v.listen_addr || "127.0.0.1";
+            // 只使用已监听的本机端口，远端目标和 SOCKS 代理不能作为浏览器 URL。
+            const loopback = laddr === "::1" ? "[::1]" : laddr === "localhost" || laddr === "127.0.0.1" ? laddr : "";
+            const url = k === "Local" && loopback && f.state === "Listening" &&
+              Number.isInteger(v.listen_port) && v.listen_port > 0 && v.listen_port <= 65535
+              ? (v.target_port === 443 ? "https://" : "http://") + loopback + ":" + v.listen_port + "/" : "";
             const fwdText = k === "Local" ? `${laddr}:${v.listen_port} → ${v.target_host}:${v.target_port}`
               : k === "Remote" ? `${t("远端")} ${laddr}:${v.listen_port} → ${t("本机")} ${v.target_host}:${v.target_port}`
               : `SOCKS5 ${laddr}:${v.listen_port}`;
@@ -119,6 +145,10 @@ export function ForwardsPanel(p: ForwardsPanelProps) {
                     title={stopErr ? t("上次停止失败：{0}——点击重试", stopErr) : t("停止转发（等待核心确认）")}
                     onClick={() => void stopForward(f.id)}>{stopping ? t("停止中…") : stopErr ? t("重试停止") : t("停止")}</button>
                 </div>
+                {f.state==="Listening" && p.presets.canSave(f.spec) && <button className="ghost" data-testid="preset-save"
+                  disabled={p.presets.busy} onClick={()=>p.presets.save(f.spec)}>{t("保存为主机预设")}</button>}
+                {url && <button className="ghost" data-testid="forward-open" title={url} disabled={stopping}
+                  onClick={() => p.openExternal(url)}>{t("在浏览器打开")}</button>}
                 <div className={"mono xfer-sub" + (f.state === "Failed" ? " err" : f.state === "Degraded" ? " warn" : "")}>{healthText}</div>
               </div>
             );

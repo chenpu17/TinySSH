@@ -8,6 +8,8 @@ import { t } from "../i18n";
 import { COPY_KEY_LABEL, FOCUS_KEY_LABEL, PASTE_KEY_LABEL, isMacPlatform } from "../actions";
 import { dateLocale, isImeComposing } from "../app-data";
 import { useLongPress } from "../touch";
+import { SessionSymbol } from "./session-symbol";
+import { sessionSummary, type HistoryMap } from "../workspace/session-history";
 import { HostSymbol } from "./host-symbol";
 
 // 主机配置可能已经改过，只显示实际接入时的地址。
@@ -56,6 +58,7 @@ interface WelcomeProps {
   setRecentMenu: (m: { x: number; y: number; hostId: string }) => void;
   /** 2.0 远端存活持久会话（稳定身份索引，仅在有条目时置顶渲染，零影响默认欢迎页高度） */
   persistentRefs?: RemoteSessionRef[];
+  history?: HistoryMap;
   onReattachPersistent?: (ref: RemoteSessionRef) => unknown;
   onDismissPersistent?: (ref: RemoteSessionRef) => unknown;
 }
@@ -68,10 +71,11 @@ export function Welcome({
   focusMode, hostbarOpen, createSession, applyFocus, toggleHostbar,
   setShowAddHost, setShowImport, openQuickConnect, setEditingHost,
   setPrefillEntry, setRecentMenu,
-  persistentRefs = [], onReattachPersistent, onDismissPersistent,
+  persistentRefs = [], history = {}, onReattachPersistent, onDismissPersistent,
 }: WelcomeProps) {
   // 在途闸：恢复/重连是长连接流程（逐主机最长 20s），此前按钮无 busy 态，连点
   // 被守卫静默吞掉、本地终端双击还会真的开出两个标签。Promise 落定再放行。
+  const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState<"local" | "last" | "scene" | "recent" | null>(null);
   const busyRef = useRef(false);
   // 触屏长按最近连接 → 更多操作菜单（桌面右键的移动端等价物）
@@ -130,6 +134,8 @@ export function Welcome({
             })}><IconTerminal size={13} /> {busy === "local" ? t("正在打开…") : t("打开本地终端")}</button>
           )}
         </div>
+        <section className="welcome-resume" aria-label={t("继续上次工作")}>
+          <div className="wr-title">{t("继续上次工作")}</div>
         {/* 2.0 远端存活持久会话置顶入口（v2.0-stream-console-and-visual §4）：
             仅在存在已记录的远端持久会话且当前无活跃标签时显示，不影响默认空欢迎页高度 */}
         {sessions.length === 0 && persistentRefs.length > 0 && (() => {
@@ -139,35 +145,42 @@ export function Welcome({
           if (rows.length === 0) return null;
           return (
             <div className="welcome-recents" data-testid="welcome-persistent-list" aria-label={t("最近的持久会话")}>
-              <div className="wr-title">{t("最近的持久会话")}</div>
-              {rows.map(({ ref, h }) => (
-                <div key={`${ref.host_id}:${ref.session_id}`} className="wr-row wr-persistent-row" data-testid="welcome-persistent-row">
-                  <button
-                    type="button"
-                    className="wr-persistent-main"
-                    disabled={busy !== null}
-                    title={t("一键接回远端持久会话 {0}（{1}）", ref.name || ref.session_id.slice(0, 8), h!.name)}
-                    onClick={() => run("last", () => onReattachPersistent ? onReattachPersistent(ref) : createSession(h!))}
-                  >
-                    <span className="wr-alive-dot" aria-hidden="true" />
-                    <span className="wr-name">{ref.name || ref.session_id.slice(0, 8)}</span>
-                    <span className="wr-addr mono">{h!.name} · {ref.cols}×{ref.rows}</span>
-                    <span className="wr-go">{t("一键接回")}</span>
-                  </button>
-                  {onDismissPersistent && (
+              {(expanded ? rows : rows.slice(0, 2)).map(({ ref, h }) => {
+                const { name, tool } = sessionSummary(ref, h!.name, history);
+                return (
+                  <div key={`${ref.host_id}:${ref.session_id}`} className="wr-row wr-persistent-row" data-testid="welcome-persistent-row">
                     <button
                       type="button"
-                      className="ghost wr-persistent-dismiss"
-                      title={t("从列表移除记录（不终止远端任务）")}
-                      aria-label={t("移除记录")}
-                      onClick={() => onDismissPersistent(ref)}
-                    >×</button>
-                  )}
-                </div>
-              ))}
+                      className="wr-persistent-main"
+                      disabled={busy !== null}
+                      title={t("一键接回远端持久会话 {0}（{1}）", name, h!.name)}
+                      onClick={() => run("last", () => onReattachPersistent ? onReattachPersistent(ref) : createSession(h!))}
+                    >
+                      <SessionSymbol name={name} tool={tool} />
+                      <bdi className="wr-name">{name}</bdi>
+                      <span className="wr-addr mono">{h!.name} · {ref.cols}×{ref.rows}</span>
+                      <span className="wr-go">{t("一键接回")}</span>
+                    </button>
+                    {onDismissPersistent && (
+                      <button
+                        type="button"
+                        className="ghost wr-persistent-dismiss"
+                        title={t("从列表移除记录（不终止远端任务）")}
+                        aria-label={t("移除记录")}
+                        onClick={() => onDismissPersistent(ref)}
+                      >×</button>
+                    )}
+                  </div>
+                );
+              })}
+              {rows.length > 2 && <button className="ghost wr-more" data-testid="welcome-more"
+                aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                {expanded ? t("收起") : t("另有 {0} 个持久会话", rows.length - 2)}
+              </button>}
             </div>
           );
         })()}
+        <div className="wr-choices">
         {/* 十五轮：重连上次会话——上次退出/刷新时仍打开的主机（去重有序）。
             工作空间轮升级为全量恢复：连主机 + 重开 tmux 窗格 + 还原布局 + 主视图
             attach（宿主 restoreLastWorkspace）。仍点了才连，不自动拨号。
@@ -177,7 +190,6 @@ export function Welcome({
           if (rowsH.length === 0) return null;
           return (
             <div className="welcome-recents" aria-label={t("上次会话")}>
-              <div className="wr-title">{t("上次会话")}</div>
               <button className="wr-row" data-testid="reconnect-last" disabled={busy !== null}
                 title={`${t("重连 {0}", rowsH.map((h) => h.name).join(t("、")))}${hasWorkspacePanes ? `；${t("同时恢复上次的 tmux 窗格、布局与主视图接入（服务器上已不存在的会话会跳过）")}` : ""}`}
                 onClick={() => run("last", onReconnectLast)}>
@@ -202,7 +214,6 @@ export function Welcome({
           const hasTmux = rows.some((r) => !!r.e.tmux_session || (r.e.tmux_panes?.length ?? 0) > 0);
           return (
             <div className="welcome-recents" aria-label={t("恢复现场")}>
-              <div className="wr-title">{t("上次现场")}</div>
               <button className="wr-row" data-testid="restore-scene" disabled={busy !== null}
                 title={`${t("快照 {0}", when)}；${restoreEntries.length > rows.length ? t("另有 {0} 个主机已删的条目将跳过。", restoreEntries.length - rows.length) : ""}${t("恢复后终端回到快照画面（滚回保留尾部 300 行）")}${hasTmux ? `；${t("快照时接入的 tmux 会话与面板格子会一并恢复")}` : ""}`}
                 onClick={() => run("scene", () => onRestoreScene(restoreEntries))}>
@@ -213,6 +224,8 @@ export function Welcome({
             </div>
           );
         })()}
+        </div>
+        </section>
         {/* R20（§259）：已有主机但无会话 → 最近连接（后端派生、排除 local、上限 5）。
             仅在欢迎页呈现（§261：避免每次连接使侧栏重排）；点击即建连。
             rev-r20 L5：行全部失效（主机刚删的毫秒窗）时不渲染空标题块 */}

@@ -5,6 +5,12 @@ import type { BlockInfo, SessionInfo } from "../adapter/wire";
 import { t } from "../i18n";
 import { isTurnRunning, type ConsoleViewMode } from "./types";
 
+function sameBlock(a: BlockInfo, b: BlockInfo) {
+  return a.start === b.start && a.end === b.end && a.command === b.command &&
+    a.exit_code === b.exit_code && a.source === b.source && a.exec_id === b.exec_id &&
+    a.output === b.output && a.output_ansi === b.output_ansi && a.output_truncated === b.output_truncated;
+}
+
 type TerminalMap = { current: ReadonlyMap<string, { term: Terminal }> };
 
 // 活动缓冲区是 xterm 的外部状态。切会话时同步读取新实例，避免沿用上一个窗口的备用屏。
@@ -20,6 +26,7 @@ function useAlternateScreen(term?: Terminal) {
 export function useSessionConsole(
   sid: string | null, sessions: SessionInfo[], terms: TerminalMap,
   blocksOpen: boolean, splitActive: boolean, toast: (kind: "info" | "err", message: string) => void,
+  missingMarkers: (sid: string, setting?: boolean) => void,
 ) {
   const [modes, setModes] = useState<Record<string, ConsoleViewMode>>({});
   const activeConsoleMode = (sid && modes[sid]) || "classic";
@@ -71,17 +78,29 @@ export function useSessionConsole(
     const enter = pendingEnter.current;
     const id = ++request.current;
     const term = terms.current.get(sid)?.term;
-    setBusy(true);
+    if (enter || blocksOpen) setBusy(true);
     try {
       const rows = await invoke("read_blocks", { sid, limit: stream || enter ? 200 : 50 }) ?? [];
       if (request.current !== id || term !== terms.current.get(sid)?.term) return;
-      setPage({ sid, rows });
+      setPage(prev => prev?.sid === sid && prev.rows.length === rows.length &&
+        prev.rows.every((row, i) => sameBlock(row, rows[i])) ? prev : { sid, rows });
       setError(null);
       if (enter || stream) {
         // OSC 7 只说明工作目录。缺少命令边界时让用户继续在可见的原生终端输入。
-        if (!rows.length && (!term || !marked.current.has(term))) {
+        if (!rows.length && term && !marked.current.has(term)) {
+          // 远端提示符可能在前端订阅前已发出，由内核确认是否真正收到过 OSC 133。
+          const capability = await invoke("shell_capability", { sid }).catch(() => null);
+          if (request.current !== id || term !== terms.current.get(sid)?.term) return;
+          if (capability?.integration_present) marked.current.add(term);
+          if (!marked.current.has(term)) {
+            switchClassic();
+            missingMarkers(sid, capability?.host_setting);
+            return;
+          }
+        }
+        if (!rows.length && !term) {
           switchClassic();
-          toast("info", t("未检测到命令标记，已保留经典终端"));
+          missingMarkers(sid);
         } else if (enter) {
           setModes(prev => ({ ...prev, [sid]: "stream" }));
         }
@@ -99,7 +118,7 @@ export function useSessionConsole(
         setBusy(false);
       }
     }
-  }, [sid, stream, terms, switchClassic, toast, splitActive]);
+  }, [sid, stream, terms, switchClassic, toast, splitActive, missingMarkers, blocksOpen]);
 
   // 交互问答、进度刷新只有普通输出，不会重复产生 OSC 133 边界。
   // 只订阅前台运行中的 PTY，合并高频写入，始终最多一个增量读取在途。
@@ -125,11 +144,10 @@ export function useSessionConsole(
         setPage(prev => {
           const old = prev?.rows.at(-1);
           if (!prev || prev.sid !== sid || !old || old.start !== liveStart || !isTurnRunning(old)) return prev;
-          if (isTurnRunning(tail) && old.output === tail.output && old.output_ansi === tail.output_ansi &&
-              old.output_truncated === tail.output_truncated) return prev;
+          if (sameBlock(old, tail)) return prev;
           return { sid, rows: [...prev.rows.slice(0, -1), tail] };
         });
-      } catch { /* 保留上次结果，完整轮询负责错误提示与降级 */ }
+      } catch { /* 保留上次结果，下一次命令边界读取负责错误提示与降级 */ }
       finally {
         busy = false;
         if (dirty) schedule();
@@ -147,18 +165,30 @@ export function useSessionConsole(
     if (stream) switchClassic();
     else void loadBlocks(true);
   }, [stream, switchClassic, loadBlocks]);
+  // 流式视图由 OSC 133 和运行态输出驱动。切回前台或退出备用屏时补读一次。
+  const watchBlocks = blocksOpen || (stream && !streamAltScreen);
   const blocksActivityRef = useRef<(id: string) => void>(() => {});
   useLayoutEffect(() => {
     blocksActivityRef.current = id => {
-      if (sid === id && (blocksOpen || stream) && terms.current.has(id)) void loadBlocks();
+      if (sid === id && watchBlocks && terms.current.has(id)) void loadBlocks();
     };
-  }, [sid, blocksOpen, stream, terms, loadBlocks]);
+    if (!watchBlocks && streamAltScreen) {
+      request.current++;
+      setBusy(false);
+    }
+  }, [sid, watchBlocks, streamAltScreen, terms, loadBlocks]);
   useEffect(() => {
-    if (!sid || (!blocksOpen && !stream)) return;
-    void loadBlocks();
-    const timer = window.setInterval(() => void loadBlocks(), stream ? 1500 : 5000);
-    return () => window.clearInterval(timer);
-  }, [sid, stream, blocksOpen, loadBlocks]);
+    if (!sid || !watchBlocks) return;
+    const refresh = () => { if (!document.hidden) void loadBlocks(); };
+    refresh();
+    document.addEventListener("visibilitychange", refresh);
+    // 独立命令块面板还需支持没有 OSC 133 的会话。
+    const timer = blocksOpen && !stream ? window.setInterval(refresh, 5000) : undefined;
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.clearInterval(timer);
+    };
+  }, [sid, stream, watchBlocks, blocksOpen, loadBlocks]);
 
   return { activeConsoleMode, streamAltScreen, streamDrafts, marked, blocksActivityRef,
     blocksList, blocksBusy, blocksErr, loadBlocks, toggleConsoleMode, switchClassic };

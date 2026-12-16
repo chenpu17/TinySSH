@@ -761,14 +761,6 @@
   cursor: pointer;
 }
 
-.wr-alive-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ok);
-  flex: none;
-}
-
 .wr-persistent-dismiss {
   flex: none;
   padding: 2px 7px;
@@ -791,7 +783,7 @@
 .host-persistent button.hp-group { font-size: var(--type-caption); font-weight: var(--weight-label); }
 .host-persistent .hp-group small { margin-left: auto; font-variant-numeric: tabular-nums; }
 .host-persistent button[aria-current=true] { background: var(--quiet); color: var(--text); }
-.host-persistent button[aria-current=true] .ico, .host-persistent button.hp-session small { color: var(--accent-text); }
+.host-persistent button[aria-current=true] .ico { color: var(--accent-text); }
 .host-persistent button.ghost:hover { background: var(--panel3); color: var(--text); }
 .host-persistent bdi { flex: 1; min-width: 0; text-overflow: ellipsis; overflow: hidden; text-align: left; white-space: nowrap; }
 .host-persistent small { color: var(--dim); white-space: nowrap; }
@@ -919,3 +911,63 @@
     transition: none;
   }
 }
+
+/* 持久会话的用途和访问记录。图形不表示远端存活状态。 */
+.session-symbol {
+  --symbol-color: var(--text-sub);
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  color: var(--symbol-color);
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  border-radius: 6px;
+}
+.session-symbol[data-kind="codex"], .session-symbol[data-kind="database"] { --symbol-color: var(--blue); }
+.session-symbol[data-kind="logs"], .session-symbol[data-kind="monitor"] { --symbol-color: var(--accent-text); }
+.session-symbol[data-kind="gemini"], .session-symbol[data-kind="agy"] { --symbol-color: var(--blue); }
+.session-symbol[data-kind="opencode"] { --symbol-color: var(--text); }
+:root:not([data-theme="eink"]) .session-symbol[data-kind="claude"] { --symbol-color: #eb956c; }
+:root:not([data-theme="eink"])[data-chrome="light"] .session-symbol[data-kind="claude"] { --symbol-color: #b44922; }
+:root:not([data-theme="eink"]) .session-symbol .agy-left { stroke: var(--ok); }
+:root:not([data-theme="eink"]) .session-symbol .agy-top { stroke: var(--warn); }
+.session-symbol[data-kind="deploy"] { --symbol-color: var(--warn-text); }
+.host-persistent button.hp-session .session-symbol .ico { color: inherit; }
+.host-persistent button.hp-session { min-width: 0; padding: 6px; gap: 8px; }
+.host-persistent .hp-info { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.host-persistent .hp-info bdi { display: block; font-weight: var(--weight-label); color: var(--text); }
+.hp-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  color: var(--text-sub);
+  font-size: var(--type-caption);
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.hp-meta time, .hp-agent { overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.hp-session[aria-current=true] .hp-state, .hp-session:not([aria-current]):hover .hp-state { color: var(--accent-text); }
+.wr-persistent-main .wr-name { max-width: 48%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+.pi-version {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 5px 10px; margin-bottom: 12px; padding-bottom: 10px;
+  font-size: var(--type-control); border-bottom: 1px solid var(--border);
+}
+.pi-version bdi { overflow-wrap: anywhere; }
+.pi-version small { color: var(--text-sub); font-size: var(--type-caption); }
+.pi-version button + small { flex-basis: 100%; }
+
+.clip-image {
+  margin: auto; width: min(430px, 88vw); max-height: 86vh; overflow: auto;
+  background: var(--panel); color: var(--text); border: 1px solid var(--border);
+  border-radius: 16px; padding: 20px; box-shadow: 0 20px 65px #0003;
+  font-size: calc(13px * var(--ui-font-scale)); line-height: 1.55;
+}
+.clip-image::backdrop { background: #0006; }
+.clip-image h3 { margin: 0 0 4px; font-size: 1.18em; }
+.clip-image bdi { display: block; overflow-wrap: anywhere; color: var(--accent-text); }
+.clip-image img { display: block; width: 100%; height: min(28vh, 215px); margin: 14px 0 6px; object-fit: contain; border-radius: 8px; background: var(--bg); }
+.clip-image footer { display: flex; justify-content: flex-end; gap: 10px; }

@@ -52,6 +52,10 @@ module.exports = {
     ck.check("转发行有「停止」按钮", await page.evaluate(() => [...document.querySelectorAll(".task-panel button")].some((b) => b.textContent.trim() === "停止")));
     ck.check("校验错误在成功后清除", !(await errText(page, "fwd-err-listen")) && !(await errText(page, "fwd-err-target")));
 
+    await page.evaluate(() => { window.open = url => { window.opened = url; }; });
+    await page.getByTestId("forward-open").click();
+    ck.eq("浏览器仅打开本机转发地址", await page.evaluate(() => window.opened), "http://127.0.0.1:8080/");
+
     // 停止
     await page.evaluate(() => [...document.querySelectorAll(".task-panel button")].find((b) => b.textContent.trim() === "停止").click());
     await page.waitForTimeout(600);

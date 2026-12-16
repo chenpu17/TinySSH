@@ -41,6 +41,7 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
   const [jumpCandidates, setJumpCandidates] = useState<Host[]>([]);
   // tmux 联动：启动命令（连接成功后自动执行一次，如 tmux new -A -s work——
   // attach-or-create 惯用法）。通用原语而非 tmux 专属开关；本机条目无此概念。
+  const [integration, setIntegration] = useState(editHost?.shell_integration === true);
   const [startupCmd, setStartupCmd] = useState<string>(editHost?.startup_command ?? "");
   const [password, setPassword] = useState("");
   const [pem, setPem] = useState("");
@@ -183,16 +184,23 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
     // 重名/重址防呆（审查二轮 UX2-2）：此前重复提交静默成功，主机栏出现两张
     // 一模一样的卡无从分辨。名称撞车一律拦；同地址+端口撞车（多账号录重）提示
     // 直接用既有条目。编辑排除自身。
-    const nameDup = (hosts ?? []).find((h) => h.id !== editHost?.id && h.name === nameVal);
+    const nameDup = nameVal !== editHost?.name && (hosts ?? []).find((h) => h.id !== editHost?.id && h.name === nameVal);
     if (nameDup) {
       setFormErr(t("已存在同名主机「{0}」——请换一个名称，或删除旧条目后再建", nameDup.name), "name");
       nameRef.current?.focus();
       return;
     }
-    const addrDup = (hosts ?? []).find((h) => h.id !== editHost?.id && h.address === normalizeHostAddress(address) && h.port === p);
+    // 已导入的同址多账号可以独立修改集成开关；只在新建或改址时检查地址重复。
+    const addressChanged = !editHost || editHost.address !== normalizeHostAddress(address) || editHost.port !== p;
+    const addrDup = addressChanged && (hosts ?? []).find((h) => h.id !== editHost?.id && h.address === normalizeHostAddress(address) && h.port === p);
     if (addrDup) {
       setFormErr(t("同一地址和端口已有主机「{0}」——如需同一台机器请直接使用该条目", addrDup.name), "address");
       addressRef.current?.focus();
+      return;
+    }
+    if (editHost?.auth_type === "Password" && !editHost.identity_id && !password) {
+      setFormErr(t("请输入密码"), "password");
+      passwordRef.current?.focus();
       return;
     }
     setBusy(true);
@@ -227,6 +235,7 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
           charset,
           jump_host_id: jumpId || null,
           startup_command: startupCmd.trim() || null,
+          shell_integration: integration,
         },
       });
       if (!editing) { setName(""); setAddress(""); setPort("22"); setPem(""); setPassphrase(""); setIdentity(null); setPickedIdentity(""); setTagsInput(""); setJumpId(""); }
@@ -298,12 +307,13 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
           {editHost?.auth_type === "Password" ? (
             <>
               <div className="ah-field" style={{ marginTop: 6 }}>
-                <label htmlFor="ah-password-new">{t("更换密码（留空保持不变）")}</label>
-                <SecretInput id="ah-password-new" placeholder={t("输入新密码即更换（用当前主密钥重新加密）")} value={password}
+                <label htmlFor="ah-password-new">{editHost.identity_id ? t("更换密码（留空保持不变）") : t("待补密码")}</label>
+                <SecretInput id="ah-password-new" ref={passwordRef} placeholder={t("输入新密码即更换（用当前主密钥重新加密）")} value={password}
                   onChange={(e) => { setPassword(e.target.value); clearErrFor("password"); }}
                   onKeyDown={enterKey(() => submit())} {...errA11y("password")} />
               </div>
-              <div className="dim" style={{ marginTop: 4 }}>{t("密码留空保持不变。")}</div>
+              <div className="dim" style={{ marginTop: 4 }}>{editHost.identity_id
+                ? t("密码留空保持不变。") : t("原密码无法解密，请重新输入。新密码仅保存在 Beta 中。")}</div>
             </>
           ) : (
             <div className="dim" style={{ marginTop: 6 }}>{t("认证凭据保持不变（{0}）。如需更换凭据，删除该主机后重新添加。", authLabel)}</div>
@@ -419,6 +429,13 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
           placeholder={t("例：生产, 数据库")} onKeyDown={enterKey(() => submit())} />
       </div>
       </div>
+      <label className="ah-integration">
+        <input type="checkbox" data-testid="host-shell-integration" checked={integration}
+          onChange={e => setIntegration(e.currentTarget.checked)} />
+        <span>{t("启用 Shell 集成 · 流式视图与工具图标")}
+          <small>{t("新建连接时向 Bash、Zsh 或 Fish 发送命令标记脚本，不修改配置文件。")}</small>
+        </span>
+      </label>
       </div>
       {err && <div className="err" id="ah-error" role="alert" style={{ marginTop: 6 }}>✕ {err}</div>}
       <div className="form-actions" data-testid="add-host-actions">

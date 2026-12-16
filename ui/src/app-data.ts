@@ -13,6 +13,10 @@ import type { Host } from "./adapter/wire";
 import { version as pkgVersion } from "../package.json";
 export const APP_VERSION: string = pkgVersion;
 
+export function needsHostPassword(host: Host): boolean {
+  return host.id !== "local" && host.auth_type === "Password" && host.identity_id === null;
+}
+
 // —— 主机栏共享纯函数（五轮架构：过滤/排序/相位文案单一口径，宿主与 hostbar.tsx 共用）——
 /** 主机过滤：名称/地址/用户/标签任一包含查询词（qN 已 trim+lowercase）。 */
 export function hostMatches(h: Host, qN: string): boolean {

@@ -1,3 +1,4 @@
+import { ConnectionArchive } from "./connection-archive";
 // 设置面板（App.tsx 拆分②）：单实例六分类对话框（外观/快捷键/终端/输出触发器/凭据/关于）。
 // 从 App.tsx 原样出仓——全部状态与动作仍归 App()（切分类草稿丢弃守卫、关闭即清草稿、
 // useDialogFocus 焦点陷阱都留在宿主），本组件只收 props 呈现，零语义变更。
@@ -22,7 +23,8 @@ import { UI_FONT_SCALES, type UiFontScale } from "../ui-scale";
 import { UI_DENSITIES, type UiDensity } from "../ui-density";
 import { isMacPlatform } from "../actions";
 import type { AssistBallSize } from "./assist-ball";
-import { inTauri } from "../adapter/bridge";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { inTauri, invoke } from "../adapter/bridge";
 import type { Host, IdentityMeta, IdentityReq, LocalShell, TriggerRule, UpdateCheck, UpdaterInfo } from "../adapter/wire";
 import { IconMinus, IconPlus, IconTerminal, IconTrash, IconX } from "../icons";
 import { SelfMeterDetail } from "../self-meter";
@@ -233,6 +235,7 @@ interface SettingsPanelProps {
   identities: IdentityMeta[];
   hosts: Host[];
   referencedIdentityIds: Set<string>;
+  refreshArchive: () => void;
   credNewOpen: boolean;
   setCredNewOpen: (v: boolean) => void;
   credNewErr: string | null;
@@ -277,7 +280,7 @@ export function SettingsPanel({
   comfortActive, onApplyComfortPreset, onUndoComfortPreset,
   termWheelRate, onChangeTermWheelRate,
   identities, hosts, referencedIdentityIds,
-  credNewOpen, setCredNewOpen, credNewErr, setCredNewErr, credNewOk, setCredNewOk,
+  refreshArchive, credNewOpen, setCredNewOpen, credNewErr, setCredNewErr, credNewOk, setCredNewOk,
   credLabel, setCredLabel, credPem, setCredPem, credPass, setCredPass,
   credBusy, credErr, setCredErr, credDraftTo, setCredDraftTo, discardCredDraft, submitNewIdentity, setConfirm,
   loadTriggers, saveTriggers,
@@ -634,8 +637,8 @@ export function SettingsPanel({
                   <label className="set-item">
                     <input type="checkbox" data-testid="bell-toggle" checked={bellNotify} onChange={(e) => changeBellNotify(e.target.checked)} />
                     <span className="set-item-txt">
-                      <b>{t("终端响铃时系统通知")}</b>
-                      <span className="set-item-desc">{t("窗口不在前台时收到远端 BEL（如长命令完成）即发系统通知，每会话 10 秒至多一条；标签闪烁提醒恒开。远端 OSC 9 主动通知、后台会话命令失败（shell 集成 OSC 133 退出码）走同一开关与节流。")}</span>
+                      <b>{t("终端响铃与任务通知")}</b>
+                      <span className="set-item-desc">{t("窗口在后台时，响铃、远端通知、命令失败和运行满 30 秒的命令完成会发出通知。每个会话 10 秒内最多一条。关闭后仍显示应用内提醒。")}</span>
                     </span>
                   </label>
                   <div className="set-item">
@@ -822,6 +825,7 @@ export function SettingsPanel({
                 </div>
 
                 {settingsCat === "credentials" && (<>
+                <ConnectionArchive refresh={refreshArchive} />
                 {/* R41（§231/§238/§267）设置 → 凭据：创建/删除/授权使用**显式提交**
                     （不即时保存）；未绑定态明确；删除前检查引用，不破坏其他主机认证。 */}
                 <div className="set-card">
@@ -871,7 +875,7 @@ export function SettingsPanel({
                     {credNewErr && <div className="err" style={{ marginTop: 4, fontSize: "calc(12px * var(--ui-font-scale))" }} data-testid="cred-new-err">✕ {credNewErr}</div>}
                     {credNewOk && (
                       <div className="ok" style={{ marginTop: 4, fontSize: "calc(12px * var(--ui-font-scale))" }} data-testid="cred-new-ok">
-                        {t("已保存「{0}」·", credNewOk.label)} {t("指纹")} <span className="mono">{credNewOk.fingerprint}</span>
+                        {t("已保存「{0}」·", credNewOk.label)} {t("指纹")} <span className="mono">{credNewOk.fingerprint}</span> <CopyPublicKey id={credNewOk.id} />
                       </div>
                     )}
                   </div>
@@ -909,8 +913,9 @@ export function SettingsPanel({
                           </button>
                         </div>
                         <div className="cred-sub">
-                          <span className="cred-kind">{it.kind === "Password" ? t("密码") : it.kind === "Rsa" ? t("RSA 密钥") : t("Ed25519 密钥")}</span>
+                          <span className="cred-kind">{it.kind === "Password" ? t("密码") : it.kind === "Rsa" ? t("RSA 密钥") : it.kind === "Ecdsa" ? t("ECDSA 密钥") : t("Ed25519 密钥")}</span>
                           <span className="mono cred-fp" title={it.fingerprint}>{it.fingerprint}</span>
+                          {it.kind !== "Password" && <CopyPublicKey id={it.id} />}
                         </div>
                         {/* §267「授权使用」：绑定在主机表单里显式选择，这里如实列出占用者 */}
                         {boundTo.length > 0 && (
@@ -938,7 +943,7 @@ export function SettingsPanel({
                     {buildTime ? <span className="dim">{t("（{0} 编译）", buildTime)}</span> : null}
                     {inTauri ? "" : t("（浏览器演示模式）")}
                   </div>
-                  {!mobilePlatform && (appVersion ?? APP_VERSION).includes("-beta.") && (
+                  {!mobilePlatform && (appVersion ?? APP_VERSION).includes("-") && (
                     <div className="dim" data-testid="beta-storage-note">
                       {t("桌面 Beta 默认使用独立数据库。启动时从正式版单向同步主机和凭据，保留本地修改，不同步删除。指定自定义数据库时关闭同步。")}
                     </div>
@@ -1105,4 +1110,31 @@ function TriggersCard({ load, save }: {
       {ok && <div className="dim" style={{ fontSize: "calc(12px * var(--ui-font-scale))", marginTop: 6 }} data-testid="triggers-ok" role="status">✓ {ok}</div>}
     </div>
   );
+}
+
+function CopyPublicKey({ id }: { id: string }) {
+  const [status, setStatus] = useState("");
+  const owner = useRef<HTMLButtonElement>(null);
+  const copy = async () => {
+    const button = owner.current;
+    setStatus("busy");
+    try {
+      const key = await invoke("identity_public_key", { id });
+      if (!button?.isConnected || button.dataset.id !== id) return;
+      await (inTauri ? writeText(key) : navigator.clipboard.writeText(key));
+      setStatus("ok");
+    } catch { setStatus("err"); }
+  };
+  useEffect(() => {
+    setStatus("");
+  }, [id]);
+  useEffect(() => {
+    if (!status || status === "busy") return;
+    const timer = window.setTimeout(() => setStatus(""), 2500);
+    return () => clearTimeout(timer);
+  }, [status]);
+  return <button ref={owner} className="ghost" data-id={id} data-testid="copy-public-key"
+    aria-live="polite" disabled={status === "busy"} onClick={() => void copy()}>
+    {status === "ok" ? t("已复制公钥") : status === "err" ? t("复制失败") : t("复制公钥")}
+  </button>;
 }

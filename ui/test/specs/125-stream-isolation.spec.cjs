@@ -46,6 +46,7 @@ module.exports = {
         command: "cat", start: new Date().toISOString(), end: null, exit_code: null,
         source: "human", exec_id: null, output: "", output_truncated: false,
       }]));
+      window.__t_terms.get("s-demo-0001").write("\x1b]133;C\x07");
     });
     const bar = page.getByTestId("stream-running-bar");
     await bar.click();

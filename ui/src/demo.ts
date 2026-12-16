@@ -16,6 +16,7 @@ type Handler = (data: Uint8Array) => void;
 
 /** R41（§6.1/§6.6）连接详情要展示的连接时身份——地址/端口/用户/认证/指纹/编码。 */
 type DemoHostSnap = {
+  identity_id?: string | null; jump_host_id?: string | null;
   name: string; address: string; port: number; username: string;
   auth_type: string; fingerprint: string | null; charset: "utf-8" | "gbk";
 };
@@ -659,8 +660,9 @@ function demoPingStart(sid: string, line: string) {
 // demo 检查点合成：会话输出缓冲 → 单缓冲属性网格（demo 无颜色/备用屏状态）。
 // 光标合成在最后非空行行尾（vis-r11 R2：rows-1 会让光标悬浮空白行、键入落点错位）
 /** R41：建会话时对主机取快照（真实侧 = SessionHandle 构造期持有的 Host 副本）。 */
-function hostSnapOf(h: { name: string; address: string; port: number; username: string; auth_type: string; fingerprint?: string; charset?: "utf-8" | "gbk" }): DemoHostSnap {
-  return { name: h.name, address: h.address, port: h.port, username: h.username, auth_type: h.auth_type, fingerprint: h.fingerprint ?? null, charset: h.charset ?? "utf-8" };
+function hostSnapOf(h: { id?: string; ident_id?:string|null; jump_host_id?:string|null; name: string; address: string; port: number; username: string; auth_type: string; fingerprint?: string; charset?: "utf-8" | "gbk" }): DemoHostSnap {
+  return { identity_id: h.ident_id ?? (h.auth_type==="Password" && h.id ? "pwd-"+h.id : null), jump_host_id: h.jump_host_id ?? null,
+    name: h.name, address: h.address, port: h.port, username: h.username, auth_type: h.auth_type, fingerprint: h.fingerprint ?? null, charset: h.charset ?? "utf-8" };
 }
 
 function demoCheckpoint(s: DemoSession): ScreenCheckpoint {
@@ -795,6 +797,8 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     // 三个 list 必须返回新副本：真实后端每次 invoke 都是全新反序列化对象，
     // React 靠引用变化感知更新——shim 返回同一可变数组会让 setSessions 失效
     // （接管后 chip 不翻转的根因）。
+    case "remote_editor": return args?.op === "preview" ? {text:"Demo text",token:"hash",editable:true} : args?.op === "start" ? {local:"/demo/document.txt",token:"edit"} : {saved:false};
+    case "connection_archive": return args?.mode === "import" ? {hosts:["demo · dev@demo:22"], skipped:["prod-1"], credentials:["demo · ed25519 · SHA256:demo"], keys:1, token:"demo"} : null;
     case "list_hosts":
       if (demoState.failHostsCalls > 0) {
         demoState.failHostsCalls--;
@@ -802,7 +806,10 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       }
       // identity_id 为 wire Host 契约字段（凭据绑定，R21 凭据库「使用中」标记的消费面）；
       // jump_host_id 为 ProxyJump 契约字段（主机表单跳板下拉 + 卡面「跳板」徽章的消费面）
-      return demoState.hosts.map((h) => ({ ...h, identity_id: h.ident_id ?? null, jump_host_id: h.jump_host_id ?? null }));
+      return demoState.hosts.map((h) => ({ ...h,
+        identity_id: h.ident_id ?? (h.auth_type === "Password" && h.id !== "local" &&
+          !(h.id === "h-noint" && location.search.includes("betaSync=partial")) ? "pwd-" + h.id : null),
+        jump_host_id: h.jump_host_id ?? null }));
     case "list_local_shells":
       // 本地终端一等公民轮：探测面 fixture（真实侧 transport-pty detect_local_shells）。
       // integrable 与真实判型同口径：cmd/WSL 无 preexec 钩子如实 false
@@ -848,7 +855,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         view_id: s.view_id ?? null,
       }));
     case "upsert_host": {
-      const h = (args?.host ?? {}) as { id: string | null; name: string; address: string; port?: number; username: string; auth?: unknown; charset?: "utf-8" | "gbk"; tags?: string[]; jump_host_id?: string | null; startup_command?: string | null };
+      const h = (args?.host ?? {}) as { id: string | null; name: string; address: string; port?: number; username: string; auth?: unknown; charset?: "utf-8" | "gbk"; tags?: string[]; jump_host_id?: string | null; startup_command?: string | null; shell_integration?: boolean | null };
       // 本地终端一等公民轮：「本机」是内置条目不可编辑（与核心 LocalHostImmutable 同码同义）
       if (h.id === "local") throw apiError("local_host_immutable", "「本机」是内置条目，不可编辑或删除");
       // ProxyJump 镜像：跳板引用校验（与核心 validate_jump_ref 同门——存在/非自引用/
@@ -887,17 +894,19 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
           ex.name = h.name; ex.address = h.address; ex.port = h.port ?? 22; ex.username = h.username;
           ex.charset = h.charset ?? "utf-8";
           ex.jump_host_id = jumpId;
+          if (h.shell_integration != null) ex.shell_integration = h.shell_integration;
           // tmux 联动：启动命令随编辑更新（trim 空归 null，与真实 vault 同口径）
           ex.startup_command = h.startup_command?.trim() || null;
           if (h.tags) ex.tags = h.tags.filter((t) => t.trim()).map((t) => t.trim());
           if (authType !== "Keep") ex.auth_type = authType;
-          ex.ident_id = authType === "Key" ? identId : null;
+          if (authType !== "Keep") ex.ident_id = authType === "Password" ? "pwd-" + ex.id : identId;
           return h.id;
         }
       }
       const id = h.id ?? "h-demo-" + demoSeq++;
       demoState.hosts.push({ id, name: h.name, address: h.address, port: h.port ?? 22, username: h.username,
         auth_type: authType === "Keep" ? "Password" : authType, charset: h.charset ?? "utf-8",
+        shell_integration: h.shell_integration ?? false,
         tags: (h.tags ?? []).filter((t: string) => typeof t === "string" && t.trim()).map((t: string) => t.trim()),
         ident_id: authType === "Key" ? identId : null,
         jump_host_id: jumpId,
@@ -930,6 +939,19 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       demoState.identities.push(meta);
       return meta;
     }
+    case "identity_public_key": {
+      const row = demoState.identities.find(x => x.id === args?.id);
+      if (!row || row.kind === "Password") throw apiError("invalid_input", "没有公钥");
+      return (row.kind === "Rsa" ? "ssh-rsa " : "ssh-ed25519 ") + "DEMO_PUBLIC_KEY";
+    }
+    case "upload_clipboard_png":
+      if (!demoState.sessions.some(s => s.id === args?.sid && s.kind === "ssh" && s.state === "Connected") ||
+          !String(args?.png).startsWith("iVBORw0KGgo") || String(args?.png).length > 11184812)
+        throw apiError("invalid_input", "图片或会话无效");
+      return "/tmp/tinyssh-" + crypto.randomUUID().replaceAll("-", "") + ".png";
+    case "remove_clipboard_png":
+      if (!/^\/tmp\/tinyssh-[0-9a-f]{32}\.png$/.test(String(args?.path))) throw apiError("invalid_input", "图片路径无效");
+      return null;
     case "list_identities":
       return [...demoState.identities];
     case "delete_identity": {
@@ -1698,6 +1720,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const now = Date.now();
       return demoState.sessions.map((s) => ({ session_id: s.id, idle_ms: Math.max(0, now - s.lastOutAt) }));
     }
+    case "enter_workspace_dir": return null;
     case "session_cwd": {
       const sid = args?.sid as string;
       if (!demoState.sessions.some((x) => x.id === sid)) return null;
@@ -2177,7 +2200,9 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         state: s.state, created_at: s.created_at,
         integration: "Disabled",
         address: snap.address, port: snap.port, username: snap.username,
-        auth_type: snap.auth_type, fingerprint: snap.fingerprint, charset: snap.charset,
+        auth_type: snap.auth_type, fingerprint: snap.fingerprint,
+        identity_id: snap.identity_id === undefined && snap.auth_type==="Password" ? "pwd-"+s.host_id : snap.identity_id ?? null,
+        jump_host_id: snap.jump_host_id ?? null, charset: snap.charset,
       };
     }
     // T41 FR-7 + C4（R30）：目录浏览演示树（与真实 wire 契约同口径——目录在前、
@@ -2648,7 +2673,14 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     case "keepalive_sync":
       return null;
     // 版本号轮：演示域无编译产物，回 null（关于卡略去「编译于」段）
-    case "beta_sync_status": return null;
+    case "beta_sync_status": {
+      const scenario = new URLSearchParams(location.search).get("betaSync");
+      if (scenario === "failed") return { failed: true };
+      if (scenario === "missing") return { missing: true };
+      if (scenario === "partial") return { added: 6, updated: 0, conflicts: 0, needs_password: 1 };
+      if (scenario === "current") return { added: 0, updated: 0, conflicts: 0, needs_password: 0 };
+      return null;
+    }
     case "get_build_time":
       return null;
     // 契约对齐（十轮）：settings 进程内存储（真实=vault 持久化；demo 原读写恒
@@ -2781,7 +2813,8 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         remote_home: "/home/dev",
         supported: true,
         installed,
-        installed_version: installed ? `tinyssh-sessiond ${pkgVersion}` : null,
+        installed_version: installed ? `tinyssh-sessiond ${pkgVersion} protocol=2 range=2..=2` : null,
+        version_state: installed ? "current" : "unknown",
         install_dir: "/home/dev/.tinyssh/sessiond",
         detail: null,
       };

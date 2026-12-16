@@ -251,6 +251,9 @@ button.ghost.attn:not(:disabled):hover { color: var(--warn); background: var(--p
 }
 .connection-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
 .connection-options .ah-field { justify-content: flex-end; }
+.ah-integration { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; cursor: pointer; }
+.ah-integration input[type=checkbox] { flex: none; width: 15px; height: 15px; margin: 2px 0; accent-color: var(--accent); }
+.ah-integration small { display: block; margin-top: 3px; color: var(--text-sub); line-height: 1.5; }
 .add-host > .err { flex: none; max-height: 16vh; overflow: auto; overflow-wrap: anywhere; }
 .add-host .form-actions { flex: none; }
 .add-host .form-actions button { min-height: 32px; }

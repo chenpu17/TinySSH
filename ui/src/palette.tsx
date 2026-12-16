@@ -8,6 +8,7 @@ import {
   IconKeyboard, IconLink, IconMaximize, IconPalette, IconPencil, IconRoute, IconSearch,
   IconServer, IconSliders, IconSplit, IconTerminal, IconX,
 } from "./icons";
+import { SessionSymbol } from "./components/session-symbol";
 import { HostSymbol } from "./components/host-symbol";
 
 function highlight(text: string, pattern: RegExp | null) {
@@ -26,6 +27,7 @@ const commandIcons: Record<string, typeof IconCommand> = {
 };
 
 function CommandIcon({ item }: { item: PaletteItem }) {
+  if (item.agent) return <SessionSymbol name={item.agent} />;
   if (item.host) return <HostSymbol {...item.host} />;
   const Icon = commandIcons[item.id] ?? IconCommand;
   return <Icon size={16} />;
@@ -36,6 +38,7 @@ export interface PaletteItem {
   title: string;
   /** 右侧弱化说明（快捷键提示 / 主机地址 / 会话状态等） */
   hint?: string;
+  agent?: string;
   host?: { id: string; local: boolean };
   /** 分组标题（会话 / 连接 / 当前会话 / 应用），按首次出现排序 */
   group: string;

@@ -1,6 +1,6 @@
-import type { Host, SessionInfo } from "../adapter/wire";
+import type { Host, SessionInfo, SessionDetail } from "../adapter/wire";
 
-export type Endpoint = Pick<Host, "address" | "port" | "username">;
+export type Endpoint = Pick<Host, "address" | "port" | "username"> & Partial<Pick<Host, "fingerprint" | "auth_type" | "identity_id" | "jump_host_id">> & Pick<SessionDetail, "jump_chain">;
 
 export function endpointText({ address, username, port }: Endpoint) {
   const addr = address.includes(":") && !address.startsWith("[") ? "[" + address + "]" : address;

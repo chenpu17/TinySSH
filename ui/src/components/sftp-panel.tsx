@@ -588,6 +588,7 @@ export function TransferQueueDrawer({
 // 再点才执行」语义：破坏性动作不一点即发，也不额外弹窗打断。目录右键同菜单
 // （下载/另存为对目录无意义，隐去）。
 interface SftpFileMenuProps {
+  preview?: (path:string)=>void;
   sftpMenu: { name: string; x: number; y: number; isDir?: boolean; kind?: string | null } | null;
   sftpMenuRef: { current: HTMLDivElement | null };
   winW: number;
@@ -602,7 +603,7 @@ interface SftpFileMenuProps {
   loadDir: (p: string) => Promise<boolean>;
 }
 export function SftpFileMenu({
-  sftpMenu, sftpMenuRef, winW, sftpPathRef, setSftpMenu, onOpen, downloadRemote, pushToast, sid, loadDir,
+  preview, sftpMenu, sftpMenuRef, winW, sftpPathRef, setSftpMenu, onOpen, downloadRemote, pushToast, sid, loadDir,
 }: SftpFileMenuProps) {
   const [delArm, setDelArm] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -660,7 +661,7 @@ export function SftpFileMenu({
           aria-label={t("{0} 可用动作", sftpMenu.name)}
           // #29 菜单项增至 6 条（+重命名输入行），初判预留高度同步放大；真实高度仍由
           // clampIntoView 挂载即测量回夹
-          style={{ left: Math.max(6, Math.min(sftpMenu.x, winW - 160)), top: Math.min(sftpMenu.y, window.innerHeight - 220) }}
+          style={{ left: Math.max(6, Math.min(sftpMenu.x, winW - 160)), top: Math.min(sftpMenu.y, window.innerHeight - 267) }}
         >
           <div className="sftp-menu-title mono">{sftpMenu.name}</div>
           {renaming ? (
@@ -693,6 +694,9 @@ export function SftpFileMenu({
               )}
               {!sftpMenu.isDir && (
                 <>
+                  {preview && sftpMenu.kind !== "symlink" && <button role="menuitem" data-testid="sftp-menu-preview"
+                    onClick={() => { const path=joinPath(sftpPathRef.current,sftpMenu.name); setSftpMenu(null); preview(path); }}
+                  >{t("预览与编辑文本…")}</button>}
                   <button role="menuitem" data-testid="sftp-menu-download"
                     onClick={() => { const n = sftpMenu.name; setSftpMenu(null); void downloadRemote(joinPath(sftpPathRef.current, n)); }}
                   ><IconDownload size={12} /> {t("下载")}</button>

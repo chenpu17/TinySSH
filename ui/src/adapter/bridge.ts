@@ -31,10 +31,15 @@ export function MkChannel(): WireChannel {
 
 interface CmdArgs {
   note_terminal: { sid: string | null; focused: boolean; paneId?: number | null };
+  remote_editor: { op: "preview" | "start" | "stop" | "sync"; sid: string; path: string; token: string };
+  connection_archive: { mode: "backup" | "config" | "import"; path: string; pass: string; token?: string };
   list_hosts: undefined;
   upsert_host: { host: wire.HostDraft };
   delete_host: { id: string };
   create_identity: { req: wire.IdentityReq };
+  identity_public_key: { id: string };
+  upload_clipboard_png: { sid: string; png: string };
+  remove_clipboard_png: { sid: string; path: string };
   list_identities: undefined;
   delete_identity: { id: string };
   ssh_config_preview: { path?: string | null };
@@ -142,6 +147,7 @@ interface CmdArgs {
   // 自身开销监控（本轮）：本进程 CPU/内存，无参只读
   read_self_metrics: undefined;
   shell_capability: { sid: string };
+  enter_workspace_dir: { source: string; sid: string; path: string };
   session_cwd: { sid: wire.SessionId };
   // P1-b（FR-10 V2）：命令块查询（最近 N 条旧→新）
   read_blocks: { sid: string; limit?: number };
@@ -175,10 +181,15 @@ interface CmdArgs {
 
 interface CmdRet {
   note_terminal: void;
+  remote_editor: { editable?: boolean; text?: string; local?: string; token?: string; kept?: boolean; saved?: boolean; pending?: boolean };
+  connection_archive: { hosts: string[]; skipped: string[]; credentials?: string[]; keys: number; token: string } | null;
   list_hosts: wire.Host[];
   upsert_host: wire.HostId;
   delete_host: void;
   create_identity: wire.IdentityMeta;
+  identity_public_key: string;
+  upload_clipboard_png: string;
+  remove_clipboard_png: void;
   list_identities: wire.IdentityMeta[];
   delete_identity: void;
   ssh_config_preview: wire.SshConfigPreview[];
@@ -261,7 +272,7 @@ interface CmdRet {
   read_host_metrics: string;
   read_npu_metrics: string;
   // 演示域无编译产物，回 null（关于卡略去「编译于」段）
-  beta_sync_status: { added: number; updated: number; conflicts: number } | { failed: true } | { missing: true } | null;
+  beta_sync_status: { added: number; updated: number; conflicts: number; needs_password: number } | { failed: true } | { missing: true } | null;
   get_build_time: string | null;
   // 发布轮：任何失败折算 hasUpdate=false + error（不误报、不抛 Err）
   check_update: wire.UpdateCheck;
@@ -271,6 +282,7 @@ interface CmdRet {
   updater_install: boolean;
   read_self_metrics: wire.SelfMetrics | null;
   shell_capability: wire.ShellCapability;
+  enter_workspace_dir: void;
   session_cwd: string | null;
   read_blocks: wire.BlockInfo[];
   read_triggers: wire.TriggerRule[];

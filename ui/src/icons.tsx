@@ -373,3 +373,29 @@ export const IconChevronsDown = (p: IconProps) => (
 export const IconArrowDownToLine = (p: IconProps) => (
   <Svg {...p}><path d="M12 3v12M7 10l5 5 5-5M5 21h14" /></Svg>
 );
+
+export const IconDatabase = (p: IconProps) => (
+  <Svg {...p}><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0" /></Svg>
+);
+
+export const IconClaude = (p: IconProps) => (
+  <Svg {...p}>{Array.from({length: 12}, (_, i) => <path key={i}
+    transform={`rotate(${i * 30 + 8} 12 12)`} strokeWidth={2.5} d={i % 2 ? "M12 12V3.5" : "M12 12V2"} />)}</Svg>
+);
+export const IconCodex = (p: IconProps) => (
+  <Svg {...p}><rect x="2" y="3" width="20" height="18" rx="6" /><path d="m7 9 3.5 3L7 15m6 0h4" /></Svg>
+);
+export const IconGemini = (p: IconProps) => (
+  <Svg {...p}><path fill="currentColor" stroke="none" d="M12 0Q13 11 24 12Q13 13 12 24Q11 13 0 12Q11 11 12 0" /></Svg>
+);
+export const IconOpenCode = (p: IconProps) => (
+  <Svg {...p}><path fill="currentColor" stroke="none" fillRule="evenodd" d="M3 2h18v20H3zM8 7v10h8V7z" />
+    <path fill="currentColor" stroke="none" opacity=".45" d="M8 11h8v6H8z" /></Svg>
+);
+export const IconAgy = (p: IconProps) => (
+  <Svg {...p}>
+    <path strokeWidth="3.6" d="M2 19C7 15 7 5 12 5s5 10 10 14" />
+    <path className="agy-left" strokeWidth="3.6" d="M2 19c3-2.4 4.2-7.5 6-10.9" />
+    <path className="agy-top" strokeWidth="3.6" d="M8 8.1C9 6.3 10 5 12 5c2.3 0 3.5 2.1 4.6 4.5" />
+  </Svg>
+);

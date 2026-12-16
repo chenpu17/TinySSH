@@ -240,6 +240,9 @@ export interface SessionDetail {
   port: number;
   username: string;
   auth_type: AuthType;
+  identity_id: string | null;
+  jump_host_id: string | null;
+  jump_chain?: Pick<Host, "id" | "address" | "port" | "username" | "auth_type" | "identity_id" | "fingerprint" | "jump_host_id">[];
   /** 连接时已信任的主机指纹；null = 首连确认前/未记录（不虚构）。 */
   fingerprint: string | null;
   charset: Charset;
@@ -389,6 +392,7 @@ export interface RemoteDaemonProbe {
   supported: boolean;
   installed: boolean;
   installed_version: string | null;
+  version_state: "unknown" | "current" | "older" | "newer" | "incompatible";
   install_dir: string;
   detail: string | null;
 }

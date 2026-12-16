@@ -13,7 +13,7 @@ module.exports = {
         export async function invoke(cmd, args) {
           if (cmd !== "read_blocks" || !window.traceBlocks) return original(cmd, args);
           const rows = await original(cmd, args);
-          if (args.limit !== 1) return window.initialRows;
+          if (args.limit !== 1) { window.fullReads++; return window.initialRows; }
           window.traceBlocks.push(args.sid);
           if (window.holdTail) await new Promise(resolve => { window.releaseTail = resolve; });
           return rows.slice(-1);
@@ -34,6 +34,7 @@ module.exports = {
       localStorage.setItem(key, JSON.stringify([turn]));
       window.initialRows = await window.__demoInvoke("read_blocks", {sid,limit:200});
       window.traceBlocks = [];
+      window.fullReads = 0;
     });
     await page.getByTestId("console-mode-toggle").click();
     const cards = page.getByTestId("stream-turn-card");
@@ -55,10 +56,13 @@ module.exports = {
     const alt = enable => page.evaluate(on => window.output("ALT", on ? "\x1b[?1049h" : "\x1b[?1049l"), enable);
     await alt(true);
     await page.getByTestId("stream-running-bar").waitFor({state:"hidden"});
+    const reads = await page.evaluate(() => window.fullReads);
     await page.evaluate(() => window.output("ALT_FRAME"));
-    await page.waitForTimeout(200);
+    await page.waitForTimeout(1750);
+    ck.eq("全屏 TUI 暂停历史读取", await page.evaluate(() => window.fullReads), reads);
     ck.eq("备用屏不触发增量读取", await page.evaluate(() => window.traceBlocks.length), 2);
     await alt(false);
+    await page.waitForFunction(prev => window.fullReads > prev, reads, {timeout:1000});
     await page.getByTestId("stream-running-bar").waitFor();
     await page.evaluate(() => {
       window.holdTail = true;

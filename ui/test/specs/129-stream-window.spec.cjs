@@ -29,6 +29,26 @@ module.exports = {
       return el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
     }, null, { timeout: 3000 });
     ck.check("占位行展开后仍贴底", await feed.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight <= 1));
+    await feed.evaluate(el => { el.scrollTop = 0; });
+    await page.locator(".sc-scroll-bottom").waitFor({timeout: 3000});
+    const composer = page.getByTestId("stream-composer-input");
+    await composer.fill("echo FOLLOW_ME");
+    await composer.press("Enter");
+    await page.evaluate(() => {
+      const key = "ui.v2.blocksExtra:s-demo-0001";
+      const turns = JSON.parse(localStorage.getItem(key));
+      turns.push({ ...turns[0], command: "echo FOLLOW_ME", output: "FOLLOW_ME", start: new Date().toISOString() });
+      localStorage.setItem(key, JSON.stringify(turns));
+      window.__t_terms.get("s-demo-0001").write("\x1b]133;D;0\x07");
+    });
+    await cards.last().filter({ hasText: "FOLLOW_ME" }).waitFor({timeout: 4000});
+    ck.check("提交命令后恢复贴底", await feed.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight <= 1));
+    await feed.evaluate(el => { el.scrollTop = 0; });
+    await page.locator(".sc-scroll-bottom").waitFor({timeout: 3000});
+    const rerun = cards.filter({ hasText: "df -h" }).first();
+    await rerun.hover({ timeout: 3000 });
+    await rerun.getByRole("button", { name: "重新执行该命令" }).click({ timeout: 3000 });
+    ck.check("重新执行也恢复贴底", await feed.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight <= 1));
     const alternate = enable => page.evaluate(on => new Promise(resolve => {
       window.__t_terms.get("s-demo-0001").write(on ? "\x1b[?1049h" : "\x1b[?1049l", resolve);
     }), enable);

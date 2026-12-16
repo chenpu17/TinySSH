@@ -10,7 +10,7 @@
   max-height: calc(100vh - 80px); overflow: auto;
 }
 .cd-head { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
-.cd-grid { display: grid; grid-template-columns: 68px 1fr; gap: 5px 10px; font-size: calc(12px * var(--ui-font-scale)); align-items: baseline; }
+.cd-grid { display: grid; grid-template-columns: minmax(68px, max-content) minmax(0, 1fr); gap: 5px 10px; font-size: calc(12px * var(--ui-font-scale)); align-items: baseline; }
 .cd-k { color: var(--text-sub); }
 .cd-v { color: var(--text); min-width: 0; overflow-wrap: anywhere; }
 .cd-fp { font-family: var(--mono); font-size: calc(11px * var(--ui-font-scale)); }
@@ -471,7 +471,7 @@ button.sftp-crumb:not(:disabled):hover { text-decoration: underline; background:
 .fwd-form select { flex: 1; width: auto; min-width: 0; }
 .fwd-form input { min-width: 0; }
 /* 原生 select 比 input 高 1px（视觉复验 R3）：统一盒高对齐 */
-.fwd-form select, .fwd-form input { height: 28px; box-sizing: border-box; }
+.fwd-form select, .fwd-form input { min-height: 28px; padding-block: 4px; box-sizing: border-box; }
 .fwd-row { margin-top: 6px; }
 /* 路线按空格自然折行（典型路由落在箭头后），不做尾省略：默认 384px 面板里路线可用宽
    198px，而「127.0.0.1:8080 → example.internal:80」整条要 303px——旧的「单行 + 尾省略」
@@ -920,3 +920,36 @@ button.wr-row:not(:disabled):hover { border-color: var(--accent-line); backgroun
 }
 @keyframes attach-hint-fade { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
 
+
+.welcome-resume:not(:has(.wr-row)), .wr-choices:empty { display: none; }
+.welcome-resume { margin: 4px 0 12px; }
+.welcome-resume .welcome-recents { margin: 4px 0 0; min-width: 0; }
+.wr-choices { display: flex; gap: 6px; flex-wrap: wrap; }
+.wr-choices .welcome-recents { flex: 1 1 195px; }
+.wr-choices .wr-row { flex-wrap: wrap; }
+.wr-choices .wr-go { display: none; }
+.wr-choices .wr-addr { flex-basis: 100%; text-align: left; }
+.wr-more.ghost { align-self: center; font-size: calc(12px * var(--ui-font-scale)); color: var(--accent-text); }
+.toast-quick { pointer-events: auto; white-space: nowrap; }
+.toast:has(.toast-quick) { flex-wrap: wrap; gap: 6px; }
+[data-environment="prod"] { --env-color: var(--danger); }
+[data-environment="stage"] { --env-color: var(--warn); }
+.host-card[data-environment] .host-symbol, .host-tag[data-environment],
+.broadcast-pop [data-environment] strong, .bp-confirm { color: var(--env-color); }
+.host-card[data-environment] .host-symbol { outline: 1px solid var(--env-color); }
+.bp-confirm { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px; }
+.bp-confirm span { flex: 1 1 120px; }
+.archive-card summary { cursor: pointer; font-weight: 550; }
+.archive-body { display: grid; gap: 9px; padding-top: 10px; overflow-wrap: anywhere; font-size: calc(12px * var(--ui-font-scale)); }
+.archive-body :is(select,input) { width: 100%; min-width: 0; }
+.archive-body [data-testid="archive-preview"] { max-height: 22vh; overflow: auto; line-height: 1.65; }
+.clip-image.text-preview { width: min(760px,88vw); }
+.text-preview pre { padding: 12px; background: var(--bg); max-height: 48vh; overflow: auto; user-select: text; tab-size: 4; }
+.edit-status { position: fixed; bottom: 36px; right: 16px; max-width: min(90vw,420px); display: grid; gap: 4px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px;
+  overflow-wrap: anywhere; z-index: 48; font-size: calc(12px * var(--ui-font-scale)); box-shadow: 0 8px 32px #0002; }
+.edit-status small { user-select: text; }
+.edit-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.fwd-preset { overflow-wrap: anywhere; font-size: calc(12px * var(--ui-font-scale)); }
+.fwd-preset .row { flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.fwd-preset label { flex: 1 0 auto; }

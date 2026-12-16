@@ -1,0 +1,60 @@
+import type { Host, RemoteSessionRef } from "../adapter/wire";
+import { IconChevronRight, IconPersistent, IconTerminal } from "../icons";
+import { t } from "../i18n";
+import { remoteKey } from "../workspace/persistent";
+import { endpointText } from "../workspace/identity";
+import { sessionSummary, viewedAgo, type HistoryMap } from "../workspace/session-history";
+import { HostSymbol } from "./host-symbol";
+import { SessionSymbol } from "./session-symbol";
+
+interface Props {
+  host: Host;
+  rows: RemoteSessionRef[];
+  history: HistoryMap;
+  attaching: ReadonlySet<string>;
+  connecting: boolean;
+  preferred: boolean;
+  connect: (mode: "direct" | "persistent") => void;
+  resume: (row: RemoteSessionRef) => void;
+}
+
+export function HostStart({host, rows, history, attaching, connecting, preferred, connect, resume}: Props) {
+  const local = host.id === "local";
+  const choices = local ? ["direct"] as const : preferred ? ["persistent","direct"] as const : ["direct","persistent"] as const;
+  return <section className="host-empty" data-testid="host-empty">
+    <div className="hs-content">
+      <header>
+        <HostSymbol id={host.id} local={local}/>
+        <div><strong>{host.name}</strong><bdi className="mono">{local ? host.username : endpointText(host)}</bdi></div>
+      </header>
+      <div className="hs-options">
+        {choices.map((mode,i) => {
+          const keep = mode === "persistent";
+          return <button type="button" key={mode} disabled={connecting}
+            className="ghost hs-option" data-testid={i===0?"host-empty-connect":"host-empty-alternative"}
+            data-mode={mode} onClick={()=>connect(mode)}>
+            {keep ? <IconPersistent size={19}/> : <IconTerminal size={19}/>}
+            <span><b>{connecting ? t("连接中…") : local ? t("本地终端") : keep ? t("新建持久会话") : t("新建普通 SSH")}</b>
+              {!local && <small>{keep ? preferred ? t("断线后任务继续运行") : t("先连接并检查助手，确认后才安装") : t("直接进入终端，断线后任务可能结束")}</small>}
+            </span>
+            <IconChevronRight size={14}/>
+          </button>;
+        })}
+      </div>
+      {rows.length>0 && <div className="hs-recent">
+        <h3>{t("继续上次工作")}</h3>
+        {rows.map(row => {
+          const { name, tool, viewed } = sessionSummary(row, host.name, history);
+          const busy = attaching.has(remoteKey(row));
+          return <button key={remoteKey(row)} className="ghost host-resume" disabled={busy || connecting}
+            title={[name, tool && t("最近使用过 {0}", tool), viewed && t("上次查看 {0}", new Date(viewed).toLocaleString())].filter(Boolean).join(" · ")}
+            onClick={()=>resume(row)}>
+            <SessionSymbol name={name} tool={tool}/><span>{name}</span>
+            {viewed && <time>{viewedAgo(viewed,Date.now())}</time>}
+            <small>{busy ? t("接回中…") : t("接回")}</small>
+          </button>;
+        })}
+      </div>}
+    </div>
+  </section>;
+}

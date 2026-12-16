@@ -29,7 +29,14 @@
   padding-inline-start: 14px;
 }
 .desktop-workspace .tb-left { margin-right: 6px; gap: 8px; }
-.desktop-workspace .ver-tag { display: none; }
+.desktop-workspace .ver-tag {
+  color: var(--text-sub); font-size: clamp(10px, var(--type-caption), 12px);
+  margin-left: -3px; line-height: 1.25; font-variant-numeric: tabular-nums;
+}
+@media (max-width: 1100px) {
+  .desktop-workspace .tb-left { margin-right: 0; gap: 6px; }
+  .desktop-workspace .ver-tag { margin-left: 0; font-size: 10px; }
+}
 .desktop-workspace :is(.app-symbol, .welcome-mark) {
   background: var(--accent); color: var(--on-accent);
 }
@@ -67,8 +74,13 @@
 .desktop-workspace .tabbar-row .session-toolbar + .rb-rail { margin-left: 0; }
 :root:not([data-density="compact"]) .desktop-workspace .tab:not(.tab-collapsed) { min-width: 112px; height: 32px; }
 .desktop-workspace .tab > .host-symbol { pointer-events: none; }
-.desktop-workspace .tab:has(.host-symbol) .tab-dot { order: 1; width: 6px; height: 6px; }
-.desktop-workspace .tab:has(.host-symbol) .tab-x { order: 2; }
+.desktop-workspace .tab > .session-symbol {
+  pointer-events: none; width: 16px; height: 16px; background: transparent;
+}
+.desktop-workspace .tm-right .tm-main .session-symbol { grid-row: 1 / 3; }
+.desktop-workspace .tm-agent { color: var(--text-sub); font-weight: normal; }
+.desktop-workspace .tab:has(.host-symbol, .session-symbol) .tab-dot { order: 1; width: 6px; height: 6px; }
+.desktop-workspace .tab:has(.host-symbol, .session-symbol) .tab-x { order: 2; }
 @media (max-width: 1100px) {
   .desktop-workspace .tab > .host-symbol { display: none; }
 }
@@ -105,14 +117,25 @@
 .desktop-workspace .st-ident .st-title,
 .desktop-workspace .st-ident:has(.st-state.ok),
 .desktop-workspace .st-path,
-.desktop-workspace .st-mode-toggle > span,
 .desktop-workspace .st-more > span { display: none; }
 .desktop-workspace .st-more > svg { display: block; }
-.desktop-workspace .session-toolbar .st-more,
-.desktop-workspace .session-toolbar .st-mode-toggle {
+.desktop-workspace .session-toolbar .st-more {
   width: 28px;
   padding: 0;
   justify-content: center;
+}
+.desktop-workspace .session-toolbar .st-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px;
+  min-height: 28px;
+  white-space: nowrap;
+  font-size: var(--type-control);
+}
+@media (max-width: 959px) {
+  .desktop-workspace .session-toolbar .st-mode-toggle > span { display: none; }
+  .desktop-workspace .session-toolbar .st-mode-toggle { width: 28px; padding: 0; justify-content: center; }
 }
 .desktop-workspace .st-modes {
   position: relative;
@@ -158,7 +181,7 @@
 .desktop-workspace .hostbar { border: none; background: transparent; }
 .desktop-workspace .hb-top { padding: 10px 12px; }
 .desktop-workspace .hb-search { border-radius: var(--radius-control); min-height: 34px; background: var(--quiet); }
-.desktop-workspace .hb-search input { font-size: var(--type-label); }
+.desktop-workspace .hb-search input { font-size: var(--type-label); box-shadow: none; }
 .host-layout {
   display: grid; grid-template-columns: 1fr 1fr; flex: none; margin: 0 12px 8px;
   background: var(--quiet); border-radius: var(--radius-control); padding: 3px; gap: 2px;
@@ -232,6 +255,7 @@
 .desktop-workspace .host-card .auth-tag.live-tag { background: transparent; border: 0; padding: 0; }
 .desktop-workspace .live-tag .single-count { display: none; }
 .desktop-workspace .host-card .auth-tag.live-tag.on { color: var(--ok); }
+.desktop-workspace .host-card .host-needs-password { color: var(--warn); flex-shrink: 0; }
 .desktop-workspace .host-card[aria-current=true] { background: var(--select); }
 .desktop-workspace .host-card[aria-current=true] .host-name { color: var(--text); }
 .desktop-workspace .host-card[aria-current=true] .host-symbol { background: color-mix(in srgb, var(--tone) 17%, transparent); }
@@ -597,7 +621,7 @@ body:not(.split-dragging) .desktop-workspace .pane-div:not(:hover,:focus-visible
 .desktop-workspace .settings-head { padding: 14px 18px 14px 22px; border-color: var(--edge); }
 .desktop-workspace .settings-pane { background: var(--bg); padding-inline: 26px; }
 .desktop-workspace .settings-nav { padding: 14px 10px; gap: 5px; border-color: var(--edge); }
-.desktop-workspace .settings-nav button { border-radius: 6px; padding: 9px 10px; }
+.desktop-workspace .settings-nav button { border-radius: 6px; padding: 9px 10px; white-space: normal; overflow-wrap: anywhere; }
 .desktop-workspace .set-card { padding-block: 21px; }
 .desktop-workspace .set-card + .set-card { border-color: var(--edge); }
 .desktop-workspace .settings-pane .ts-themes.cols3 { gap: 4px 8px; }
@@ -703,3 +727,72 @@ body:not(.split-dragging) .desktop-workspace .pane-div:not(:hover,:focus-visible
   font-size: var(--type-control); line-height: 1.5; color: var(--text); overflow-wrap: anywhere;
 }
 .tool-hint kbd { padding: 0; border: 0; background: none; box-shadow: none; font: inherit; color: var(--text-sub); }
+
+/* 后台工具的未读提示与连接状态点相互独立，查看后即清。 */
+:is(.tab, .hp-session)[data-notice] { --notice: var(--warn-text); }
+:is(.tab, .hp-session)[data-notice="exit"] { --notice: var(--accent-text); }
+:is(.tab, .hp-session)[data-notice="failed"] { --notice: var(--danger); }
+.desktop-workspace .tab[data-notice] .tab-label { color: var(--notice); }
+.tab[data-notice] .tab-label::before {
+  content: "◆"; font-size: .67em; margin-inline-end: 5px; vertical-align: .12em;
+}
+.tab[data-notice="exit"] .tab-label::before { content: "✓"; font-size: .9em; }
+.tab[data-notice="failed"] .tab-label::before { content: "!"; font-size: 1em; }
+.host-persistent .hp-session[data-notice] .hp-state { color: var(--notice); }
+.host-empty button.host-resume {
+  display: flex; align-items: center; gap: 10px; width: min(320px, 100%);
+  padding: 8px 12px; border: 1px solid var(--edge); border-radius: 8px;
+  background: var(--panel); color: var(--text); font-size: var(--type-label);
+}
+.host-empty button.host-resume:hover { background: var(--panel2); border-color: var(--accent-line); }
+.host-resume > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-resume small { margin-inline-start: auto; color: var(--accent-text); flex: none; }
+
+.hb-attention.ghost, .attention-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 10px; font-size: calc(12px * var(--ui-font-scale));
+}
+.hb-attention.ghost {
+  margin: 4px 10px; color: var(--accent-text); background: var(--accent-soft);
+  border-radius: 8px; flex-shrink: 0;
+}
+.hb-attention.ghost strong { font-variant-numeric: tabular-nums; }
+
+/* 主机起始页。操作始终在最近记录上方，可在窄窗内纵向滚动。 */
+.hs-content { width: min(414px, 100%); text-align: start; }
+.hs-content header { display: flex; align-items: center; gap: 14px; margin: 0 4px 24px; }
+.hs-content header > div { min-width: 0; }
+.hs-content header bdi { display: block; margin: 4px 0 0; }
+.hs-options { border: 1px solid var(--border); border-radius: 14px; background: var(--panel); overflow: hidden; }
+.hs-options button.hs-option {
+  width: 100%; display: flex; align-items: center; gap: 14px; padding: 15px 17px;
+  border: 0; min-height: 54px; border-radius: 0; text-align: start; color: var(--text);
+  white-space: normal; transition: background-color .13s ease;
+}
+.hs-options button.hs-option + button { border-top: 1px solid var(--edge); }
+.hs-options button.hs-option:hover { background: var(--panel2); }
+.hs-option:focus-visible { outline-offset: -3px; }
+.hs-option span { display: grid; gap: 4px; flex: 1; }
+.hs-option b { font-size: var(--type-label); font-weight: 560; }
+.hs-option small, .hs-recent time, .hs-recent h3 { color: var(--text-sub); font-size: var(--type-caption); font-weight: 450; }
+.hs-option .ico:first-child { color: var(--accent-text); }
+.hs-option .ico:last-child { color: var(--dim); }
+.hs-recent h3 { margin: 24px 8px 6px; }
+.hs-recent time { white-space: nowrap; }
+.host-empty .hs-recent button.host-resume { width: 100%; border-color: transparent; background: transparent; }
+.hs-recent .host-resume > span:nth-child(2) { flex: 1; text-align: start; }
+.hs-recent button.host-resume:hover { background: var(--panel2); }
+@media (prefers-reduced-motion: reduce) { .hs-options button.hs-option { transition: none; } }
+.hs-content header .host-symbol { display: inline-grid; place-items: center; flex: none; color: var(--accent-text); background: var(--quiet); }
+.hs-content header .host-symbol svg { width: 21px; height: 21px; }
+.desktop-workspace .sc-context .sc-find-toggle + button.ghost { margin-left: 0; }
+.desktop-workspace .sc-context .sc-find-toggle[aria-expanded=true] { color: var(--accent-text); background: var(--quiet); }
+.sc-find {
+  width: min(calc(100% - 2 * var(--reading-pad)), var(--reading-width)); align-self: center;
+  display: flex; gap: 8px; padding: 4px 6px; margin-top: 6px; align-items: center;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px; font-size: var(--type-control);
+}
+.sc-find input { flex: 1; min-width: 0; background: transparent; border: none; box-shadow: none; }
+.sc-find span { color: var(--text-sub); font-size: var(--type-caption); }
+.sc-find button.ghost { display: inline-flex; align-items: center; padding: 5px 7px; font-size: inherit; white-space: nowrap; }
+.sc-find button[aria-pressed=true] { color: var(--danger); background: var(--quiet); outline: 1px solid currentColor; }

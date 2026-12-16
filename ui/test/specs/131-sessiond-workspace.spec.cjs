@@ -5,7 +5,19 @@ module.exports = {
     const tab = name => page.locator(".tab").filter({ hasText: name }).first();
     await tab("prod-1").click();
     ck.check("默认没有 tmux 快接", !await id("tmux-quick").count());
-    await id("persistent-enable-btn").click();
+    await page.setViewportSize({width: 1307, height: 780});
+    const entry = id("persistent-enable-btn");
+    ck.check("桌面 SSH 标签明示持久会话", await entry.locator("span").isVisible());
+    ck.check("持久会话位于模式选择与搜索之间", await entry.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return el.parentElement.querySelector(".st-modes").getBoundingClientRect().right <= rect.left &&
+        rect.right <= el.parentElement.querySelector('button[aria-label="搜索终端内容"]').getBoundingClientRect().left;
+    }));
+    await page.setViewportSize({width: 960, height: 600});
+    ck.check("小窗入口仍可点击", await entry.isVisible() && await entry.getAttribute("aria-label") === "持久会话");
+    await entry.click();
+    await id("persistent-name").waitFor();
+    await page.setViewportSize({width: 1307, height: 780});
     await id("persistent-name").fill("training");
     await page.locator(".pi-actions .sc-send-btn").click();
     const active = page.locator(".tab-active").filter({ hasText: "training" });

@@ -1,10 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { RemoteSessionRef, SessionInfo } from "../adapter/wire";
 import { t } from "../i18n";
-import { IconChevronDown, IconChevronRight, IconPersistent, IconPlus, IconTerminal } from "../icons";
+import { IconChevronDown, IconChevronRight, IconPlus } from "../icons";
 import { localForRemote, remoteKey } from "../workspace/persistent";
+import { SessionSymbol } from "./session-symbol";
+import { noticeText, type AgentNotice, sessionSummary, viewedAgo, type ActiveAgents, type HistoryMap } from "../workspace/session-history";
 
-export function HostPersistent({ rows, sessions, current, names, pending, onOpen, onDirect, selected }: {
+export function HostPersistent({ notices, activeAgents, history, host, rows, sessions, current, names, pending, onOpen, onDirect, selected }: {
+  host: string;
+  history: HistoryMap;
+  activeAgents: ActiveAgents;
+  notices: ReadonlyMap<string, AgentNotice>;
   rows: RemoteSessionRef[];
   sessions: SessionInfo[];
   current: string | null;
@@ -16,7 +22,14 @@ export function HostPersistent({ rows, sessions, current, names, pending, onOpen
 }) {
   const [expanded, setExpanded] = useState<boolean>();
   const open = expanded ?? selected;
+  const [, refreshTime] = useState(0);
+  useEffect(() => {
+    if (!open || !rows.length) return;
+    const timer = window.setInterval(() => refreshTime(tick => tick + 1), 60000);
+    return () => window.clearInterval(timer);
+  }, [open, rows.length]);
   if (!rows.length && !onDirect) return null;
+  const now = Date.now();
   return (
     <div className="host-persistent">
       {rows.length > 0 && <>
@@ -28,16 +41,27 @@ export function HostPersistent({ rows, sessions, current, names, pending, onOpen
         {open && rows.map(row => {
           const local = localForRemote(sessions, row);
           const active = local?.id === current;
-          const name = local && names[local.id] || row.name;
+          const info = local && activeAgents.get(local.id);
+          const notice = local && notices.get(local.id);
+          const agent = info?.name;
+          const { name, viewed, tool } = sessionSummary(row, host, history, local && names[local.id], (info ?? notice)?.project);
+          const ago = active ? "" : viewedAgo(viewed, now);
+          const state = local?.persistent_read_only ? t("只读") : local?.state === "Disconnected" ? t("已断开")
+            : notice ? noticeText(notice) : active ? t("当前会话") : local ? t("已打开") : "";
           const busy = pending.has(remoteKey(row));
           const action = busy ? t("接回中…") : local ? t("切换到标签") : t("接回");
-          return <button type="button" key={remoteKey(row)} className="ghost hp-session"
-            aria-current={active || undefined} aria-label={action + " · " + name}
-            title={[name, name !== row.name && row.name, row.session_id.slice(0, 8), action].filter(Boolean).join(" · ")}
+          return <button type="button" key={remoteKey(row)} className="ghost hp-session" data-notice={notice?.kind}
+            aria-current={active || undefined} aria-label={[action, name, state, agent && t("{0} 运行中", agent), ago].filter(Boolean).join(" · ")}
+            title={[name, info?.project, notice && noticeText(notice), name !== row.name && row.name, row.session_id.slice(0, 8), agent ? t("{0} 运行中", agent) : tool && t("最近使用过 {0}", tool), viewed && t("上次查看 {0}", new Date(viewed).toLocaleString()), action].filter(Boolean).join(" · ")}
             disabled={busy} data-testid="host-persistent-session" onClick={() => onOpen(row)}>
-            {local ? <IconTerminal size={14} /> : <IconPersistent size={14} />}
-            <bdi>{name}</bdi>
-            {(!local || local.persistent_read_only) && <small>{local ? t("只读") : action}</small>}
+            <SessionSymbol name={agent || name} tool={tool} />
+            <span className="hp-info">
+              <bdi>{name}</bdi>
+              <span className="hp-meta">
+                <span className="hp-state">{state || action}</span>
+                {agent && !name.includes(agent) ? <span className="hp-agent">{agent}</span> : ago && viewed && <time dateTime={new Date(viewed).toISOString()}>{ago}</time>}
+              </span>
+            </span>
           </button>;
         })}
       </>}

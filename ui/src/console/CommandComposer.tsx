@@ -244,7 +244,7 @@ export function CommandComposer({
           key={runningStartedAt}
           ref={liveCaptureRef}
           className="sc-live-input"
-          data-testid="stream-live-input"
+          data-testid="stream-live-input" data-turn={runningStartedAt ?? undefined}
           disabled={!connected || inert}
           aria-label={t("命令运行中，键盘输入直通远端 PTY")}
           rows={1} spellCheck={false} autoComplete="off" autoCorrect="off" autoCapitalize="off"

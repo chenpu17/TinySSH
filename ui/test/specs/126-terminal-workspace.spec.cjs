@@ -8,6 +8,19 @@ module.exports = {
     const active = await tab.getAttribute("data-sid");
     await page.getByTestId("console-mode-toggle").click();
     await page.getByTestId("stream-composer-input").waitFor();
+    await page.waitForTimeout(250);
+    ck.check("空闲流式视图不轮询历史", await page.evaluate(async () => {
+      const read = Storage.prototype.getItem;
+      let polls = 0;
+      Storage.prototype.getItem = function(key) {
+        if (key.startsWith("ui.v2.blocksExtra:")) polls++;
+        return read.call(this, key);
+      };
+      try {
+        await new Promise(resolve => setTimeout(resolve, 1750));
+        return polls === 0;
+      } finally { Storage.prototype.getItem = read; }
+    }));
     await page.locator('.session-toolbar button[title^="分屏"]').click();
     await page.getByTestId("split-dir-lr").click();
     await page.locator(".split-menu .sm-item").filter({ hasText: "staging-1" }).click();

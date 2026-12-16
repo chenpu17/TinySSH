@@ -6,13 +6,15 @@ import { IconSearch, IconX } from "../icons";
 import { clampIntoView } from "./ctx-menus";
 
 interface Props {
+  attentionOnly: boolean;
+  showAll: () => void;
   sessions: SessionInfo[];
   identity: (s: SessionInfo) => string;
   rows: (sessions: SessionInfo[], filtered: boolean) => ReactNode;
   onDismiss: () => void;
 }
 
-export function SessionPicker({ sessions, identity, rows, onDismiss }: Props) {
+export function SessionPicker({ attentionOnly, showAll, sessions, identity, rows, onDismiss }: Props) {
   const [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -38,7 +40,7 @@ export function SessionPicker({ sessions, identity, rows, onDismiss }: Props) {
   }, [query]);
   const clear = () => { setQuery(""); input.current?.focus(); };
   return (
-    <div className="tools-menu tm-right session-picker" role="dialog" aria-label={t("所有标签")} ref={menu}
+    <div className="tools-menu tm-right session-picker" role="dialog" aria-label={attentionOnly ? t("等待关注") : t("所有标签")} ref={menu}
       onKeyDown={e => {
         if (isImeComposing(e) || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
         if (e.key === "Escape") {
@@ -62,16 +64,19 @@ export function SessionPicker({ sessions, identity, rows, onDismiss }: Props) {
           (buttons[next] ?? input.current)?.focus();
         }
       }}>
+      {attentionOnly && <div className="attention-head"><strong>{t("等待关注")}</strong>
+        <button className="ghost" onClick={() => { clear(); showAll(); }}>{t("全部会话")}</button>
+      </div>}
       <div className="session-filter">
         <IconSearch size={15} />
         <input autoFocus ref={input} data-testid="session-filter" aria-label={t("筛选会话")}
-          spellCheck={false} autoComplete="off" placeholder={t("搜索会话、主机或地址")}
+          spellCheck={false} autoComplete="off" placeholder={t("搜索会话、主机、地址或工具")}
           value={query} onChange={e => setQuery(e.target.value)} />
         <span className="dim" aria-live="polite">{matches.length}</span>
         {query && <button className="ghost icon-btn" type="button" data-tool-hint=""
           aria-label={t("清空搜索")} onClick={clear}><IconX size={14} /></button>}
       </div>
-      <div role="menu" aria-label={t("所有标签")} className="session-results" ref={results}>
+      <div role="menu" aria-label={attentionOnly ? t("等待关注") : t("所有标签")} className="session-results" ref={results}>
         {matches.length ? rows(matches, words.length > 0) :
           <div className="dim session-no-match" role="status">{t("没有匹配的会话")}</div>}
       </div>

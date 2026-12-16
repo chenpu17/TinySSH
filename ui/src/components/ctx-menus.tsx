@@ -76,6 +76,7 @@ export interface CtxMenusProps {
   setHostMenu: (v: { x: number; y: number; hostId: string } | null) => void;
   recentMenu: { x: number; y: number; hostId: string } | null;
   setRecentMenu: (v: { x: number; y: number; hostId: string } | null) => void;
+  openHere: (s: SessionInfo, h: Host, split: boolean) => void;
   createSession: (h: Host, intoSplit?: boolean) => void;
   toggleFavorite: (id: string, fav: boolean) => Promise<void>;
   // 本地终端一等公民轮：本机右键「用指定 shell 新开」（探测清单 + 回调）
@@ -122,7 +123,7 @@ export function CtxMenus({
   tabMenu, setTabMenu, exitSplit, stopRetry, reconnectSession, setRenaming,
   sessionCollapsed, setSessionCollapsed,
   toggleSessionLog, openSessionLogFolder, openSessionDetail, requestCloseSession,
-  hostMenu, setHostMenu, recentMenu, setRecentMenu, createSession, toggleFavorite,
+  hostMenu, setHostMenu, recentMenu, setRecentMenu, openHere, createSession, toggleFavorite,
   localShells, onLocalShell,
   setEditingHost, setPrefillEntry, setShowImport, setShowAddHost, setRecentHidden, setConfirm,
   termMenu, setTermMenu, termsRef, paneTermsRef, closeTmuxPane, paneLayoutCustom, resetPaneLayout,
@@ -308,6 +309,12 @@ export function CtxMenus({
                     onClick={() => { close(); createSession(menuHost, true); }}
                   >{t("分屏：复制标签页到{0}侧（新会话）", side)}</button>
                 ) : null}
+                {menuHost && s.id === sid && s.state === "Connected" && !menuHost.startup_command && <>
+                  <button className="sm-item" role="menuitem" data-testid="tab-here"
+                    onClick={() => { close(); openHere(s, menuHost, false); }}>{t("在当前目录新建标签")}</button>
+                  {!splitPanes && <button className="sm-item" role="menuitem" data-testid="split-here"
+                    onClick={() => { close(); openHere(s, menuHost, true); }}>{t("在当前目录分屏")}</button>}
+                </>}
                 {autoReconn?.sid === s.id ? (
                   <button className="sm-item" role="menuitem"
                     onClick={() => { close(); void stopRetry(s); }}

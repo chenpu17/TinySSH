@@ -35,6 +35,7 @@ module.exports = {
     const tbDisplay = await page.locator(".tabbar-row > .tabbar").evaluate((el) => getComputedStyle(el).display);
     ck.eq("移动端：标签按钮行让位", tbDisplay, "none");
     ck.eq("移动端：切换器出现", await page.locator('[data-testid="m-tabswitch"]').count(), 1);
+    ck.eq("移动端只提供经典终端", await page.getByTestId("console-mode-toggle").count(), 0);
     const label0 = (await page.locator('[data-testid="m-tabswitch"] .tab-label').innerText()).trim();
     ck.check("切换器显示当前会话名", label0.length > 0, label0);
     ck.eq("桌面「标签列表」入口在移动端让位（与切换器重复）",
