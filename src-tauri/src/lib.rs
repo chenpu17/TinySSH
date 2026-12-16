@@ -154,6 +154,11 @@ pub fn run() {
                 Ok(None) => serde_json::json!({"missing":true}),
                 Err(_) => serde_json::json!({"failed":true}),
             })
+        } else if !tinyssh_vault::desktop::beta_channel()
+            && std::env::var_os("TINYSSH_DB").is_none()
+            && dirs_or_home().join(".tinyssh-beta/tinyssh.db").is_file()
+        {
+            Some(serde_json::json!({"beta_available":true}))
         } else {
             None
         };
@@ -703,7 +708,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            list_hosts, remote_editor, connection_archive, upsert_host, delete_host, create_identity, identity_public_key, list_identities, upload_clipboard_png, remove_clipboard_png, delete_identity,
+            list_hosts, remote_editor, connection_archive, reconcile_beta, upsert_host, delete_host, create_identity, identity_public_key, list_identities, upload_clipboard_png, remove_clipboard_png, delete_identity,
             ssh_config_preview, ssh_config_import,
             list_sessions, session_detail, create_session, begin_connection, begin_connection_draft, connection_status, cancel_connection, set_session_logging, session_log_path, set_tab_name, set_view_id,
             close_session, reconnect_session, stop_auto_reconnect, tmux_probe, tmux_wall_snapshot, tmux_wall_input, tmux_wall_fit, tmux_wall_fit_restore, tmux_session_create, tmux_restore,

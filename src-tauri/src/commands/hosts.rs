@@ -140,3 +140,34 @@ pub(crate) async fn connection_archive(
         .map_err(WireError::from)
     }
 }
+
+/// 路径固定，预发布版、自定义库和移动端都不能反向导入。
+#[tauri::command]
+pub(crate) async fn reconcile_beta(
+    state: ApiState<'_>,
+    token: Option<String>,
+    selected: Vec<String>,
+) -> CmdResult<serde_json::Value> {
+    #[cfg(feature = "mobile")]
+    {
+        let _ = (state, token, selected);
+        Err(Error::InvalidInput("仅支持桌面正式版".into()).into())
+    }
+    #[cfg(not(feature = "mobile"))]
+    {
+        if tinyssh_vault::desktop::beta_channel() || std::env::var_os("TINYSSH_DB").is_some() {
+            return Err(Error::InvalidInput("仅支持桌面正式版默认库".into()).into());
+        }
+        let api = state.api.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value> {
+            Ok(serde_json::json!(api.reconcile_beta(
+                &crate::dirs_or_home(),
+                token.as_deref(),
+                &selected
+            )?))
+        })
+        .await
+        .map_err(|e| Error::Io(e.to_string()))?
+        .map_err(WireError::from)
+    }
+}

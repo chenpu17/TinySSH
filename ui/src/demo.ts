@@ -2673,10 +2673,26 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     case "keepalive_sync":
       return null;
     // 版本号轮：演示域无编译产物，回 null（关于卡略去「编译于」段）
+    case "reconcile_beta": {
+      if (new URLSearchParams(location.search).get("betaSync") !== "available") throw new Error("仅支持桌面正式版默认库");
+      const items = [
+        { id:"key:k", label:"dev · ed25519 · SHA256:example", action:"add" },
+        { id:"host:h", label:"build · dev@build:22", action:"add", requires:["key:k"] },
+        { id:"host:c", label:"test · dev@test:22", current:"staging · dev@test:22", action:"update", conflict:true },
+        { id:"host:d", label:"old · ops@old:22", action:"delete" },
+        { id:"host:p", label:"prod · SHA256:changed", current:"prod · SHA256:trusted", action:"update", blocked:true, conflict:true },
+      ].map(item => ({requires:[], blocked:false, conflict:false, current:null, ...item}));
+      const selected = Array.isArray(args?.selected) ? args.selected : [];
+      if (args?.token != null && (args.token !== "preview" || !selected.length ||
+        selected.some((id:string) => !items.some(i => i.id === id && !i.blocked && i.requires.every(k => selected.includes(k))))))
+        throw new Error("请选择有效的变更及其依赖项");
+      return {items, token:"preview", backup: null};
+    }
     case "beta_sync_status": {
       const scenario = new URLSearchParams(location.search).get("betaSync");
       if (scenario === "failed") return { failed: true };
       if (scenario === "missing") return { missing: true };
+      if (scenario === "available") return { beta_available: true };
       if (scenario === "partial") return { added: 6, updated: 0, conflicts: 0, needs_password: 1 };
       if (scenario === "current") return { added: 0, updated: 0, conflicts: 0, needs_password: 0 };
       return null;

@@ -4511,11 +4511,16 @@ export default function App() {
   }, []);
   // 启动只读摘要。即使没有变更也说明同步方向，异常与待补密码保留到手动关闭。
   useEffect(() => {
-    if (!APP_VERSION.includes("-") || isMobilePlatform()) return;
+    if (isMobilePlatform()) return;
     let active = true;
     void invoke("beta_sync_status").then(report => {
       if (!active || !report) return;
-      if ("failed" in report) {
+      if ("beta_available" in report) {
+        if (!localStorage.getItem("tinyssh.betaMigration.seen")) {
+          pushToast("info", t("发现 Beta 主机库。退出 Beta 后，可在设置 → 凭据中预览并选择要导入的变更。"), undefined, 10000);
+          localStorage.setItem("tinyssh.betaMigration.seen", "1");
+        }
+      } else if ("failed" in report) {
         pushToast("err", t("正式版主机同步失败，已保留 Beta 数据。请检查主密钥和数据库版本。"), undefined, 0);
       } else if ("missing" in report) {
         pushToast("info", t("未找到正式版主机库。Beta 启动时会自动检查并单向导入主机。"), undefined, 6500);

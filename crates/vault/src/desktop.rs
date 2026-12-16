@@ -1,5 +1,6 @@
 //! 桌面预发布通道：独立写库，启动时读取正式库的一致快照。
 pub mod portable;
+pub mod reconcile;
 use super::*;
 use rusqlite::{OpenFlags, OptionalExtension};
 use sha2::{Digest, Sha256};
@@ -105,6 +106,19 @@ fn write_row(db: &Connection, table: &str, cols: &str, json: &str) -> Result<()>
 }
 
 impl Vault {
+    fn source_key(&self, source: &Connection) -> Result<Zeroizing<[u8; 32]>> {
+        if std::env::var("TINYSSH_MASTER_KEY")
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+            && std::env::var("TINYSSH_MASTER_PASSPHRASE").is_ok_and(|p| !p.is_empty())
+        {
+            master_key_for_db_with(source, &KeyringStore)
+        } else {
+            Ok(self.master.clone())
+        }
+    }
+
     /// 只在默认桌面 Beta 库上调用。显式指定库的开发、测试、恢复流程不接触个人库。
     pub fn sync_stable(&self, path: &Path) -> Result<Option<SyncReport>> {
         if !path.try_exists().map_err(|_| conflict())? {
@@ -134,16 +148,7 @@ impl Vault {
             return Ok(Some(SyncReport::default()));
         }
         // 系统钥匙串和直接指定的密钥相同。口令派生时两库的随机盐各自独立。
-        let key = if std::env::var("TINYSSH_MASTER_KEY")
-            .unwrap_or_default()
-            .trim()
-            .is_empty()
-            && std::env::var("TINYSSH_MASTER_PASSPHRASE").is_ok_and(|p| !p.is_empty())
-        {
-            master_key_for_db_with(&source, &KeyringStore)?
-        } else {
-            self.master.clone()
-        };
+        let key = self.source_key(&source)?;
         let mut beta = self.conn.lock().unwrap();
         let tx = beta.transaction().map_err(db_err)?;
         // 口令覆盖有误时，不向已有 Beta 库写入由另一把主密钥加密的记录。
@@ -369,7 +374,7 @@ impl Vault {
 mod tests {
     use super::*;
 
-    fn vault(path: &Path) -> Vault {
+    pub(super) fn vault(path: &Path) -> Vault {
         let lock = VaultLock::acquire(path).unwrap();
         Vault {
             conn: Mutex::new(open(path).unwrap()),
@@ -378,7 +383,7 @@ mod tests {
         }
     }
 
-    fn host(id: &str, name: &str) -> HostDraft {
+    pub(super) fn host(id: &str, name: &str) -> HostDraft {
         HostDraft {
             id: Some(id.into()),
             name: name.into(),

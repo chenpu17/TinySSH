@@ -16,6 +16,13 @@ export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in
 /** Windows 隐藏窗口在前端主题状态就绪后显示；main 与 App 共用，防字符串漂移。 */
 export const APP_READY_EVENT = "tinyssh:app-ready";
 
+export interface BetaPreview {
+  items: { id: string; label: string; current: string | null; action: "add" | "update" | "delete";
+    conflict: boolean; blocked: boolean; requires: string[] }[];
+  token: string;
+  backup: string | null;
+}
+
 export interface WireChannel {
   onmessage?: (msg: unknown) => void;
 }
@@ -136,6 +143,7 @@ interface CmdArgs {
   // 监控面板轮：Ascend npu-smi 原文采样，同一人类专属直连通路
   read_npu_metrics: { sid: string };
   // 版本号轮：编译时间（build.rs 注入的编译期常量，关于卡可溯源）
+  reconcile_beta: { token?: string; selected: string[] };
   beta_sync_status: undefined;
   get_build_time: undefined;
   // 发布轮：版本检查 + 诊断包导出（src-tauri check_update / export_diagnostics）
@@ -272,7 +280,8 @@ interface CmdRet {
   read_host_metrics: string;
   read_npu_metrics: string;
   // 演示域无编译产物，回 null（关于卡略去「编译于」段）
-  beta_sync_status: { added: number; updated: number; conflicts: number; needs_password: number } | { failed: true } | { missing: true } | null;
+  reconcile_beta: BetaPreview;
+  beta_sync_status: { beta_available: true } | { added: number; updated: number; conflicts: number; needs_password: number } | { failed: true } | { missing: true } | null;
   get_build_time: string | null;
   // 发布轮：任何失败折算 hasUpdate=false + error（不误报、不抛 Err）
   check_update: wire.UpdateCheck;
