@@ -257,6 +257,21 @@ impl TmuxPane {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ClipboardReceipt {
+    pub generation: u64,
+    pub uid: u32,
+    pub size: u64,
+    pub issued: Instant,
+}
+
+impl ClipboardReceipt {
+    // UI 的撤回入口展示 12 秒，为上传后核对命令和 IPC 留出余量。
+    pub fn valid(&self) -> bool {
+        self.issued.elapsed() < Duration::from_secs(60)
+    }
+}
+
 pub struct SessionHandle {
     pub(crate) jump_chain: Vec<session_api::JumpIdentity>,
     pub id: SessionId,
@@ -286,8 +301,11 @@ pub struct SessionHandle {
     pub state: AsyncMutex<SessionState>,
     pub generation: AtomicU64,
     /// 连接关闭或重连后，旧的文件编辑及临时图片删除授权同时失效。
+    // 仅本地附件的关闭偏好。网络丢失及无确认的 close() 永远只分离。
+    pub(crate) end_on_close: AtomicBool,
+    pub(crate) retention_lock: tokio::sync::Mutex<()>,
     pub(crate) transfer_epoch: AtomicU64,
-    pub(crate) clipboard_pngs: StdMutex<HashMap<String, u64>>,
+    pub(crate) clipboard_pngs: StdMutex<HashMap<String, ClipboardReceipt>>,
     pub transitions: AsyncMutex<Vec<(chrono::DateTime<chrono::Utc>, String)>>,
     pub last_human_input: AsyncMutex<Option<Instant>>,
     pub verification_hits: AtomicU64,
@@ -308,6 +326,8 @@ pub struct SessionHandle {
     pub remote_shell_blocked: AtomicBool,
     // 复用建连时已启用的集成探针。项目启动只允许原始连接上的 Bash/Zsh。
     pub(crate) project_shell: AtomicBool,
+    // 同一会话只容许少量并发差异查询，工作树写入占用全部许可。
+    pub(crate) git_gate: tokio::sync::Semaphore,
     /// 找茬轮 F2：在飞探针任务句柄。reinject 前 abort 旧任务——broadcast 跨
     /// 重连存活，旧任务同样收得到新连接的探针输出，不中止则 fish 补写可能双写。
     pub probe_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
@@ -456,6 +476,8 @@ impl SessionHandle {
             jump_chain,
             kind,
             created_at: chrono::Utc::now(),
+            end_on_close: AtomicBool::new(false),
+            retention_lock: tokio::sync::Mutex::new(()),
             transfer_epoch: AtomicU64::new(0),
             clipboard_pngs: StdMutex::new(HashMap::new()),
             tab_name: StdMutex::new(None),
@@ -486,6 +508,7 @@ impl SessionHandle {
             pump_gen: AtomicU64::new(0),
             remote_shell_blocked: AtomicBool::new(false),
             project_shell: AtomicBool::new(false),
+            git_gate: tokio::sync::Semaphore::new(crate::project_git::READERS),
             probe_task: StdMutex::new(None),
             tmux: StdMutex::new(session_api::TmuxStatus {
                 available: false,

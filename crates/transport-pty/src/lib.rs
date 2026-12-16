@@ -18,6 +18,58 @@ use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{broadcast, Mutex};
 
+// 只在 ConPTY 首个握手窗口内识别 DSR，跨任意 read 分片保留状态。
+struct ConptyStartup {
+    started: Option<std::time::Instant>,
+    matched: usize,
+}
+
+impl ConptyStartup {
+    fn new(windows: bool) -> Self {
+        Self {
+            started: windows.then(std::time::Instant::now),
+            matched: 0,
+        }
+    }
+
+    fn requested(&mut self, chunk: &[u8]) -> bool {
+        const DSR: &[u8] = b"\x1b[6n";
+        let Some(started) = self.started else {
+            return false;
+        };
+        if started.elapsed() > std::time::Duration::from_secs(10) {
+            self.started = None;
+            return false;
+        }
+        for byte in chunk {
+            self.matched = if *byte == DSR[self.matched] {
+                self.matched + 1
+            } else {
+                usize::from(*byte == DSR[0])
+            };
+            if self.matched == DSR.len() {
+                self.started = None;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[test]
+fn conpty_dsr_only_during_windows_startup() {
+    let mut unix = ConptyStartup::new(false);
+    let mut windows = ConptyStartup::new(true);
+    for byte in b"noise\x1b[\x1b[6" {
+        assert!(!unix.requested(&[*byte]));
+        assert!(!windows.requested(&[*byte]));
+    }
+    assert!(!unix.requested(b"n"));
+    assert!(windows.requested(b"n"));
+    assert!(!windows.requested(b"\x1b[6n"));
+    assert!(!unix.requested(b"\x1b[6n"));
+}
+
 /// 共享写端：读循环（DSR 兜底应答）与 write_bytes（用户键入）同用一个 writer。
 /// std Mutex——两处都是短暂持锁、无 await 跨越。
 type PtyWriter = Arc<std::sync::Mutex<Box<dyn std::io::Write + Send>>>;
@@ -825,8 +877,8 @@ impl LocalPtyChannel {
         // （\x1b[6n）并**阻塞等应答才放行首屏**——不应答则 PowerShell/bash 提示符永久
         // 不来（复现：39s 零输出直至进程被杀；应答 \e[1;1R 后 10ms 内全量输出）。
         // xterm 的 DSR 应答依赖 UI attach 时序（6n 常在 xterm 存在前到达），必须由
-        // 传输层兜底：读到 6n 立即以 1;1 应答 CPR。6n 照常转发 UI（xterm 后续应答
-        // 双份无害，Windows Terminal 同款做法）。
+        // 仅 Windows 启动期兜底一次。Unix 应由 xterm 按真实位置回报，重复的
+        // CPR 可能晚于 TUI 退出到达，使下一条 Shell 命令前多出行列号。
         let tx = self.output_tx.clone();
         let alive_r = self.alive.clone();
         // gen_r/my_gen 已在 alive 再武装前领取（见上）——推进先于武装，旧泵
@@ -840,28 +892,17 @@ impl LocalPtyChannel {
         std::thread::spawn(move || {
             let mut reader = reader;
             let mut buf = [0u8; 8192];
-            // 跨 read 分片兜底（审核轮 review-transport P2）：`\x1b[6n`（DSR）若被拆
-            // 成 `ESC[6` + `n` 两片，单缓冲 windows(4) 永远匹配不到，conhost 等不到
-            // CPR 会卡住首屏。保留上片尾最多 3 字节与本片拼接后再扫，覆盖切点。
-            let mut carry = [0u8; 3];
-            let mut carry_len = 0usize;
+            let mut startup = ConptyStartup::new(cfg!(windows));
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        // 把 carry 尾与本片头拼起来扫跨片的 DSR
-                        let mut scan = Vec::with_capacity(carry_len + n);
-                        scan.extend_from_slice(&carry[..carry_len]);
-                        scan.extend_from_slice(&buf[..n]);
-                        if scan.windows(4).any(|w| w == b"\x1b[6n") {
+                        if startup.requested(&buf[..n]) {
                             if let Ok(mut w) = writer.lock() {
                                 let _ = w.write_all(b"\x1b[1;1R");
                                 let _ = w.flush();
                             }
                         }
-                        // 续尾巴：本片末 3 字节留给下一片拼接
-                        carry_len = n.min(3);
-                        carry[..carry_len].copy_from_slice(&buf[n - carry_len..n]);
                         if tx.send(buf[..n].to_vec()).is_err() {
                             break;
                         }

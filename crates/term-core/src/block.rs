@@ -43,6 +43,9 @@ pub struct CommandBlock {
     /// output 相对完整输出是否有丢失（8KB 窗截断丢弃了头部）。
     #[serde(default)]
     pub output_truncated: bool,
+    /// 主屏上的全屏交互程序（例如 Linux procps top），实时画面由终端网格呈现。
+    #[serde(default)]
+    pub interactive_screen: bool,
 }
 
 /// 索引当前打开块的状态机位置。
@@ -76,6 +79,35 @@ struct OpenState {
     /// 打开块来源（受管块直接指定）。
     managed_source: Option<BlockSource>,
     managed_exec: Option<String>,
+}
+
+impl OpenState {
+    // 只归约行尾直接编辑。受管命令已经是完整文本，不解释其内容。
+    fn command_text(&self) -> String {
+        let raw = String::from_utf8_lossy(&self.typed);
+        if self.managed_exec.is_some() {
+            return raw.trim().to_owned();
+        }
+        let mut text = String::with_capacity(raw.len());
+        let mut chars = raw.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\x7f' | '\x08' => {
+                    text.pop();
+                }
+                '\x15' => text.truncate(text.rfind('\n').map_or(0, |at| at + 1)),
+                '\x03' => text.clear(),
+                '\r' => {
+                    chars.next_if_eq(&'\n');
+                    text.push('\n');
+                }
+                '\t' | '\n' => text.push(c),
+                c if !c.is_control() => text.push(c),
+                _ => {}
+            }
+        }
+        text.trim().to_owned()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -183,7 +215,7 @@ impl BlockIndex {
                     // 受管块（replay/exec）的命令文本由 core 在 open_managed 时写入
                     // typed——统一从 typed 取，与普通块同形态（审计 R10：原 is_some
                     // 判定在 take() 之后恒 false，是死分支）
-                    let command = String::from_utf8_lossy(&self.open.typed).trim().to_string();
+                    let command = self.open.command_text();
                     self.blocks.push(CommandBlock {
                         command,
                         start: self.open.start.take(),
@@ -196,6 +228,7 @@ impl BlockIndex {
                         output: String::new(),
                         output_ansi: None,
                         output_truncated: false,
+                        interactive_screen: false,
                     });
                     trim_blocks(&mut self.blocks);
                     self.open.typed.clear();
@@ -243,7 +276,7 @@ impl BlockIndex {
                 .or_else(|| self.open.typed_source.take())
                 .unwrap_or(BlockSource::Human);
             self.blocks.push(CommandBlock {
-                command: String::from_utf8_lossy(&self.open.typed).trim().to_string(),
+                command: self.open.command_text(),
                 start: self.open.start.take(),
                 end: Some(now),
                 exit_code: None,
@@ -256,6 +289,7 @@ impl BlockIndex {
                 output: String::new(),
                 output_ansi: None,
                 output_truncated: false,
+                interactive_screen: false,
             });
             trim_blocks(&mut self.blocks);
         }
@@ -279,7 +313,7 @@ impl BlockIndex {
             .or_else(|| self.open.typed_source.clone())
             .unwrap_or(BlockSource::Human);
         Some(CommandBlock {
-            command: String::from_utf8_lossy(&self.open.typed).trim().to_string(),
+            command: self.open.command_text(),
             start: self.open.start,
             end: None,
             exit_code: None,
@@ -289,6 +323,7 @@ impl BlockIndex {
             output: String::new(),
             output_ansi: None,
             output_truncated: false,
+            interactive_screen: false,
         })
     }
 

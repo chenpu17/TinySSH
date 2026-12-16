@@ -123,6 +123,7 @@ impl SessionApi for SessionManager {
                 (None, None)
             };
             out.push(SessionInfo {
+                end_on_close: h.end_on_close.load(std::sync::atomic::Ordering::Acquire),
                 persistent_read_only: h.channel.persistent_read_only(),
                 persistent: h
                     .channel
@@ -502,7 +503,7 @@ impl SessionApi for SessionManager {
                 }
                 let r = h
                     .channel
-                    .write(&charset::encode(h.host.charset, keys))
+                    .write_keys(&charset::encode(h.host.charset, keys))
                     .await;
                 // 重连后人类在终端里回车提交命令：写成功即证明新连接可用，
                 // 退出 Reconfirming（KI-002；此前只覆盖 exec/命令框路径）。
@@ -1083,6 +1084,7 @@ impl SessionApi for SessionManager {
                 output: b.output,
                 output_ansi: b.output_ansi,
                 output_truncated: b.output_truncated,
+                interactive_screen: b.interactive_screen,
             })
             .collect())
     }

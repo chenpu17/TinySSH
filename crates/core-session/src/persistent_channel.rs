@@ -10,6 +10,7 @@
 //! - Explicit termination requires `terminate_persistent()` / `signal(Terminate|Kill)`.
 //! - Never auto-replays unconfirmed `INPUT` whose remote status is `Unknown`.
 
+mod typing;
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
@@ -148,6 +149,7 @@ pub struct PersistentChannelHandle {
     output: Arc<AsyncMutex<PersistentOutput>>,
     backlog: Arc<StdMutex<Option<Vec<u8>>>>,
     stream: AsyncMutex<ActiveStream>,
+    typeahead: typing::Typeahead,
 }
 
 impl PersistentChannelHandle {
@@ -329,6 +331,7 @@ impl PersistentChannelHandle {
             output,
             backlog,
             stream: AsyncMutex::new(active),
+            typeahead: typing::Typeahead::default(),
         }))
     }
 
@@ -914,13 +917,37 @@ async fn fetch_remote_snapshot(
     Ok((end.cutover, buf, end.geometry, report))
 }
 
-#[async_trait]
-impl ChannelHandle for PersistentChannelHandle {
-    async fn write(&self, data: &[u8]) -> Result<()> {
-        if data.is_empty() {
+impl PersistentChannelHandle {
+    async fn enqueue(&self, bytes: &[u8], human: bool) -> Result<()> {
+        if bytes.is_empty() {
             return Ok(());
         }
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(Error::Io("persistent stream closed".into()));
+        }
+        let ticket = match self.typeahead.begin(bytes, human) {
+            typing::Ticket::Joined(rx) => return rx.await.unwrap_or(Err(Error::InputUnconfirmed)),
+            typing::Ticket::Leader(ticket) => ticket,
+        };
         let mut st = self.stream.lock().await;
+        // Drop the leader before releasing the lock, also on future cancellation.
+        let leader = ticket;
+        let (combined, waiters) = leader.take()?;
+        let result = self
+            .write_locked(&mut st, combined.as_deref().unwrap_or(bytes))
+            .await;
+        if result.is_ok() {
+            leader.success();
+        } else {
+            drop(leader);
+        }
+        for waiter in waiters {
+            let _ = waiter.send(result.clone());
+        }
+        result
+    }
+
+    async fn write_locked(&self, st: &mut ActiveStream, data: &[u8]) -> Result<()> {
         if st.control_epoch == 0 {
             // Try once to acquire writer lease before sending any input.
             let lease = self
@@ -1029,6 +1056,17 @@ impl ChannelHandle for PersistentChannelHandle {
         }
         Ok(())
     }
+}
+
+#[async_trait]
+impl ChannelHandle for PersistentChannelHandle {
+    async fn write(&self, data: &[u8]) -> Result<()> {
+        self.enqueue(data, false).await
+    }
+
+    async fn write_keys(&self, data: &[u8]) -> Result<()> {
+        self.enqueue(data, true).await
+    }
 
     async fn resize(&self, cols: u16, rows: u16) -> Result<()> {
         let geom = Geometry::new(cols.max(1), rows.max(1));
@@ -1097,6 +1135,7 @@ impl ChannelHandle for PersistentChannelHandle {
         let reconnect_fn = self.reconnect_bridge.as_ref().ok_or_else(|| {
             Error::ConnectFailed("persistent channel has no bridge reconnect callback".into())
         })?;
+        self.typeahead.invalidate();
         let mut old = self.stream.lock().await;
         self.alive.store(false, Ordering::SeqCst);
         old.stop().await;
@@ -1126,10 +1165,12 @@ impl ChannelHandle for PersistentChannelHandle {
         .await?;
 
         *old = new_active;
+        self.typeahead.invalidate();
         Ok(())
     }
 
     async fn close(&self) -> Result<()> {
+        self.typeahead.invalidate();
         // DETACH ONLY — remote PTY keeps running!
         self.alive.store(false, Ordering::SeqCst);
         self.close_forwards().await;
@@ -1244,8 +1285,26 @@ impl ChannelHandle for PersistentChannelHandle {
             .await
     }
 
-    async fn upload_private_png(&self, path: &str, bytes: &[u8]) -> Result<()> {
-        self.require_ssh()?.upload_private_png(path, bytes).await
+    async fn upload_private_png(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<u32> {
+        self.require_ssh()?
+            .upload_private_png(path, bytes, valid)
+            .await
+    }
+    async fn remove_private_png(
+        &self,
+        path: &str,
+        uid: u32,
+        size: u64,
+        valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<()> {
+        self.require_ssh()?
+            .remove_private_png(path, uid, size, valid)
+            .await
     }
 
     async fn make_dir(&self, path: &str) -> Result<()> {

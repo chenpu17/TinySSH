@@ -107,6 +107,9 @@ pub struct BlockInfo {
     /// 无此键按「完整」解释（空串 + false = 未知而非空输出，不谎称有输出）。
     #[serde(default)]
     pub output_truncated: bool,
+    /// 主屏上的全屏交互程序（例如 Linux procps top），实时画面由终端网格呈现。
+    #[serde(default)]
+    pub interactive_screen: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -585,6 +588,9 @@ pub struct TmuxWallRestoreItem {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionInfo {
+    /// 当前客户端确认关闭时结束远端任务。接回默认为保留。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub end_on_close: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub persistent_read_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2341,6 +2347,7 @@ mod wire_format_tests {
         assert_eq!(s.tab_name, None);
         assert_eq!(s.view_id, None);
         let v = serde_json::to_value(SessionInfo {
+            end_on_close: false,
             persistent_read_only: false,
             persistent: None,
             tmux_bound: Some("work".into()),
@@ -2456,6 +2463,7 @@ mod wire_format_tests {
             output: "hi".into(),
             output_ansi: None,
             output_truncated: false,
+            interactive_screen: false,
         };
         let v = serde_json::to_value(&info).unwrap();
         assert_eq!(v["output"], "hi");

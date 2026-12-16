@@ -386,20 +386,13 @@ impl SessionManager {
             .collect())
     }
 
-    /// Only the explicitly confirmed, attached PTY may be terminated.
-    pub async fn terminate_attached_session(
+    fn attached_session(
         &self,
         sid: &str,
         remote_id: &str,
         epoch: &str,
-    ) -> Result<()> {
-        let handle = self
-            .sessions
-            .lock()
-            .unwrap()
-            .get(sid)
-            .cloned()
-            .ok_or(Error::SessionNotFound)?;
+    ) -> Result<Arc<SessionHandle>> {
+        let handle = self.get(sid)?;
         let report = handle
             .channel
             .persistent_resume_report()
@@ -410,8 +403,62 @@ impl SessionManager {
         {
             return Err(Error::SessionNotFound);
         }
-        handle.channel.verify_persistent_writer().await?;
-        handle.channel.terminate_persistent(false).await
+        Ok(handle)
+    }
+
+    /// 保留方式仅决定本客户端如何处理下一次显式关闭。绝不向 PTY 写入控制字符。
+    pub async fn set_session_retention(
+        &self,
+        sid: &str,
+        remote_id: &str,
+        epoch: &str,
+        keep_running: bool,
+    ) -> Result<()> {
+        let h = self.attached_session(sid, remote_id, epoch)?;
+        let _guard = h.retention_lock.lock().await;
+        if *h.state.lock().await != SessionState::Connected || h.channel.persistent_read_only() {
+            return Err(Error::InvalidInput("请先接回可写会话".into()));
+        }
+        h.channel.verify_persistent_writer().await?;
+        if *h.state.lock().await != SessionState::Connected {
+            return Err(Error::SessionNotFound);
+        }
+        h.end_on_close
+            .store(!keep_running, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
+    pub async fn terminate_attached_session(
+        &self,
+        sid: &str,
+        remote_id: &str,
+        epoch: &str,
+    ) -> Result<()> {
+        self.confirmed_termination(sid, remote_id, epoch, false)
+            .await
+    }
+
+    /// 确认弹窗显示后，用户可能已在另一个窗口打开「保持运行」。拒绝旧的关闭请求。
+    pub async fn confirmed_termination(
+        &self,
+        sid: &str,
+        remote_id: &str,
+        epoch: &str,
+        only_temporary: bool,
+    ) -> Result<()> {
+        let h = self.attached_session(sid, remote_id, epoch)?;
+        let _guard = h.retention_lock.lock().await;
+        if only_temporary
+            && (!h.end_on_close.load(std::sync::atomic::Ordering::Acquire)
+                || *h.state.lock().await != SessionState::Connected
+                || h.channel.persistent_read_only())
+        {
+            return Err(Error::InvalidInput(
+                "保留方式或连接已变更，请重新确认".into(),
+            ));
+        }
+        h.channel.verify_persistent_writer().await?;
+        h.channel.terminate_persistent(false).await
     }
 
     /// 2.0 原生持久会话接入/新建：按安全上下文 `BridgeKey` 复用 `SshConnectionPool` 与

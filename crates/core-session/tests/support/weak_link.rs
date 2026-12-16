@@ -1,8 +1,8 @@
-//! 仅供一次性容器的 T22 测试使用。在输出洪峰前启用限速，避免影响安装与其他阶段。
+//! 仅供一次性容器的 T07/T22 测试使用。在输出洪峰前启用限速，避免影响安装与其他阶段。
 //! 每方向 1 Mbps、单程附加 50ms。传输与传播并行，不能给每个 read 串行增加 50ms。
 use std::io;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 use std::time::Duration;
@@ -18,6 +18,7 @@ async fn pipe(
     mut src: OwnedReadHalf,
     mut dst: OwnedWriteHalf,
     active: Arc<AtomicBool>,
+    rtt_ms: Arc<AtomicU64>,
     lose_replies: Option<Arc<AtomicBool>>,
 ) -> io::Result<()> {
     let (tx, mut rx) = mpsc::channel::<(Instant, Vec<u8>)>(16);
@@ -33,6 +34,8 @@ async fn pipe(
             if active.load(Ordering::Acquire) {
                 free = due.max(free) + Duration::from_micros(n as u64 * 8);
                 due = free + Duration::from_millis(50);
+            } else {
+                due += Duration::from_millis(rtt_ms.load(Ordering::Acquire) / 2);
             }
             if tx.send((due, buf[..n].to_vec())).await.is_err() {
                 break;
@@ -62,6 +65,7 @@ async fn pipe(
 pub async fn start(
     target: u16,
     active: Arc<AtomicBool>,
+    rtt_ms: Arc<AtomicU64>,
     mut cut: watch::Receiver<bool>,
     lose_replies: Arc<AtomicBool>,
 ) -> u16 {
@@ -78,6 +82,7 @@ pub async fn start(
             let old_link = (!lose_replies.load(Ordering::Acquire)).then(|| lose_replies.clone());
             let mut closed = cut.clone();
             let active = active.clone();
+            let rtt_ms = rtt_ms.clone();
             tokio::spawn(async move {
                 let up = TcpStream::connect(("127.0.0.1", target)).await.unwrap();
                 up.set_nodelay(true).unwrap();
@@ -86,7 +91,7 @@ pub async fn start(
                 let (c, d) = down.into_split();
                 tokio::select! {
                     _ = closed.changed() => {}
-                    _ = async { tokio::try_join!(pipe(a, d, active.clone(), old_link), pipe(c, b, active, None)) } => {}
+                    _ = async { tokio::try_join!(pipe(a, d, active.clone(), rtt_ms.clone(), old_link), pipe(c, b, active, rtt_ms, None)) } => {}
                 }
             });
         }

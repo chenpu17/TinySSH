@@ -70,6 +70,12 @@ struct CaptureState {
 /// 堆栈/摘要通常在尾部，头部价值最低）。
 #[derive(Debug, Default)]
 struct BlockTap {
+    // procps top 不进备用屏。只有真实的全屏控制序列才能触发，批处理仍输出正文。
+    application_keys: bool,
+    cursor_hidden: bool,
+    home: bool,
+    interactive_screen: bool,
+    redraw: bool,
     alternate: bool,
     mode_carry: Vec<u8>,
     buf: String,
@@ -149,37 +155,62 @@ impl BlockTap {
             let esc = pos + offset;
             pos = esc + 1;
             let tail = &data[esc..];
-            if b"\x1b[?".starts_with(tail) {
+            if tail == b"\x1b" || tail == b"\x1b[" {
                 self.mode_carry.extend_from_slice(tail);
                 break;
             }
-            let Some(params) = tail.strip_prefix(b"\x1b[?") else {
+            let Some(params) = tail.strip_prefix(b"\x1b[") else {
                 continue;
             };
-            let Some(end) = params
-                .iter()
-                .position(|&b| !(b.is_ascii_digit() || b == b';'))
-            else {
+            let Some(end) = params.iter().position(|&b| !(0x20..=0x3f).contains(&b)) else {
                 if tail.len() <= 64 {
                     self.mode_carry.extend_from_slice(tail);
                     break;
                 }
                 continue;
             };
-            if matches!(params[end], b'h' | b'l')
-                && params[..end]
-                    .split(|&b| b == b';')
-                    .any(|p| matches!(p, b"47" | b"1047" | b"1049"))
+            let command = params[end];
+            let args = &params[..end];
+            let mut alternate = self.alternate;
+            let mut redraw = self.redraw;
+            if let (Some(modes), b'h' | b'l') = (args.strip_prefix(b"?"), command) {
+                let enabled = command == b'h';
+                for mode in modes.split(|&c| c == b';') {
+                    match mode {
+                        b"47" | b"1047" | b"1049" => alternate = enabled,
+                        b"1" => {
+                            self.application_keys = enabled;
+                            if !enabled {
+                                redraw = false;
+                            }
+                        }
+                        b"25" => self.cursor_hidden = !enabled,
+                        _ => {}
+                    }
+                }
+            }
+            if !alternate
+                && self.application_keys
+                && self.cursor_hidden
+                && self.home
+                && command == b'J'
+                && args == b"2"
             {
-                if !self.alternate {
+                self.interactive_screen = true;
+                redraw = true;
+            }
+            self.home = command == b'H' && matches!(args, b"" | b"1;1");
+            if alternate != self.alternate || redraw != self.redraw {
+                if !self.alternate && !self.redraw {
                     self.absorb_main(&data[start..esc]);
                 }
-                self.alternate = params[end] == b'h';
-                pos = esc + 3 + end + 1;
+                self.alternate = alternate;
+                self.redraw = redraw;
+                pos = esc + 3 + end;
                 start = pos;
             }
         }
-        if !self.alternate {
+        if !self.alternate && !self.redraw {
             self.absorb_main(&data[start..data.len() - self.mode_carry.len()]);
         }
     }
@@ -758,12 +789,13 @@ impl Screen {
         let Some(tap) = self.block_tap.as_ref() else {
             return;
         };
-        if tap.buf.is_empty() && tap.ansi_buf.is_empty() {
+        if !tap.interactive_screen && tap.buf.is_empty() && tap.ansi_buf.is_empty() {
             return;
         }
         let Some(b) = self.blocks.blocks.last_mut() else {
             return;
         };
+        b.interactive_screen = tap.interactive_screen;
         let (plain, output_ansi, clipped) = tap.format_for_command(&b.command);
         b.output = plain;
         b.output_ansi = output_ansi;
@@ -776,6 +808,7 @@ impl Screen {
         let limit = limit.max(1);
         let live = self.blocks.open_block_snapshot().map(|mut b| {
             if let Some(tap) = self.block_tap.as_ref() {
+                b.interactive_screen = tap.interactive_screen;
                 if !tap.buf.is_empty() || !tap.ansi_buf.is_empty() {
                     let (plain, output_ansi, clipped) = tap.format_for_command(&b.command);
                     b.output = plain;
@@ -1700,6 +1733,63 @@ mod tests {
             assert_eq!(b.output, expected);
             assert_eq!(b.output_ansi, None);
             assert_eq!(b.exit_code, Some(exit));
+        }
+    }
+
+    #[test]
+    fn stream_title_normalizes_line_edits_for_live_and_finished_blocks() {
+        for (keys, expected) in [
+            ("ls\x7f\x7fls\r", "ls"),
+            ("错字\x08\x7f目录\r", "目录"),
+            ("cancel\x03clear\x15ls\r", "ls"),
+            ("echo first\r\necho last\r", "echo first\necho last"),
+        ] {
+            let mut s = screen();
+            s.feed(b"\x1b]133;A\x07\x1b]133;B\x07");
+            for chunk in keys.as_bytes().chunks(2) {
+                s.register_outgoing(chunk, BlockSource::Human);
+            }
+            s.feed(b"\x1b]133;C\x07");
+            assert_eq!(s.snapshot_blocks(1)[0].command, expected);
+            s.feed(b"\x1b[34mfolder\x1b[0m\r\n\x1b]133;D;0\x07");
+            let b = &s.snapshot_blocks(1)[0];
+            assert_eq!(b.command, expected);
+            assert!(b.output_ansi.as_ref().unwrap().contains("\x1b[34mfolder"));
+        }
+    }
+
+    #[test]
+    fn procps_main_screen_redraw_stays_in_grid_and_out_of_history() {
+        for size in [1, 2, 5, 13, 128] {
+            let mut s = screen();
+            s.feed(b"\x1b]133;A\x07\x1b]133;B\x07");
+            s.register_outgoing(b"top\r", BlockSource::Human);
+            s.feed(b"\x1b]133;C\x07before\r\n");
+            for chunk in b"\x1b[?1h\x1b=\x1b[?25l\x1b[H\x1b[2J\x1b(B\x1b[mtop - 10:15\r\nTasks: 4\x1b[Htop - 10:16".chunks(size) {
+                s.feed(chunk);
+            }
+            assert!(!s.alt_screen());
+            assert!(s.snapshot_text().contains("Tasks: 4"));
+            let live = &s.snapshot_blocks(1)[0];
+            assert!(live.interactive_screen);
+            assert_eq!(live.output, "before");
+            for chunk in
+                b"\x1b[?1l\x1b>\x1b[25;1H\r\n\x1b[?12l\x1b[?25h\x1b[Kafter\r\n".chunks(size)
+            {
+                s.feed(chunk);
+            }
+            s.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07");
+            let done = &s.snapshot_blocks(1)[0];
+            assert!(done.interactive_screen);
+            assert_eq!(
+                done.output.split_whitespace().collect::<Vec<_>>(),
+                ["before", "after"]
+            );
+            s.register_outgoing(b"top -b\r", BlockSource::Human);
+            s.feed(b"\x1b]133;C\x07\x1b[H\x1b[2JTasks: 12\r\n\x1b]133;D;0\x07");
+            let batch = &s.snapshot_blocks(1)[0];
+            assert!(!batch.interactive_screen);
+            assert_eq!(batch.output, "Tasks: 12");
         }
     }
 

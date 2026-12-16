@@ -19,6 +19,8 @@
 //!   cargo test -p core-session --test live_persistent_e2e -- --ignored --nocapture
 //! ```
 
+#[path = "support/typing.rs"]
+mod typing;
 #[path = "support/weak_link.rs"]
 mod weak_link;
 use core_session::SessionManager;
@@ -52,6 +54,22 @@ async fn exec_fresh_str(m: &SessionManager, sid: &str, cmd: &str) -> String {
         .await
         .expect("exec_fresh failed");
     res.stdout
+}
+
+// 回放中的输出可能先于 REPLAY_END 到达。客户端此时仍应拒绝键入。
+async fn wait_persistent_connected(m: &SessionManager, sid: &str, deadline: Instant) {
+    loop {
+        let sessions = m.list_sessions(&human()).await.unwrap();
+        let state = sessions.iter().find(|s| s.id == sid).unwrap().state;
+        if state == SessionState::Connected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "persistent input still unavailable: {state:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 // 直连 SSH 与持久桥独立重连。每轮都要求直连进入重确认，再用人工命令验证。
@@ -116,8 +134,10 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
     let lose_replies = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (cut, network) = tokio::sync::watch::channel(false);
     let weak = env_req("TINYSSH_CONTAINER_WEAK_LINK").as_deref() == Some("1");
+    let typing = env_req("TINYSSH_CONTAINER_TYPING").as_deref() == Some("1");
+    let rtt = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    if weak {
+    if weak || typing {
         assert_eq!(
             env_req("TINYSSH_LIVE_ADDRESS").as_deref(),
             Some("127.0.0.1")
@@ -152,8 +172,15 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
         let port: u16 = env_req("TINYSSH_LIVE_PORT")
             .and_then(|v| v.parse().ok())
             .unwrap_or(22);
-        let port = if weak {
-            weak_link::start(port, active.clone(), network, lose_replies.clone()).await
+        let port = if weak || typing {
+            weak_link::start(
+                port,
+                active.clone(),
+                rtt.clone(),
+                network,
+                lose_replies.clone(),
+            )
+            .await
         } else {
             port
         };
@@ -345,9 +372,16 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
     )
     .await;
     eprintln!("=== [Phase B] Remote perm & version ===\n{perm_and_ver}");
-    assert!(perm_and_ver.contains("700"), "binary must be chmod 0700");
     assert!(
-        perm_and_ver.contains("tinyssh-sessiond 2.0.0"),
+        perm_and_ver.lines().next() == Some("700"),
+        "binary must be chmod 0700"
+    );
+    assert!(
+        perm_and_ver.lines().nth(1).is_some_and(|line| {
+            line.split_whitespace()
+                .take(2)
+                .eq(["tinyssh-sessiond", ver])
+        }),
         "remote binary version mismatch"
     );
 
@@ -376,6 +410,71 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
     if env_req("TINYSSH_LIVE_ADDRESS").as_deref() == Some("127.0.0.1")
         && env_req("TINYSSH_CONTAINER_SOAK_SECONDS").is_some()
     {
+        if typing {
+            typing::run(&m, &direct_sid, &sid1, &rtt).await;
+        }
+        // 用真实前台进程模拟交互式工具。开关和接回均不能替换它的 PID 或内存。
+        let (live, report) = m
+            .open_persistent_session(&human(), &host_id, None, Some("retention"))
+            .await
+            .unwrap();
+        let id = &report.session_id;
+        let epoch = &report.session_epoch;
+        assert!(m
+            .set_session_retention(&direct_sid, id, epoch, false)
+            .await
+            .is_err());
+        assert!(m
+            .set_session_retention(&live, id, "stale", false)
+            .await
+            .is_err());
+        m.set_session_retention(&live, id, epoch, false)
+            .await
+            .unwrap();
+        assert!(m
+            .list_sessions(&human())
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.id == live && r.end_on_close));
+        m.send_keys(&human(),live.clone(),
+            "sh -c 'pid=$$; token=running; printf \"BEFORE%s%s_END\\n\" \"_\" \"$pid\"; read -r x; printf \"AFTER_%s_%s_%s_END\\n\" \"$$\" \"$token\" \"$x\"'\r").await.unwrap();
+        let before = wait_screen_contains(&m, &live, "BEFORE_", Duration::from_secs(5)).await;
+        let pid = before
+            .text
+            .split("BEFORE_")
+            .find_map(|s| s.split_once("_END")?.0.parse::<u32>().ok());
+        let pid = pid.expect("expected numeric PID in foreground marker");
+        m.set_session_retention(&live, id, epoch, true)
+            .await
+            .unwrap();
+        assert!(m
+            .confirmed_termination(&live, id, epoch, true)
+            .await
+            .is_err());
+        m.close_session(&human(), live).await.unwrap();
+        let (again, _) = m
+            .open_persistent_session(&human(), &host_id, Some((id, epoch)), None)
+            .await
+            .unwrap();
+        m.send_keys(&human(), again.clone(), "ok\r").await.unwrap();
+        wait_screen_contains(
+            &m,
+            &again,
+            &format!("AFTER_{pid}_running_ok_END"),
+            Duration::from_secs(5),
+        )
+        .await;
+        m.set_session_retention(&again, id, epoch, false)
+            .await
+            .unwrap();
+        m.confirmed_termination(&again, id, epoch, true)
+            .await
+            .unwrap();
+        m.close_session(&human(), again).await.unwrap();
+        eprintln!(
+            "[retention] same foreground PID and state after reattach, explicit end accepted"
+        );
         // 1 × 1 PNG
         let png = [
             137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
@@ -438,9 +537,50 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
             assert!(m.remove_clipboard_png(&sid2, &path).await.is_err());
             let meta = exec_fresh_str(&m, &direct_sid, &format!("stat -c '%a %s' {path}")).await;
             assert_eq!(meta.trim(), format!("600 {}", png.len()));
-            m.remove_clipboard_png(sid, &path).await.unwrap();
+            let dir = path.rsplit_once('/').unwrap().0;
             assert_eq!(
-                exec_fresh_str(&m, &direct_sid, &format!("test ! -e {path} && echo gone"))
+                exec_fresh_str(&m, &direct_sid, &format!("stat -c %a {dir}"))
+                    .await
+                    .trim(),
+                "700"
+            );
+            assert!(m
+                .remove_clipboard_png(sid, &format!("{dir}/other.png"))
+                .await
+                .is_err());
+            // 权限变更、同名符号链接均拒绝撤回。恢复后再用原始会话删除。
+            exec_fresh_str(&m, &direct_sid, &format!("chmod 750 {dir}")).await;
+            assert!(m.remove_clipboard_png(sid, &path).await.is_err());
+            exec_fresh_str(
+                &m,
+                &direct_sid,
+                &format!("chmod 700 {dir} && mv {path} {path}.orig && ln -s {path}.orig {path}"),
+            )
+            .await;
+            assert!(m.remove_clipboard_png(sid, &path).await.is_err());
+            exec_fresh_str(
+                &m,
+                &direct_sid,
+                &format!("test -L {path} && rm {path} && mv {path}.orig {path}"),
+            )
+            .await;
+            exec_fresh_str(
+                &m,
+                &direct_sid,
+                &format!("mv {path} {path}.orig && install -m 600 /dev/null {path}"),
+            )
+            .await;
+            assert!(m.remove_clipboard_png(sid, &path).await.is_err());
+            exec_fresh_str(
+                &m,
+                &direct_sid,
+                &format!("test -f {path} && mv {path}.orig {path}"),
+            )
+            .await;
+            m.remove_clipboard_png(sid, &path).await.unwrap();
+            assert!(m.remove_clipboard_png(sid, &path).await.is_err());
+            assert_eq!(
+                exec_fresh_str(&m, &direct_sid, &format!("test ! -e {dir} && echo gone"))
                     .await
                     .trim(),
                 "gone"
@@ -704,16 +844,25 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
                 "output arrived before reconnection"
             );
         }
+        assert!(tokio::time::timeout(
+            Duration::from_millis(500),
+            m.send_keys(&human(), sid2.clone(), "stale=1\r")
+        )
+        .await
+        .expect("offline input must not wait for reconnect")
+        .is_err());
         let start = Instant::now();
         cut.send(false).unwrap();
         for (i, sid) in sessions.iter().enumerate() {
             wait_screen_contains(&m, sid, &format!("OFFLINE_{i}"), Duration::from_secs(20)).await;
-            let cmd = "printf 'RECONNECTED_%s_%s\\n' \"$saved\" \"$turns\"\r";
+            wait_persistent_connected(&m, sid, start + Duration::from_secs(20)).await;
+            let cmd =
+                "printf 'RECONNECTED_%s_%s_STALE_%s\\n' \"$saved\" \"$turns\" \"${stale:-0}\"\r";
             m.send_keys(&human(), (*sid).clone(), cmd).await.unwrap();
             wait_screen_contains(
                 &m,
                 sid,
-                &format!("RECONNECTED_{i}_1"),
+                &format!("RECONNECTED_{i}_1_STALE_0"),
                 Duration::from_secs(5),
             )
             .await;
@@ -749,6 +898,7 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
         );
         wait_screen_contains(&m, &sid2, "UNCONFIRMED_1", Duration::from_secs(30)).await;
         for (i, sid) in sessions.iter().enumerate() {
+            wait_persistent_connected(&m, sid, start + Duration::from_secs(55)).await;
             let cmd = "printf 'VERIFIED_%s_%s_END\\n' \"$saved\" \"${lost:-0}\"\r";
             m.send_keys(&human(), (*sid).clone(), cmd).await.unwrap();
             wait_screen_contains(
@@ -1033,7 +1183,7 @@ async fn g2_live_maxsessions_multiplex_and_real_tui_vim_htop() {
     if let Some(value) = env_req("TINYSSH_CONTAINER_SOAK_SECONDS") {
         let seconds = value.parse::<u64>().unwrap();
         if seconds > 0 {
-            assert!(matches!(seconds, 8 | 86400 | 604800));
+            assert!(matches!(seconds, 8 | 600 | 2400 | 86400 | 604800));
             assert_eq!(
                 env_req("TINYSSH_LIVE_ADDRESS").as_deref(),
                 Some("127.0.0.1")
@@ -1119,7 +1269,11 @@ async fn soak(
     duration: Duration,
 ) {
     let start = Instant::now();
-    let interval = Duration::from_secs(if duration.as_secs() == 8 { 2 } else { 60 });
+    let interval = Duration::from_secs(match duration.as_secs() {
+        8 => 2,
+        600 | 2400 => 15,
+        _ => 60,
+    });
     let mut daemon = None;
     let mut round = 0;
     let mut restores = 0;

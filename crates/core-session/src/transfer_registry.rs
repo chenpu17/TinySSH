@@ -24,38 +24,54 @@ impl SessionManager {
         {
             return Err(Error::InvalidInput("请先选择已连接的可写 SSH 终端".into()));
         }
-        let path = format!("/tmp/tinyssh-{}.png", uuid::Uuid::new_v4().simple());
-        h.channel.upload_private_png(&path, bytes).await?;
-        if *h.state.lock().await != SessionState::Connected
-            || h.transfer_epoch.load(std::sync::atomic::Ordering::Acquire) != generation
-        {
+        // 公开的临时目录名无法推导目录内的文件名。
+        let path = format!(
+            "/tmp/tinyssh-{}/{}.png",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let current = || {
+            h.transfer_epoch.load(std::sync::atomic::Ordering::Acquire) == generation
+                && !h.channel.persistent_read_only()
+        };
+        let uid = h.channel.upload_private_png(&path, bytes, &current).await?;
+        if *h.state.lock().await != SessionState::Connected || !current() {
             return Err(Error::InvalidInput(format!(
                 "连接已变更，未插入。请在原主机检查 {path}"
             )));
         }
-        h.clipboard_pngs
-            .lock()
-            .unwrap()
-            .insert(path.clone(), generation);
+        let mut receipts = h.clipboard_pngs.lock().unwrap();
+        receipts.retain(|_, receipt| receipt.valid());
+        receipts.insert(
+            path.clone(),
+            handle::ClipboardReceipt {
+                generation,
+                uid,
+                size: bytes.len() as u64,
+                issued: std::time::Instant::now(),
+            },
+        );
         Ok(path)
     }
 
     pub async fn remove_clipboard_png(&self, sid: &str, path: &str) -> Result<()> {
-        let valid = path
-            .strip_prefix("/tmp/tinyssh-")
-            .and_then(|s| s.strip_suffix(".png"))
-            .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
         let h = self.get(sid)?;
-        if !valid
-            || h.kind != "ssh"
-            || *h.state.lock().await != SessionState::Connected
-            || h.channel.persistent_read_only()
-            || h.clipboard_pngs.lock().unwrap().get(path).copied()
-                != Some(h.transfer_epoch.load(std::sync::atomic::Ordering::Acquire))
-        {
+        // 只接受本会话上传成功时登记的全路径，不能通过拼接路径指定删除目标。
+        let receipt = h.clipboard_pngs.lock().unwrap().get(path).copied();
+        let Some(receipt) = receipt else {
+            return Err(Error::InvalidInput("图片路径无效".into()));
+        };
+        let current = || {
+            h.transfer_epoch.load(std::sync::atomic::Ordering::Acquire) == receipt.generation
+                && receipt.valid()
+                && !h.channel.persistent_read_only()
+        };
+        if h.kind != "ssh" || *h.state.lock().await != SessionState::Connected || !current() {
             return Err(Error::InvalidInput("图片路径无效".into()));
         }
-        h.channel.remove_file(path).await?;
+        h.channel
+            .remove_private_png(path, receipt.uid, receipt.size, &current)
+            .await?;
         h.clipboard_pngs.lock().unwrap().remove(path);
         Ok(())
     }
