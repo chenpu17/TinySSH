@@ -19,7 +19,7 @@ function highlight(text: string, pattern: RegExp | null) {
 const commandIcons: Record<string, typeof IconCommand> = {
   "quick-connect": IconLink, "dup-tab": IconCopy, "rename-tab": IconPencil,
   "split-active": IconSplit, "split-exit": IconSplit, "term-search": IconSearch,
-  "panel-files": IconFolder, "open-log": IconFolder, "panel-forwards": IconRoute,
+  projects: IconFolder, "panel-files": IconFolder, "open-log": IconFolder, "panel-forwards": IconRoute,
   "panel-blocks": IconBlocks, "panel-broadcast": IconKeyboard, "close-session": IconX,
   "open-settings": IconSliders, "cycle-appearance": IconPalette, "toggle-hostbar": IconServer,
   "toggle-monitor": IconGauge, "toggle-focus": IconMaximize, "toggle-zen-strip": IconEye,
@@ -27,6 +27,7 @@ const commandIcons: Record<string, typeof IconCommand> = {
 };
 
 function CommandIcon({ item }: { item: PaletteItem }) {
+  if (item.id.startsWith("project-")) return <IconFolder size={15} />;
   if (item.agent) return <SessionSymbol name={item.agent} />;
   if (item.host) return <HostSymbol {...item.host} />;
   const Icon = commandIcons[item.id] ?? IconCommand;

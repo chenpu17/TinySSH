@@ -651,7 +651,7 @@ pub struct PaneInfo {
 }
 
 /// 转发授权只包含建连时每跳的必要标识，不含启动命令、口令或密钥材料。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JumpIdentity {
     pub id: HostId,
     pub address: String,

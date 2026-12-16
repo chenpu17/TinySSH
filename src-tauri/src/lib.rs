@@ -717,7 +717,7 @@ pub fn run() {
             get_setting, set_setting, get_workspace, set_workspace, set_host_favorite,
             scan_paste_danger,
             list_host_metadata, list_recent_hosts,
-            read_screen, pty_size, send_keys, exec_human, read_host_metrics, read_npu_metrics, read_self_metrics, session_cwd, enter_workspace_dir, read_blocks, read_triggers, save_triggers, read_restore,
+            read_screen, pty_size, send_keys, exec_human, read_host_metrics, read_npu_metrics, read_self_metrics, session_cwd, enter_workspace_dir, launch_workspace_project, read_blocks, read_triggers, save_triggers, read_restore,
             get_build_time, beta_sync_status,
             check_update, export_diagnostics, updater_info, updater_install,
             shell_capability,

@@ -589,6 +589,8 @@ export function TransferQueueDrawer({
 // （下载/另存为对目录无意义，隐去）。
 interface SftpFileMenuProps {
   onDraftPath?: () => void;
+  onProject?: () => void;
+  reference?: { root: string; relative: string; valid: () => boolean };
   preview?: (path:string)=>void;
   sftpMenu: { name: string; x: number; y: number; isDir?: boolean; kind?: string | null } | null;
   sftpMenuRef: { current: HTMLDivElement | null };
@@ -604,7 +606,7 @@ interface SftpFileMenuProps {
   loadDir: (p: string) => Promise<boolean>;
 }
 export function SftpFileMenu({
-  onDraftPath, preview, sftpMenu, sftpMenuRef, winW, sftpPathRef, setSftpMenu, onOpen, downloadRemote, pushToast, sid, loadDir,
+  onDraftPath, onProject, reference, preview, sftpMenu, sftpMenuRef, winW, sftpPathRef, setSftpMenu, onOpen, downloadRemote, pushToast, sid, loadDir,
 }: SftpFileMenuProps) {
   const [delArm, setDelArm] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -712,6 +714,17 @@ export function SftpFileMenu({
               <button role="menuitem" data-testid="sftp-menu-copypath"
                 onClick={() => { const n = sftpMenu.name; const p = joinPath(sftpPathRef.current, n); setSftpMenu(null); copyText(p).then(() => pushToast("ok", t("已复制"))).catch(() => pushToast("err", t("复制失败"))); }}
               ><IconCopy size={12} /> {t("复制路径")}</button>
+              {reference && <button role="menuitem" data-testid="sftp-menu-relative" disabled={busy}
+                title={reference.root + " → " + reference.relative}
+                onClick={() => {
+                  setSftpMenu(null);
+                  if (!reference.valid()) return;
+                  copyText(reference.relative).then(() => pushToast("ok", t("已复制"))).catch(() => pushToast("err", t("复制失败")));
+                }}
+              ><IconCopy size={12} /> {t("复制项目相对路径")}</button>}
+              {onProject && <button role="menuitem" data-testid="sftp-menu-project" disabled={busy}
+                onClick={() => { setSftpMenu(null); onProject(); }}
+              ><IconFolderPlus size={12} /> {t("在项目收藏中打开…")}</button>}
               {onDraftPath && <button role="menuitem" data-testid="sftp-menu-draft" disabled={busy}
                 onClick={() => { setSftpMenu(null); onDraftPath(); }}
               ><IconPencil size={12} /> {t("将路径加入草稿")}</button>}

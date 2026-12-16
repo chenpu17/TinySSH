@@ -306,6 +306,8 @@ pub struct SessionHandle {
     /// shell，没有 printf）——run_shell 快速拒绝旗标（否则该会话每次 exec 白等
     /// 10s 才报不可用）；reinject 重探时复位。
     pub remote_shell_blocked: AtomicBool,
+    // 复用建连时已启用的集成探针。项目启动只允许原始连接上的 Bash/Zsh。
+    pub(crate) project_shell: AtomicBool,
     /// 找茬轮 F2：在飞探针任务句柄。reinject 前 abort 旧任务——broadcast 跨
     /// 重连存活，旧任务同样收得到新连接的探针输出，不中止则 fish 补写可能双写。
     pub probe_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
@@ -483,6 +485,7 @@ impl SessionHandle {
             retry_stop: AtomicBool::new(false),
             pump_gen: AtomicU64::new(0),
             remote_shell_blocked: AtomicBool::new(false),
+            project_shell: AtomicBool::new(false),
             probe_task: StdMutex::new(None),
             tmux: StdMutex::new(session_api::TmuxStatus {
                 available: false,
@@ -1675,6 +1678,7 @@ impl SessionHandle {
             return false;
         }
         // 重连重探：复位上一轮的阻断判定（远端默认 shell 可能已更换）
+        self.project_shell.store(false, Ordering::Release);
         self.remote_shell_blocked.store(false, Ordering::Relaxed);
         // 先订阅再写：探针输出不得落入无订阅者窗口（与泵同款纪律）
         let probe_rx = self.channel.subscribe_output();
@@ -1757,6 +1761,13 @@ impl SessionHandle {
             if let Some(tty) = tty {
                 h.tmux_view.lock().unwrap().tty = Some(tty);
             }
+            h.project_shell.store(
+                matches!(
+                    family,
+                    Some(crate::RemoteShellFamily::Bash | crate::RemoteShellFamily::Zsh)
+                ),
+                Ordering::Release,
+            );
             if family != Some(crate::RemoteShellFamily::Fish) {
                 return;
             }

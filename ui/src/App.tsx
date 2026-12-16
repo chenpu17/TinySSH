@@ -79,6 +79,7 @@ import { MonitorView, type MonitorCardHost } from "./components/monitor-view";
 import { StreamConsole } from "./console/StreamConsole";
 import { ConnectionTimeline } from "./console/ConnectionTimeline";
 import { PersistentInstallCard } from "./console/PersistentInstallCard";
+import { useProjects } from "./hooks/use-projects";
 import { useDraftPad } from "./console/DraftPad";
 import { useClipboardImage } from "./console/ClipboardImage";
 import { isTurnRunning } from "./console/types";
@@ -289,7 +290,7 @@ export default function App() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [hosts, setHosts] = useState<Host[]>([]);
   const current = sessions.find((x) => x.id === sid);
-  const { history: sessionHistory, rename: renameHistory, activeAgents, notices, completed, signalAgent, beginCommand, endCommand, forget: forgetHistory } = useSessionHistory(current);
+  const { history: sessionHistory, rename: renameHistory, activeAgents, notices, completed, signalAgent, toggleHooks, hookNotice, beginCommand, endCommand, forget: forgetHistory } = useSessionHistory(current);
   const sessionOnline = !current || current.state === "Connected" || current.state === "Reconfirming";
   const sessionsRef = useRef<SessionInfo[]>([]);
   // 多台主机同时离线时，各会话独立推进重试次数。
@@ -3017,6 +3018,14 @@ export default function App() {
       return true;
     });
     term.parser.registerOscHandler(777, (data) => {
+      if (data.startsWith("TinySSH;")) {
+        if (background() && termsRef.current.get(sessionSid)?.term === term &&
+            sessionsRef.current.some(s => s.id === sessionSid && s.state === "Connected")) {
+          const notice = hookNotice(sessionSid, data);
+          if (notice) flashAndNotify(notice.name + " · " + noticeText(notice));
+        }
+        return true;
+      }
       if (!background() || !data.startsWith("notify;")) return false;
       const agent = signalAgent(sessionSid);
       if (!agent) return false;
@@ -6070,6 +6079,7 @@ export default function App() {
   const escKeepFocusRef = useRef(false);
   const closeTopOverlayRef = useRef<() => boolean>(() => false);
   closeTopOverlayRef.current = (): boolean => {
+    if (projects.open) { projects.close(); return true; }
     if (draftPad.open) { draftPad.close(); return true; }
     // 文件动作菜单 z-index 高于一切遮罩（z200），先关它、且只关它（保留文件面板）。
     // 它此前不在这条链里：移动端返回会先关掉整个文件面板，菜单孤零零留在终端上。
@@ -7307,10 +7317,18 @@ export default function App() {
       pasteConfirm || osc52Ask || pendingDrop || paletteOpen || persistentModal || monitorOpen || tmuxWallSid),
     identity: JSON.stringify(current && endpoints.get(current.id)) ?? "",
   });
-  const dialogModal = !!(draftPad.open || editor.modal || clipImage.open || paletteOpen || persistentModal || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
+  const projects = useProjects({
+    host: current ? hosts.find(h => h.id === current.host_id) : workspaceHost,
+    hosts, current, sessions, endpoints, cwd: sessionCwd?.sid === sid ? sessionCwd.cwd : null,
+    active: () => sidRef.current, navigation: () => focusGenRef.current,
+    blocked: () => modalRef.current || broadcastRef.current.length > 0 || !!splitPanes,
+    pick: target => void attachSession(target), toast: pushToast,
+    connect: (h, onDone) => createSession(h, false, undefined, undefined, true, { onDone, newProject: true }, true),
+  });
+  const dialogModal = !!(projects.open || draftPad.open || editor.modal || clipImage.open || paletteOpen || persistentModal || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
     || detail || detailErr || showAddHost || showQuickConnect || showSettings
     || !!restoring);
-  const modal = !!(draftPad.open || editor.modal || clipImage.open || paletteOpen || persistentModal || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
+  const modal = !!(projects.open || draftPad.open || editor.modal || clipImage.open || paletteOpen || persistentModal || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
     || detail || detailErr || showAddHost || showQuickConnect || showSettings
     // 大屏覆盖层与 tmux 墙是整幅视觉顶层：不收进模态门的话，Ctrl/⌘F 会在遮罩
     // 后面打开看不见的搜索框并抢焦，Ctrl/⌘W 还会在墙后面弹「关闭会话」确认。
@@ -7386,6 +7404,7 @@ export default function App() {
   const deleteHost = async (id: string) => {
     try {
       await invoke("delete_host", { id });
+      projects.removeHost(id);
       await refreshLists();
     } catch (e) {
       setConnError({ title: t("删除主机失败"), detail: friendlyError(e) });
@@ -8046,7 +8065,7 @@ export default function App() {
   // session_cwd 到达（cwd 可用性已知）才起链；每会话一次（有快照恢复的会话不再首载——
   // 恢复的位置优先），后续浏览位置不回跳。
   useEffect(() => {
-    if (!sid || sftpFirstSidRef.current === sid || !sessionCwd || sessionCwd.sid !== sid) return;
+    if (rightPanel !== "files" || !sid || sftpFirstSidRef.current === sid || !sessionCwd || sessionCwd.sid !== sid) return;
     sftpFirstSidRef.current = sid;
     void (async () => {
       if (sessionCwd.cwd) {
@@ -8066,7 +8085,7 @@ export default function App() {
         if (sidRef.current === sid && sftpGenRef.current === gen) setSftpErr(friendlyError(e));
       }
     })();
-  }, [sid, sessionCwd, loadDir, navigateTo]);
+  }, [rightPanel, sid, sessionCwd, loadDir, navigateTo]);
 
   // R31 §350 显示列表：隐藏项过滤 + 名称筛选 + 排序（目录恒在前；
   // 未知大小/时间恒排后且不参与方向翻转——不以 0 冒充，§352）
@@ -8224,6 +8243,28 @@ export default function App() {
   }, [rightPanel, sftpScrollCrumbs]);
   // 文件动作菜单（双击/Enter 文件→可用动作，不直接执行 §350）：点外/Esc 关；
   // rev-r31 低-7：打开即移焦入菜单（键盘 Enter 激活路径可达；Esc 即关）
+  const sftpProjectActions = () => {
+    if (!sftpMenu || isMobilePlatform() || current?.kind !== "ssh" || current.state !== "Connected" ||
+        sftpLoading || sftpErr || splitPanes) return {};
+    const { source, dir, generation, name, kind, isDir } = sftpMenu;
+    const path = joinPath(dir, name);
+    const valid = () => {
+      if (!source || source !== sidRef.current || source !== current.id || source !== sftpPrevSidRef.current ||
+          dir !== sftpPathRef.current || generation !== sftpGenRef.current ||
+          !sftpEntries?.some(e => e.name === name && e.kind === kind && e.is_dir === isDir) ||
+          !path.startsWith("/") || /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(path)) {
+        pushToast("info", t("无法核实远端路径，请重新选择。"));
+        return false;
+      }
+      return true;
+    };
+    const reference = projects.files.reference(path);
+    return {
+      onDraftPath: draftPad.appendPath ? () => { if (valid()) draftPad.appendPath?.(path); } : undefined,
+      onProject: isDir && kind !== "symlink" ? () => { if (valid()) projects.files.fromFolder(path); } : undefined,
+      reference: reference && { ...reference, valid },
+    };
+  };
   const sftpMenuRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!sftpMenu) return;
@@ -8542,7 +8583,7 @@ export default function App() {
     draft?: HostDraft,
     localShellPath?: string,
     localNew = true,
-    observer?: { onAttempt?: (attemptId: string) => void; onDone?: (sid: string | null) => void; viewId?: string | null; configurePersistent?: boolean },
+    observer?: { newProject?: boolean; onAttempt?: (attemptId: string) => void; onDone?: (sid: string | null) => void; viewId?: string | null; configurePersistent?: boolean },
     direct = false,
   ) => {
     if (!draft && needsHostPassword(host)) {
@@ -8592,7 +8633,7 @@ export default function App() {
       //（本机右键「用 … 新开」），否则按 KV 默认选择换算成路径；重连 respawn 复用。
       // 显式入口默认 new_session（「新开」语义绕过幂等合并——在途时第二次带不同
       // shell 的选择会被合并吞掉）；仅启动自动开传 false 保幂等。
-      let opts: BeginConnectionOpts | undefined;
+      let opts: BeginConnectionOpts | undefined = observer?.newProject ? { new_session: true } : undefined;
       if (host.id === "local" && !draft) {
         const chosen = localShellPath ?? (localShellId ? localShells.find((s) => s.id === localShellId)?.path : undefined);
         if (chosen || localNew) {
@@ -9805,6 +9846,16 @@ export default function App() {
       keywords: "一次性 临时 connect",
       run: () => { setShowQuickConnect(true); setShowAddHost(false); setShowImport(false); },
     });
+    const projectHost = active ? hosts.find(h => h.id === active.host_id) : workspaceHost;
+    if (paletteOpen && projectHost && !splitPanes && !isMobilePlatform()) {
+      items.push({ id: "projects", group: t("连接"), title: t("项目收藏"), hint: projectHost.name,
+        keywords: "project folder 目录", run: () => projects.show() });
+      // 仅在面板打开时组织当前主机的搜索项，选择后先核对，绝不直接建连。
+      projects.list.forEach((p, i) => items.push({
+        id: "project-" + i, group: t("项目收藏"), title: p.name, hint: p.path,
+        keywords: [p.tool, p.path, projectHost.name].join(" "), run: () => projects.show(p),
+      }));
+    }
     if (active) {
       const menuHost = hosts.find((x) => x.id === active.host_id);
       if (menuHost) {
@@ -10199,6 +10250,9 @@ export default function App() {
   );
   const sessionToolbar = current && (
     <SessionToolbar
+      hookAgent={!isMobilePlatform() ? activeAgents.get(current.id) : undefined}
+      onHooks={start => toggleHooks(current.id, start)}
+      onProjects={!isMobilePlatform() && currentHost ? () => projects.show() : undefined}
       onDraft={draftPad.show} hasDraft={draftPad.hasDraft}
       current={current} cwd={currentCwd} sid={sid} oscTitles={oscTitles}
       searchOpen={searchOpen} splitMenu={splitMenu} splitPanes={visibleSplit} autoStacked={autoStack === splitPanes?.id}
@@ -10920,6 +10974,7 @@ export default function App() {
         {/* R23/P1 危险确认对话框群（拆分③出仓 components/confirm-dialogs.tsx） */}
         {clipImage.view}
         {draftPad.view}
+        {projects.view}
         <ConfirmDialogs
           confirm={confirm} setConfirm={setConfirm}
           closeConfirmRef={closeConfirmRef} confirmImpact={confirmImpact} confirmAction={confirmAction}
@@ -11002,7 +11057,7 @@ export default function App() {
           onPointerDownCapture={attachHint ? () => setAttachHint(false) : undefined}
           onKeyDownCapture={attachHint ? () => setAttachHint(false) : undefined}>
           {!sid && workspaceHost ? (
-            <HostStart host={workspaceHost} rows={resumeRows.filter(r => r.host_id === workspaceHost.id)}
+            <HostStart projects={projects.list} onProjects={projects.show} host={workspaceHost} rows={resumeRows.filter(r => r.host_id === workspaceHost.id)}
               history={sessionHistory} attaching={attaching} connecting={connectingIds.has(workspaceHost.id)}
               preferred={preferredHosts.has(workspaceHost.id)} resume={r=>void reattachPersistentRef(r)}
               connect={mode=>void createSession(workspaceHost, false, undefined, undefined, true,
@@ -11780,17 +11835,7 @@ export default function App() {
       {editor.view}
       {sftpMenu && (
         <SftpFileMenu
-          onDraftPath={current?.kind === "ssh" && draftPad.appendPath && !sftpLoading && !sftpErr ? () => {
-            const { source, dir, generation, name } = sftpMenu;
-            const path = joinPath(dir, name);
-            if (!source || source !== sidRef.current || source !== current.id || source !== sftpPrevSidRef.current ||
-                dir !== sftpPathRef.current || generation !== sftpGenRef.current || !sftpEntries?.some(e => e.name === name) ||
-                !path.startsWith("/") || /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(path)) {
-              pushToast("info", t("无法核实远端路径，请重新选择。"));
-              return;
-            }
-            draftPad.appendPath?.(path);
-          } : undefined}
+          {...sftpProjectActions()}
           preview={!isMobilePlatform() && current?.kind === "ssh" ? path => void editor.open({
             sid:current.id, path, host:sessionEndpoint(current) || current.host_name,
           }) : undefined}

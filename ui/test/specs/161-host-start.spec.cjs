@@ -18,6 +18,12 @@ module.exports = {
     if(process.env.TINYSSH_UI_SHOTS) await page.screenshot({path:process.env.TINYSSH_UI_SHOTS+"/host-start.png",animations:"disabled"});
     const count=()=>page.evaluate(async()=>(await window.__demoInvoke("list_sessions",{})).length);
     const before=await count();
+    await id("host-projects").click();
+    await id("project-path").fill("/srv/demo");
+    ck.check("未验证主机指纹时无法保存",await id("project-save").isDisabled());
+    await page.keyboard.press("Escape");
+    await id("project-panel").waitFor({state:"hidden"});
+    ck.eq("浏览项目不建连",await count(),before);
     await id("host-empty-alternative").click();
     await page.locator(".hk-actions button").filter({hasText:"信任并连接"}).click();
     await id("persistent-install-card").waitFor();

@@ -559,6 +559,11 @@ impl SshChannel {
         self.seen_fingerprint.lock().await.clone()
     }
 
+    /// 此次握手实际核验的跳板指纹，顺序与目标参数一致。
+    pub async fn seen_hop_fingerprints(&self) -> Vec<String> {
+        self.hop_fingerprints.lock().await.clone()
+    }
+
     /// 连接 + 认证 + 打开持久 shell（PTY）。
     /// ProxyJump（FR-9）：hops 非空时逐跳建链——hop0 直接 TCP，第 i 跳经前一跳
     /// direct-tcpip 通道（into_stream 字节流）connect_stream 握手。每跳独立
@@ -728,8 +733,8 @@ impl SshChannel {
         )
         .await?;
 
+        *self.hop_fingerprints.lock().await = fingerprints;
         if !open_pty_shell {
-            *self.hop_fingerprints.lock().await = fingerprints;
             *self.handle.lock().await = Some(handle);
             self.restore_remote_forwards().await;
             return Ok(());

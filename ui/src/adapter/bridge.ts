@@ -147,6 +147,7 @@ interface CmdArgs {
   // 自身开销监控（本轮）：本进程 CPU/内存，无参只读
   read_self_metrics: undefined;
   shell_capability: { sid: string };
+  launch_workspace_project: { sid: string; project: wire.ProjectLaunch };
   enter_workspace_dir: { source: string; sid: string; path: string };
   session_cwd: { sid: wire.SessionId };
   // P1-b（FR-10 V2）：命令块查询（最近 N 条旧→新）
@@ -282,6 +283,7 @@ interface CmdRet {
   updater_install: boolean;
   read_self_metrics: wire.SelfMetrics | null;
   shell_capability: wire.ShellCapability;
+  launch_workspace_project: void;
   enter_workspace_dir: void;
   session_cwd: string | null;
   read_blocks: wire.BlockInfo[];

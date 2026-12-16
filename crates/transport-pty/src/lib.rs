@@ -248,6 +248,7 @@ pub struct LocalPtyChannel {
     /// 启动期集成注入是否成功（bash/zsh/fish/powershell·pwsh 判型命中即 true；
     /// respawn 时随新 shell 重估）。这是**先验**：标记回流与否由屏幕观测。
     pub integration: AtomicBool,
+    project_shell: AtomicBool,
     /// 用户指定的 shell 可执行路径（本地终端一等公民轮：设置「本地 Shell」/
     /// 右键指定 shell）。None=默认解析；respawn（重连）复用同一选择。
     shell_override: Option<String>,
@@ -673,6 +674,7 @@ pub async fn spawn_local_pty(
         size: Mutex::new((cols, rows)),
         tmp: std::sync::Mutex::new(None),
         integration: AtomicBool::new(false),
+        project_shell: AtomicBool::new(false),
         shell_override: shell,
     });
     channel.respawn().await?;
@@ -803,6 +805,10 @@ impl LocalPtyChannel {
         if let Some(old) = self.tmp.lock().unwrap().replace(tmp) {
             let _ = std::fs::remove_dir_all(old);
         }
+        self.project_shell.store(
+            cfg!(unix) && matches!(plan, ShellSpawn::Bash { .. } | ShellSpawn::Zsh { .. }),
+            Ordering::SeqCst,
+        );
         self.integration
             .store(!matches!(plan, ShellSpawn::Plain { .. }), Ordering::SeqCst);
         // 代际推进必须先于 alive 再武装（R2-2 补口）：读线程 teardown 的代际闸
@@ -1112,6 +1118,10 @@ impl ChannelHandle for LocalPtyChannel {
         self.output_tx.subscribe()
     }
 
+    fn supports_project_shell(&self) -> bool {
+        self.project_shell.load(Ordering::SeqCst)
+    }
+
     /// C3 扩面（P1 终端轮）：本地通路对 shell 集成有**先验**——构造期就知道判型
     /// 结果（rcfile/ZDOTDIR/-C/脚本四种注入），远端通路没有（注入由 host_setting
     /// 决定且只看回流标记）。
@@ -1317,6 +1327,11 @@ async fn copy_file(
         total += n as u64;
         progress(total, total_len);
     }
+    // Tokio File 的最后一块仍可能在后台写入。返回前等待完成并传递延迟错误，
+    // 使上层紧随其后的临时文件长度核对与提交看到完整内容。
+    dst.flush()
+        .await
+        .map_err(|e| Error::Io(format!("flush: {e}")))?;
     Ok(total)
 }
 

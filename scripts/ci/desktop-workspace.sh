@@ -71,6 +71,27 @@ SH
 if [[ ${1:-} == --editor ]]; then
   docker exec -u alpha "$container" sh -ec 'cd /home/alpha; echo first > note.txt; cp -p note.txt twin.txt'
 fi
+if [[ " $* " == *" --projects "* ]]; then
+  docker exec -u alpha "$container" mkdir -p "/home/alpha/Project Demo"
+  docker exec -i "$container" sh -ec 'cat > /usr/bin/codex; chmod 755 /usr/bin/codex' <<'SH'
+#!/bin/sh
+set -eu
+[ "$#" = 1 ] && [ "$1" = resume ] && [ "$PWD" = "/home/alpha/Project Demo" ] || exit 42
+# 合成 PTY 接收端。逐字节核对括号边界、中文与换行，额外读取一字节捕获多发的回车。
+trap 'printf "\033[?2004l"; stty sane' EXIT
+stty raw -echo
+printf '\033[?2004hPROJECT_PICKER_OK\r\n'
+printf '\033[200~检查草稿\n第二行\033[201~' > "$HOME/expected"
+dd bs=1 count="$(wc -c < "$HOME/expected")" of="$HOME/actual" 2>/dev/null
+stty min 0 time 4
+dd bs=1 count=1 >> "$HOME/actual" 2>/dev/null
+cmp "$HOME/expected" "$HOME/actual" || exit 43
+printf 'SSH_DRAFT_OK\r\n'
+sleep 1
+printf '\033]777;TinySSH;1;codex;waiting\007'
+sleep 2
+SH
+fi
 password=$(openssl rand -hex 24)
 for account in alpha bravo charlie; do
   printf '%s:%s\n' "$account" "$password"

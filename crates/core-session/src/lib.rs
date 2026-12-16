@@ -19,6 +19,7 @@ mod tmux_view;
 mod transfer_registry;
 pub mod triggers;
 mod workspace_dir;
+pub use workspace_dir::{ProjectAction, ProjectLaunch};
 
 mod connection;
 mod session_api_impl;

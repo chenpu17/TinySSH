@@ -78,6 +78,11 @@ pub trait ChannelHandle: Send + Sync {
         None
     }
 
+    /// 本机实际启动了支持项目启动语法的 Bash/Zsh。未知通路一律回落手动启动。
+    fn supports_project_shell(&self) -> bool {
+        false
+    }
+
     /// 通路是否存活。
     async fn is_alive(&self) -> bool;
 

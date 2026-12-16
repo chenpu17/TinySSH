@@ -6,6 +6,8 @@
 // ssh_config 预览/导入、TOFU 指纹门（create_session 内挂起等决定，与真实
 // 后端同构，拒绝走 HostKeyRejected）、未知命令显式报错（不再静默 null）。
 
+import { safeProjectPath, projectCommand } from "./workspace/projects";
+import type { ProjectLaunch } from "./adapter/wire";
 import { apiError } from "./adapter/errors";
 import { normalizeTmuxSessionName } from "./tmux-session-name";
 // 版本号直连 package.json（与 app-data 的 APP_VERSION 同一来源）而非导入 app-data：
@@ -302,6 +304,8 @@ const demoState = {
   // R33 判别钩子：session_brief cwd 覆写（undefined=未覆写走默认；null=模拟 shell
   // 集成未上报无可信 cwd——§354「没有可信 cwd」分支在 demo 域的可达面）
   briefCwdOverride: undefined as string | null | undefined,
+  projectDirs: new Map<string,string>(),
+  inputStarted: new Set<string>(),
   // R40（§6.6/D02）判别钩子：预置「端口占用」集合——start_forward 命中即回
   // forward_listen_failed{field:"listen"}（demo 无真实监听，故以钩子模拟冲突）
   forwardConflictPorts: new Set<number>(),
@@ -315,7 +319,7 @@ const demoState = {
   quickHosts: new Map<string, DemoHost>(),
   hosts: [
     { id: "local", name: "本机", address: "local", port: 0, username: "ops", auth_type: "Password" },
-    { id: "h-prod1", name: "prod-1", address: "10.0.0.11", port: 22, username: "ops", auth_type: "Password", fingerprint: "SHA256:hVvBTD1MEAi8sdrrIXVLdpXH9SL8MKdHmZ6geX2U4YI" },
+    { id: "h-prod1", name: "prod-1", shell_integration: true, address: "10.0.0.11", port: 22, username: "ops", auth_type: "Password", fingerprint: "SHA256:hVvBTD1MEAi8sdrrIXVLdpXH9SL8MKdHmZ6geX2U4YI" },
     { id: "h-prod2", name: "prod-2（演示连接失败）", address: "10.0.0.12", port: 22, username: "ops", auth_type: "Password" },
     { id: "h-otp1", name: "otp-1（演示 2FA）", address: "otp.demo", port: 22, username: "ops", auth_type: "Password" },
     // R21（§306）：echo=false 演示主机——验证码输入不回显（遮蔽断言面）
@@ -1112,6 +1116,8 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       return sid;
     }
     case "close_session": {
+      demoState.inputStarted.delete(String(args?.sid));
+      demoState.projectDirs.delete(String(args?.sid));
       const sid = args?.sid as string;
       const s = demoState.sessions.find((x) => x.id === sid);
       if (s) {
@@ -1720,11 +1726,32 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const now = Date.now();
       return demoState.sessions.map((s) => ({ session_id: s.id, idle_ms: Math.max(0, now - s.lastOutAt) }));
     }
+    case "launch_workspace_project": {
+      const sid = String(args?.sid ?? "");
+      const project = args?.project as ProjectLaunch;
+      const s = demoState.sessions.find(x => x.id === sid);
+      const host = s && demoState.hosts.find(h => h.id === s.host_id);
+      const target = project.route[0];
+      const snap = s?.host_snapshot;
+      const match = s?.kind === "local" ? !project.route.length :
+        target && snap && target.id === s?.host_id && snap.fingerprint && target.fingerprint === snap.fingerprint &&
+        target.username === snap.username && target.address === snap.address && target.port === snap.port &&
+        target.auth_type === snap.auth_type && target.identity_id === (snap.identity_id ??
+          (snap.auth_type === "Password" ? "pwd-" + s.host_id : null)) &&
+        !snap.jump_host_id && project.route.length === 1;
+      if (!s || !host || !match || host.startup_command?.trim() || host.shell_integration === false ||
+          s.state !== "Connected" || s.persistent || !safeProjectPath(project.path) ||
+          typeof projectCommand(project.action) !== "string" || demoState.inputStarted.has(sid))
+        throw apiError("invalid_input","终端或路径已变化，未启动项目");
+      demoState.inputStarted.add(sid);
+      demoState.projectDirs.set(sid,project.path);
+      return null;
+    }
     case "enter_workspace_dir": return null;
     case "session_cwd": {
       const sid = args?.sid as string;
       if (!demoState.sessions.some((x) => x.id === sid)) return null;
-      return demoState.briefCwdOverride === undefined ? "/var/log/nginx" : demoState.briefCwdOverride;
+      return demoState.projectDirs.get(sid) ?? (demoState.briefCwdOverride === undefined ? "/var/log/nginx" : demoState.briefCwdOverride);
     }
     // P1-b（FR-10 V2）：命令块查询。demo 无 BlockIndex——按 sid 给**确定性**合成块
     //（时间相对 now，含失败块，供面板断言与跳转最近失败）；
@@ -1956,6 +1983,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       };
     }
     case "send_keys": {
+      demoState.inputStarted.add(String(args?.sid));
       const sid = args?.sid as string;
       const keys = (args?.keys as string) ?? "";
       // 演示 shell 唯一会「执行」的命令：ping（见 demoPingStart）。跑表中 Ctrl+C = 停表出统计

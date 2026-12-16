@@ -15,11 +15,14 @@ const tools = {
 } as const;
 type Tool = keyof typeof tools;
 type Agent = keyof typeof agents;
-type Running = { name: string; project?: string; start?: string };
-type Command = { started: number; timer?: number; agent?: Running; notified?: boolean };
+type Running = { name: string; project?: string; start?: string; hooks?: boolean };
+type HookStatus = "waiting" | "done";
+type Command = { started: number; timer?: number; agent?: Running; tool?: Agent; notified?: boolean; hook?: HookStatus; events?: number[] };
 export type ActiveAgents = ReadonlyMap<string, Running>;
-export type AgentNotice = Running & { kind: "attention" | "exit" | "failed" };
+export type AgentNotice = Running & { kind: "attention" | "exit" | "failed" | HookStatus };
 export function noticeText(n: AgentNotice) {
+  if (n.kind === "done") return t("工具报告本轮完成");
+  if (n.kind === "waiting") return t("工具请求关注");
   return n.kind === "attention" ? t("等待关注") : n.kind === "exit" ? t("已退出") : t("非零退出");
 }
 
@@ -35,6 +38,9 @@ function projectName(cwd: string | null) {
 
 // 只认直接调用的可执行文件。参数、管道、脚本和任意终端标题不能决定图标。
 function commandTool(command: string): Tool | undefined {
+  // 单独允许项目启动器的固定格式，不推断任意复合命令。
+  const launch = /^builtin cd -- '\/[\p{L}\p{N}._ +@,()/-]*' && builtin printf '\\033\]7;file:\/\/localhost%s\\007' "\$PWD" && command (codex(?: resume)?|claude(?: --resume)?|agy)$/u.exec(command.trim());
+  if (launch) return launch[1].split(" ")[0] as Agent;
   if (/[;&|\r\n]/.test(command.trim()) || /\s(?:--help|--version|-h|-V)\s*$/.test(command)) return;
   const first = command.trimStart().match(/^(?:"([^"]+)"|'([^']+)'|(\S+))(?=\s|$)/);
   if (!first) return;
@@ -110,7 +116,7 @@ export function useSessionHistory(current?: SessionInfo) {
     const read = () => {
       if (!document.hasFocus()) return;
       const command = commands.current.get(activeSid);
-      if (command) command.notified = false;
+      if (command) { command.notified = false; command.hook = undefined; }
       clearNotice(activeSid);
     };
     read();
@@ -125,6 +131,35 @@ export function useSessionHistory(current?: SessionInfo) {
     command.notified = true;
     setNotices(prev => new Map(prev).set(sid, { ...agent, kind: "attention" }));
     return agent;
+  }, []);
+  // 只为用户当下选中的运行实例启用。退出、重连或新命令均会销毁此令牌。
+  const toggleHooks = useCallback((sid: string, start: string) => {
+    const command = commands.current.get(sid);
+    if (!command?.agent || command.agent.start !== start) return;
+    const next = { ...command.agent, hooks: !command.agent.hooks };
+    command.agent = next;
+    command.hook = undefined;
+    command.events = [];
+    setAgents(prev => new Map(prev).set(sid, next));
+  }, []);
+  const hookNotice = useCallback((sid: string, data: string): AgentNotice | undefined => {
+    // OSC 是不可信提示，不接收远端标题、标识、正文或命令。只接受固定协议。
+    if (data.length > 48) return;
+    const command = commands.current.get(sid);
+    if (!command?.agent?.hooks || !command.tool) return;
+    const prefix = "TinySSH;1;" + command.tool + ";";
+    if (!data.startsWith(prefix)) return;
+    const kind = data.slice(prefix.length);
+    if ((kind !== "waiting" && kind !== "done") || kind === command.hook) return;
+    const now = performance.now();
+    const recent = (command.events ?? []).filter(time => now - time < 10000);
+    if (recent.length >= 4) return;
+    command.events = [...recent, now];
+    command.hook = kind;
+    command.notified = true;
+    const notice: AgentNotice = { ...command.agent, kind };
+    setNotices(prev => new Map(prev).set(sid, notice));
+    return notice;
   }, []);
   const endCommand = useCallback((sid: string, reason: "reset" | "prompt" | number = "reset") => {
     // D 之后通常紧跟 A，不能让提示符把刚到的后台退出提醒抹掉。
@@ -171,19 +206,21 @@ export function useSessionHistory(current?: SessionInfo) {
         if (Object.hasOwn(agents, tool)) {
           const name = agents[tool as Agent];
           const start = block.start;
-          token.agent = { name };
+          token.tool = tool as Agent;
+          token.agent = { name, start };
           setAgents(prev => new Map(prev).set(sid, { name, start }));
           const project = projectName(await invoke("session_cwd", { sid }));
           if (!project || !current()) return;
-          token.agent = { name, project };
-          setAgents(prev => new Map(prev).set(sid, { name, project, start }));
+          const next = { ...token.agent, project };
+          token.agent = next;
+          setAgents(prev => new Map(prev).set(sid, next));
         }
       } catch { /* 辅助标识不干扰终端 */ }
     }, 180);
   }, [endCommand, update]);
   const forget = useCallback((row: RemoteSessionRef) => update(remoteKey(row), null), [update]);
   return {
-    history, activeAgents, notices, completed, signalAgent, beginCommand, endCommand, forget,
+    history, activeAgents, notices, completed, signalAgent, toggleHooks, hookNotice, beginCommand, endCommand, forget,
     rename(session: SessionInfo | undefined, alias: string) {
       const key = keyOf(session);
       if (key) update(key, { alias: alias || undefined });

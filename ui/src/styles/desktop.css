@@ -730,13 +730,13 @@ body:not(.split-dragging) .desktop-workspace .pane-div:not(:hover,:focus-visible
 
 /* 后台工具的未读提示与连接状态点相互独立，查看后即清。 */
 :is(.tab, .hp-session)[data-notice] { --notice: var(--warn-text); }
-:is(.tab, .hp-session)[data-notice="exit"] { --notice: var(--accent-text); }
+:is(.tab, .hp-session):is([data-notice="exit"],[data-notice="done"]) { --notice: var(--accent-text); }
 :is(.tab, .hp-session)[data-notice="failed"] { --notice: var(--danger); }
 .desktop-workspace .tab[data-notice] .tab-label { color: var(--notice); }
 .tab[data-notice] .tab-label::before {
   content: "◆"; font-size: .67em; margin-inline-end: 5px; vertical-align: .12em;
 }
-.tab[data-notice="exit"] .tab-label::before { content: "✓"; font-size: .9em; }
+.tab:is([data-notice="exit"],[data-notice="done"]) .tab-label::before { content: "✓"; font-size: .9em; }
 .tab[data-notice="failed"] .tab-label::before { content: "!"; font-size: 1em; }
 .host-persistent .hp-session[data-notice] .hp-state { color: var(--notice); }
 .host-empty button.host-resume {

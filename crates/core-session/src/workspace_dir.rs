@@ -77,3 +77,243 @@ fn workspace_path_is_data() {
         assert!(!safe_dir(bad));
     }
 }
+
+/// 只接受固定动作，不从收藏、终端标题或 IPC 接收可执行文本。
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectAction {
+    Shell,
+    Claude,
+    Codex,
+    Agy,
+    ClaudeResume,
+    CodexResume,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectLaunch {
+    pub path: String,
+    pub action: ProjectAction,
+    /// 本机为空。SSH 第一项为目标主机，其余为实际跳板，按由近及远排列。
+    pub route: Vec<JumpIdentity>,
+}
+
+impl ProjectLaunch {
+    fn command(&self) -> Result<String> {
+        if !safe_dir(&self.path) {
+            return Err(Error::InvalidInput("目录格式不支持，请手动进入".into()));
+        }
+        let suffix = match self.action {
+            ProjectAction::Shell => "",
+            ProjectAction::Claude => " && command claude",
+            ProjectAction::Codex => " && command codex",
+            ProjectAction::Agy => " && command agy",
+            ProjectAction::ClaudeResume => " && command claude --resume",
+            ProjectAction::CodexResume => " && command codex resume",
+        };
+        // 显式路径只作为单引号内的数据。复用交互 Shell 的 PATH，cd 失败不能启动工具。
+        // 工具可能长时间占用前台。切换成功时立即按集成协议报告实际 PWD，
+        // 避免直到下一次提示符才发现已换目录。格式串固定，路径只作数据。
+        let cwd = if suffix.is_empty() {
+            ""
+        } else {
+            r#" && builtin printf '\033]7;file://localhost%s\007' "$PWD""#
+        };
+        Ok(format!("builtin cd -- '{}'{}{}\r", self.path, cwd, suffix))
+    }
+
+    fn matches(&self, host: &Host, jumps: &[JumpIdentity], local: bool) -> bool {
+        if local {
+            return host.id == "local" && self.route.is_empty() && jumps.is_empty();
+        }
+        let Some((target, route)) = self.route.split_first() else {
+            return false;
+        };
+        host.id != "local"
+            && target.id == host.id
+            && target.address == host.address
+            && target.username == host.username
+            && target.port == host.port
+            && target.auth_type == host.auth_type
+            && target.identity_id == host.identity_id
+            && target.fingerprint == host.fingerprint
+            && target.jump_host_id == host.jump_host_id
+            && route == jumps
+            && route.len() <= 3
+            && self
+                .route
+                .iter()
+                .all(|h| h.fingerprint.as_ref().is_some_and(|f| !f.is_empty()))
+    }
+}
+
+impl SessionManager {
+    /// 桌面端显式确认后的一次性启动，仅新建、未输入、未重连的普通通道可用。
+    pub async fn launch_workspace_project(&self, sid: &str, project: ProjectLaunch) -> Result<()> {
+        let to = self.get(sid)?;
+        let cmd = project.command()?;
+        let local = to.kind == "local";
+        let supported = if local {
+            to.channel.supports_project_shell()
+        } else {
+            to.host.shell_integration == Some(true)
+                && to.project_shell.load(AtomicOrdering::Acquire)
+        };
+        if !supported {
+            return Err(Error::InvalidInput(
+                "请在启用 Shell 集成的 Bash 或 Zsh 中启动项目".into(),
+            ));
+        }
+        if to.channel.is_persistent()
+            || !project.matches(&to.host, &to.jump_chain, local)
+            || to
+                .host
+                .startup_command
+                .as_ref()
+                .is_some_and(|s| !s.trim().is_empty())
+        {
+            return Err(Error::InvalidInput(
+                "连接身份或启动配置已变化，未启动项目".into(),
+            ));
+        }
+        let bytes = charset::encode(to.host.charset, &cmd);
+        let mut last = to.last_human_input.lock().await;
+        if *to.state.lock().await != SessionState::Connected {
+            return Err(Error::InvalidInput("终端未连接".into()));
+        }
+        {
+            let mut screen = to.screen.lock().await;
+            if bytes != cmd.as_bytes()
+                || last.is_some()
+                || to.transfer_epoch.load(AtomicOrdering::SeqCst) != 0
+                || !screen.shell_integration_present()
+                || !screen.prompt_ready()
+            {
+                return Err(Error::InvalidInput(
+                    "终端状态已变更，请在终端手动启动".into(),
+                ));
+            }
+            screen.register_outgoing(cmd.as_bytes(), term_core::BlockSource::Human);
+        }
+        // 即使远端只接收了一部分，后续调用也不会再写一次。
+        *last = Some(std::time::Instant::now());
+        to.channel.write(&bytes).await
+    }
+}
+
+#[test]
+fn project_commands_are_closed_and_paths_are_data() {
+    let project = |action, path: &str| ProjectLaunch {
+        action,
+        path: path.into(),
+        route: vec![],
+    };
+    assert_eq!(
+        project(ProjectAction::CodexResume, "/srv/前端 (v2)")
+            .command()
+            .unwrap(),
+        "builtin cd -- '/srv/前端 (v2)' && builtin printf '\\033]7;file://localhost%s\\007' \"$PWD\" && command codex resume\r"
+    );
+    assert_eq!(
+        project(ProjectAction::ClaudeResume, "/tmp")
+            .command()
+            .unwrap(),
+        "builtin cd -- '/tmp' && builtin printf '\\033]7;file://localhost%s\\007' \"$PWD\" && command claude --resume\r"
+    );
+    assert_eq!(
+        project(ProjectAction::Shell, "/tmp").command().unwrap(),
+        "builtin cd -- '/tmp'\r"
+    );
+    for path in [
+        "",
+        "~/project",
+        "//server",
+        "/p'\n",
+        "/a/../b",
+        "/a\u{1b}",
+        "/a\u{202e}",
+        "/a;pwd",
+        "/$(pwd)",
+    ] {
+        assert!(project(ProjectAction::Agy, path).command().is_err());
+    }
+    for bad in ["agy_resume", "codex --last", "claude --continue", "custom"] {
+        assert!(serde_json::from_value::<ProjectAction>(serde_json::json!(bad)).is_err());
+    }
+}
+
+#[test]
+fn project_rejects_changed_route_and_unverified_identity() {
+    let host = Host {
+        id: "target".into(),
+        name: "project".into(),
+        address: "example.test".into(),
+        port: 22,
+        username: "user".into(),
+        auth_type: AuthType::Agent,
+        identity_id: None,
+        tags: vec![],
+        fingerprint: Some("target-fingerprint".into()),
+        shell_integration: Some(true),
+        charset: Charset::Utf8,
+        jump_host_id: Some("bastion".into()),
+        startup_command: None,
+    };
+    let target = JumpIdentity {
+        id: host.id.clone(),
+        address: host.address.clone(),
+        port: host.port,
+        username: host.username.clone(),
+        auth_type: host.auth_type,
+        identity_id: None,
+        fingerprint: host.fingerprint.clone(),
+        jump_host_id: host.jump_host_id.clone(),
+    };
+    let hop = JumpIdentity {
+        id: "bastion".into(),
+        address: "bastion.example.test".into(),
+        jump_host_id: None,
+        ..target.clone()
+    };
+    let p = ProjectLaunch {
+        action: ProjectAction::Shell,
+        path: "/srv".into(),
+        route: vec![target, hop.clone()],
+    };
+    assert!(p.matches(&host, std::slice::from_ref(&hop), false));
+    assert!(!p.matches(&host, &[], false));
+    assert!(!p.matches(
+        &host,
+        &[JumpIdentity {
+            username: "other".into(),
+            ..hop.clone()
+        }],
+        false
+    ));
+    assert!(!p.matches(
+        &Host {
+            fingerprint: None,
+            ..host.clone()
+        },
+        std::slice::from_ref(&hop),
+        false
+    ));
+    assert!(!p.matches(
+        &Host {
+            port: 2222,
+            ..host.clone()
+        },
+        std::slice::from_ref(&hop),
+        false
+    ));
+    assert!(!p.matches(
+        &Host {
+            identity_id: Some("other".into()),
+            ..host.clone()
+        },
+        std::slice::from_ref(&hop),
+        false
+    ));
+    assert!(!p.matches(&host, &[], true));
+}

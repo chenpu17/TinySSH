@@ -882,3 +882,10 @@ export interface UpdaterInfo {
   /** 更新通道："plugin"=macOS 插件、"portable"=Windows 便携自替换、""=不可用。 */
   channel: string;
 }
+
+export type ProjectAction = "shell" | "codex" | "claude" | "agy" | "codex_resume" | "claude_resume";
+export interface ProjectLaunch {
+  action: ProjectAction;
+  path: string;
+  route: NonNullable<SessionDetail["jump_chain"]>;
+}

@@ -19,7 +19,7 @@ impl SessionManager {
         req: CreateSessionReq,
         attempt: Option<&Arc<AttemptEntry>>,
     ) -> Result<SessionId> {
-        let (host, kind) = if req.host_id == "local" {
+        let (mut host, kind) = if req.host_id == "local" {
             // 移动端无本地终端：明确拒绝，不静默降级成远端会话
             if !self.platform.local_terminal.supported() {
                 return Err(Error::Unsupported("当前平台不提供本地终端".into()));
@@ -46,7 +46,7 @@ impl SessionManager {
         // ProxyJump（FR-9）：展平跳板链（快速连接主机无 vault 行恒直连；本机
         // kind="local" 无 jump_host_id）。每跳独立凭据/TOFU/2FA 门——门卡
         // jump_note 标注「第N跳」，指纹按各跳主机落 vault；失败文案归因到跳。
-        let (jump_hops, jump_chain) = resolve_jump_hops(&self.center, ctx, attempt, &host)?;
+        let (jump_hops, mut jump_chain) = resolve_jump_hops(&self.center, ctx, attempt, &host)?;
         let channel: Arc<dyn ChannelHandle> = if kind == "local" {
             // 本地终端一等公民轮：shell override 从 attempt opts 带入（None=默认解析）；
             // override 随通路存续，重连 respawn 复用同一选择
@@ -104,7 +104,16 @@ impl SessionManager {
                 kb_prompt_check: Some(kb_gate),
                 hops: jump_hops,
             };
-            SshChannel::connect(target, cols, rows).await?
+            let ssh = SshChannel::connect(target, cols, rows).await?;
+            // 首次信任与指纹更新都发生在建连过程中。会话身份只取本次握手，
+            // 不能沿用握手前的空值，也不能重新读取此时可能已被编辑的主机库。
+            host.fingerprint = ssh.seen_fingerprint().await;
+            let verified = ssh.seen_hop_fingerprints().await;
+            let complete = verified.len() == jump_chain.len();
+            for (i, hop) in jump_chain.iter_mut().enumerate() {
+                hop.fingerprint = complete.then(|| verified[i].clone());
+            }
+            ssh
         };
 
         let screen = term_core::Screen::new(term_core::ScreenConfig::default());

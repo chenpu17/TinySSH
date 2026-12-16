@@ -85,6 +85,9 @@ export interface SessionToolbarProps {
   onToggleConsoleMode?: () => void;
   /** 2.0 显式启用/接入远端原生持久会话（仅 SSH 会话显示，绝不静默上传） */
   onOpenPersistent?: () => void;
+  hookAgent?: { name: string; start?: string; hooks?: boolean };
+  onHooks?: (start: string) => void;
+  onProjects?: () => void;
   onDraft?: () => void;
   hasDraft?: boolean;
 }
@@ -102,7 +105,7 @@ export function SessionToolbar({
   tmuxCreateTarget, onTmuxCreateTarget,
   onTmuxCreateOpen, onTmuxCreateCancel, onTmuxCreateName, onTmuxCreateSubmit,
   paneNames, paneCapReached, splitActive, isViewedElsewhere, renderTmuxQuick = true,
-  consoleMode = "classic", onToggleConsoleMode, onOpenPersistent, onDraft, hasDraft,
+  consoleMode = "classic", onToggleConsoleMode, onOpenPersistent, hookAgent, onHooks, onProjects, onDraft, hasDraft,
 }: SessionToolbarProps) {
   // 工具菜单开合的收口（原内联 setToolsOpen(false) 同款）
   const closeTools = () => setToolsOpen(false);
@@ -218,6 +221,13 @@ export function SessionToolbar({
                 命令块、活动记录、关闭会话；协作走右缘 rb-rail（桌面）——文件只在
                 窄屏出现（<760px 右缘竖栏整条隐藏，否则手机上没有入口；宽屏桌面
                 rb-files 常驻，再放一项就是用户反馈过的重复入口） */}
+            {hookAgent?.start && onHooks && <button role="menuitemcheckbox" aria-checked={!!hookAgent.hooks}
+              data-testid="tools-hooks" title={t("仅本次运行，需自行配置工具通过 OSC 报告状态。不会自动审批。")}
+              onClick={() => { closeTools(); onHooks(hookAgent.start!); }}><IconInfo size={15} />
+              {hookAgent.hooks ? t("停用 {0} 状态提醒", hookAgent.name) : t("接收 {0} 状态提醒", hookAgent.name)}
+            </button>}
+            {onProjects && <button role="menuitem" data-testid="tools-projects"
+              onClick={() => { closeTools(); onProjects(); }}><IconFolder size={15} />{t("项目收藏")}</button>}
             <button role="menuitem" data-testid="tools-conn-detail" onClick={() => { closeTools(); void openSessionDetail(current); }}><IconInfo size={15} />{t("连接详情…")}</button>
             {showFilesEntry && (
               <button role="menuitem" data-testid="tools-files" onClick={() => { setRightPanel("files"); closeTools(); }}><IconFolder size={15} />{t("远程文件")}</button>

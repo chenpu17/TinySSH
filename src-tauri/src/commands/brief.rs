@@ -61,3 +61,16 @@ pub(crate) async fn enter_workspace_dir(
         .await
         .map_err(WireError::from)
 }
+
+#[tauri::command]
+pub(crate) async fn launch_workspace_project(
+    state: ApiState<'_>,
+    sid: String,
+    project: core_session::ProjectLaunch,
+) -> CmdResult<()> {
+    state
+        .api
+        .launch_workspace_project(&sid, project)
+        .await
+        .map_err(WireError::from)
+}
