@@ -40,7 +40,7 @@ fn rows(db: &Connection, table: &str, cols: &str) -> Result<Vec<Row>> {
     }
     Ok(out)
 }
-fn rewrap(row: &mut Row, from: &[u8; 32], to: &[u8; 32]) -> Result<()> {
+pub(super) fn rewrap(row: &mut Row, from: &[u8; 32], to: &[u8; 32]) -> Result<()> {
     let bytes = decrypt(from, field(row, 5)?)?;
     // 旧版导入的 RSA/ECDSA 有可能被标成 ed25519。仅修正归档或待导入副本。
     if field(row, 2)? != "password" {

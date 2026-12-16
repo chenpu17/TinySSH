@@ -953,3 +953,10 @@ button.wr-row:not(:disabled):hover { border-color: var(--accent-line); backgroun
 .fwd-preset { overflow-wrap: anywhere; font-size: calc(12px * var(--ui-font-scale)); }
 .fwd-preset .row { flex-wrap: wrap; align-items: center; margin-top: 6px; }
 .fwd-preset label { flex: 1 0 auto; }
+.beta-migration { display: grid; gap: 10px; overflow-wrap: anywhere; }
+.beta-migration :is(h4,p) { margin: 0; }
+.bm-list { overflow: auto; max-height: min(36vh, 420px); overscroll-behavior: contain; }
+.bm-list .bm-row { display: flex; gap: 10px; padding: 9px 4px; align-items: flex-start; border-top: 1px solid var(--border); }
+.bm-row > span { min-width: 0; display: grid; gap: 3px; }
+.bm-row > input[type=checkbox] { flex: none; width: 16px; height: 16px; margin: 3px 0; }
+.bm-row:focus-within { background: var(--accent-soft); }

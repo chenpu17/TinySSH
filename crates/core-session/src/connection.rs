@@ -11,6 +11,24 @@ impl Drop for OpeningRemote<'_> {
 }
 
 impl SessionManager {
+    #[cfg(not(feature = "mobile"))]
+    pub fn reconcile_beta(
+        &self,
+        home: &std::path::Path,
+        token: Option<&str>,
+        selected: &[String],
+    ) -> Result<tinyssh_vault::desktop::reconcile::Preview> {
+        if token.is_none() {
+            return self.center.vault.reconcile_beta(home, None, selected);
+        }
+        let mut versions = self.host_revisions.lock().unwrap();
+        let plan = self.center.vault.reconcile_beta(home, token, selected)?;
+        for id in &plan.changed_hosts {
+            self.retire_host(id, &mut versions);
+        }
+        Ok(plan)
+    }
+
     /// create_session 主体（C1 抽取）：`attempt=None` 即 v1 同步兼容路径，
     /// 行为与抽取前逐字节等价；`attempt=Some` 时相位经事件表达、门感知取消。
     pub(crate) async fn create_session_inner(
