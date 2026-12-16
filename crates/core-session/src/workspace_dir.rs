@@ -2,7 +2,7 @@
 use crate::*;
 use session_api::*;
 
-fn safe_dir(path: &str) -> bool {
+pub(crate) fn safe_dir(path: &str) -> bool {
     path.starts_with('/')
         && !path.starts_with("//")
         && path.len() <= 2048
@@ -124,10 +124,19 @@ impl ProjectLaunch {
     }
 
     fn matches(&self, host: &Host, jumps: &[JumpIdentity], local: bool) -> bool {
+        Self::route_matches(&self.route, host, jumps, local)
+    }
+
+    pub(crate) fn route_matches(
+        route_identity: &[JumpIdentity],
+        host: &Host,
+        jumps: &[JumpIdentity],
+        local: bool,
+    ) -> bool {
         if local {
-            return host.id == "local" && self.route.is_empty() && jumps.is_empty();
+            return host.id == "local" && route_identity.is_empty() && jumps.is_empty();
         }
-        let Some((target, route)) = self.route.split_first() else {
+        let Some((target, route)) = route_identity.split_first() else {
             return false;
         };
         host.id != "local"
@@ -141,8 +150,7 @@ impl ProjectLaunch {
             && target.jump_host_id == host.jump_host_id
             && route == jumps
             && route.len() <= 3
-            && self
-                .route
+            && route_identity
                 .iter()
                 .all(|h| h.fingerprint.as_ref().is_some_and(|f| !f.is_empty()))
     }

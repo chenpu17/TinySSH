@@ -12,12 +12,14 @@ pub mod manifest;
 pub mod paste_guard;
 pub mod persistent;
 pub mod persistent_channel;
+mod project_git;
 pub mod restore;
 mod shell_probe;
 mod ssh_config;
 mod tmux_view;
 mod transfer_registry;
 pub mod triggers;
+pub use project_git::{GitAction, GitRequest, GitResponse};
 mod workspace_dir;
 pub use workspace_dir::{ProjectAction, ProjectLaunch};
 
