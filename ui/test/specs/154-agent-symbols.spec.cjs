@@ -88,8 +88,15 @@ module.exports = {
     await page.setViewportSize({width:960,height:600});
     await page.evaluate(() => document.documentElement.style.setProperty("--ui-font-scale","1.25"));
     await page.waitForTimeout(200);
-    ck.check("小窗放大后图标和标签仍可见",await page.locator(".tab .session-symbol").evaluateAll(es =>
-      es.length === 3 && es.every(el => el.clientWidth >= 14 && el.parentElement.querySelector(".tab-label").clientWidth >= 30)));
+    for (const scope of ["global", "by-host"]) {
+      await id("tabs-" + scope).click();
+      const widths = await page.locator(".tab .session-symbol").evaluateAll(es => es.map(el => ({
+        tool: el.dataset.kind, icon: el.clientWidth, label: el.parentElement.querySelector(".tab-label").clientWidth,
+        tab: el.parentElement.clientWidth, retention: el.parentElement.querySelector(".tab-retention")?.clientWidth,
+      })));
+      ck.check(scope + " 小窗放大后图标和标签仍可见", widths.length === 3 &&
+        widths.every(t => t.icon >= 14 && t.label >= 30 && t.retention >= 20), JSON.stringify(widths));
+    }
     await page.locator(".tab-all").click();
     await id("session-filter").fill("PROD claude");
     ck.eq("通过主机与工具联合搜索",await page.locator(".session-results .tm-row").count(),1);

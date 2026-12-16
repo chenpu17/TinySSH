@@ -78,12 +78,16 @@
 .desktop-workspace .tabbar-row .session-toolbar + .rb-rail { margin-left: 0; }
 :root:not([data-density="compact"]) .desktop-workspace .tab:not(.tab-collapsed) { min-width: 112px; height: 32px; }
 /* 标签多时按剩余宽度均分，保留终端序号和独立关闭热区。 */
-:root .desktop-workspace .scoped-tabs .tabbar:has(.tab:nth-child(4)) .tab:not(.tab-collapsed) {
+:root .desktop-workspace .scoped-tabs .tabbar:where(:has(.tab:nth-child(4))) .tab:not(.tab-collapsed) {
   flex: 1 1 132px; max-width: 160px; min-width: calc(47px + 40px * var(--ui-font-scale));
   gap: 4px; padding-inline: 7px 4px;
 }
-:root .desktop-workspace .scoped-tabs .tabbar .tab:not(.tab-collapsed):is(:has(.session-symbol, .tab-count, .tab-rename), [data-notice]) {
+:root .desktop-workspace .tabbar .tab:not(.tab-collapsed):is(:has(.session-symbol, .tab-retention, .tab-count, .tab-rename), [data-notice]) {
   min-width: calc(74px + 46px * var(--ui-font-scale));
+}
+/* 托管按钮与工具图标同时出现时保留标签文字，空间不足由标签栏横向滚动。 */
+:root .desktop-workspace .tabbar .tab:not(.tab-collapsed):has(.tab-retention):has(.session-symbol, .host-symbol) {
+  min-width: calc(94px + 46px * var(--ui-font-scale));
 }
 .desktop-workspace .tab > .host-symbol { pointer-events: none; }
 .desktop-workspace .tab > .session-symbol {
