@@ -25,6 +25,24 @@ use crate::manifest::{
 pub const OFFICIAL_RELEASE_DOWNLOAD_BASE: &str =
     "https://github.com/chenpu17/TinySSH/releases/download";
 
+// 本地预览可在编译时指定已签名的兼容助手。正式构建始终跟随客户端版本。
+// 下载、缓存、版本提示和清单核验必须使用同一目标，运行期不接受环境覆盖。
+fn bundle_version() -> &'static str {
+    if env!("CARGO_PKG_VERSION_PRE").starts_with("preview.") {
+        if let Some(version) = option_env!("TINYSSH_SESSIOND_BUNDLE_VERSION") {
+            if !version.is_empty()
+                && version
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+                && version.as_bytes()[0].is_ascii_digit()
+            {
+                return version;
+            }
+        }
+    }
+    env!("CARGO_PKG_VERSION")
+}
+
 /// Resolved and cryptographically verified local bundle ready for SFTP upload.
 #[derive(Debug, Clone)]
 pub struct DaemonBundleFiles {
@@ -52,7 +70,7 @@ pub async fn acquire_daemon_bundle(
     min_release_seq: u64,
     verifier: &dyn ManifestSignatureVerifier,
 ) -> Result<DaemonBundleFiles> {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = bundle_version();
     let asset_name = daemon_artifact_name(
         version,
         &probe.target_os,
@@ -264,6 +282,7 @@ pub struct RemoteDaemonProbe {
     pub supported: bool,
     pub installed: bool,
     pub installed_version: Option<String>,
+    pub target_version: String,
     pub version_state: VersionState,
     pub install_dir: String,
     pub detail: Option<String>,
@@ -422,8 +441,9 @@ pub fn parse_probe_output(stdout: &str) -> Result<RemoteDaemonProbe> {
         remote_home: home,
         supported,
         installed,
-        version_state: version_state(ver.as_deref(), env!("CARGO_PKG_VERSION")),
+        version_state: version_state(ver.as_deref(), bundle_version()),
         installed_version: ver,
+        target_version: bundle_version().to_owned(),
         detail,
     })
 }
@@ -474,7 +494,7 @@ pub async fn install_verified_daemon(
     )
     .map_err(|e| Error::InvalidInput(format!("远端助手清单校验失败: {e}")))?;
 
-    if manifest.version != env!("CARGO_PKG_VERSION") {
+    if manifest.version != bundle_version() {
         return Err(Error::InvalidInput(
             "助手清单版本与客户端目标版本不一致".into(),
         ));
@@ -763,7 +783,7 @@ mod tests {
         let offline_dir = tmp.path().join("offline");
         std::fs::create_dir_all(&offline_dir).unwrap();
 
-        let ver = env!("CARGO_PKG_VERSION");
+        let ver = bundle_version();
         let asset = daemon_artifact_name(ver, "linux", "x86_64", "musl");
         let bin_bytes = b"ELF-verified-tinyssh-sessiond-v2.0.0";
         let sha256 = hex::encode(Sha256::digest(bin_bytes));

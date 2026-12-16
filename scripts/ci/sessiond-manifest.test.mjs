@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { processBundle, signBeta } from "./sessiond-manifest.mjs";
@@ -34,7 +35,27 @@ test("sessiond release requires both artifacts and matching pinned signatures", 
   writeFileSync(arm + ".manifest.json.sig", Buffer.alloc(64));
   assert.throws(() => processBundle("verify", dir, env));
   assert.throws(() => signBeta(dir, { ...env, VER: "2.0.0" }));
-  if (version.includes("-")) {
+  if (version.startsWith("2.1.")) {
+    assert.throws(() => signBeta(dir, { ...env, VER: version }), /matching 2.0 prerelease/);
+  }
+});
+
+for (const version of ["2.0.0-beta.4", "2.0.0-rc.1"]) {
+  test("temporary signing key and sequence validation for " + version, async t => {
+    // Load the unchanged signing script against an isolated package version.
+    const dir = mkdtempSync(join(tmpdir(), "tinyssh-prerelease-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const script = join(dir, "scripts/ci/sessiond-manifest.mjs");
+    mkdirSync(join(dir, "scripts/ci"), { recursive: true });
+    mkdirSync(join(dir, "ui"));
+    writeFileSync(join(dir, "ui/package.json"), JSON.stringify({ version }));
+    copyFileSync(new URL("./sessiond-manifest.mjs", import.meta.url), script);
+    const { processBundle, signBeta } = await import(pathToFileURL(script).href);
+    const env = { GITHUB_REF_TYPE: "tag", GITHUB_REF_NAME: "v" + version,
+      GITHUB_RUN_NUMBER: "10", GITHUB_SHA: "a".repeat(40) };
+    for (const arch of ["x86_64","aarch64"]) {
+      writeFileSync(join(dir, 'tinyssh-sessiond_' + version + '_linux_' + arch + '_musl'), "sample-" + arch);
+    }
     for (const value of ["1e2", "+10", "10\n", "0", "9007199254740992"]) {
       assert.throws(() => signBeta(dir, { ...env, VER: version, GITHUB_RUN_NUMBER: value }), /sequence/);
     }
@@ -42,5 +63,5 @@ test("sessiond release requires both artifacts and matching pinned signatures", 
     assert.deepEqual(Object.keys(trust).sort(), ["TINYSSH_SESSIOND_KEY_ID", "TINYSSH_SESSIOND_PUBKEY_HEX"]);
     processBundle("verify", dir, { ...env, ...trust });
     assert.throws(() => processBundle("verify", dir, env));
-  }
-});
+  });
+}
