@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
       publish_beta:
-        description: "可选，输入完整的 v2.0.0-beta.N 标签以发布预发布版。留空只构建。"
+        description: "可选，输入完整的 v2.0.0-beta.N 或 v2.0.0-rc.N 标签以发布预发布版。留空只构建。"
         type: string
         required: false
 
@@ -78,6 +78,7 @@ jobs:
     name: verify · fmt + unit tests + ui build
     outputs:
       beta: ${{ steps.version.outputs.beta }}
+      desktop_only: ${{ steps.version.outputs.desktop_only }}
       version: ${{ steps.version.outputs.version }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -98,8 +99,10 @@ jobs:
           set -euo pipefail
           ver=$(node -p 'require("./ui/package.json").version')
           beta=false
-          if [[ "$ver" =~ ^2\.0\.0-beta\.[1-9][0-9]{0,2}$ ]]; then
+          desktop_only=false
+          if [[ "$ver" =~ ^2\.0\.0-(beta|rc)\.([1-9][0-9]{0,2})$ ]]; then
             beta=true
+            if [[ ${BASH_REMATCH[1]} == rc || ${BASH_REMATCH[2]} -ge 5 ]]; then desktop_only=true; fi
           elif [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::未知发布版本 $ver"; exit 1
           fi
@@ -112,6 +115,7 @@ jobs:
             BETA_TAG="$PUBLISH_BETA" bash scripts/ci/check-beta-tag.sh
           fi
           echo "beta=$beta" >> "$GITHUB_OUTPUT"
+          echo "desktop_only=$desktop_only" >> "$GITHUB_OUTPUT"
           echo "version=$ver" >> "$GITHUB_OUTPUT"
       - run: cargo fmt --all --check
       - run: node --test scripts/ci/sessiond-manifest.test.mjs
@@ -278,7 +282,7 @@ jobs:
           mkdir -p dist
           pkg=tinyssh
           name=TinySSH
-          if [[ "$VER" == *-beta.* ]]; then pkg=tinyssh-beta; name="TinySSH Beta"; fi
+          if [[ "$VER" =~ -(beta|rc)\. ]]; then pkg=tinyssh-beta; name="TinySSH Beta"; fi
           debroot="$(mktemp -d)"
           mkdir -p "$debroot/DEBIAN" "$debroot/usr/bin" \
             "$debroot/usr/share/applications" \
@@ -286,7 +290,7 @@ jobs:
           install -m 755 target/release/tinyssh-app "$debroot/usr/bin/$pkg-app"
           cat > "$debroot/DEBIAN/control" <<EOF
           Package: $pkg
-          Version: ${VER/-beta./~beta.}
+          Version: ${VER/-/~}
           Section: net
           Priority: optional
           Architecture: amd64
@@ -344,9 +348,10 @@ jobs:
           mkdir -p dist
           name=TinySSH
           app_id=com.tinyssh.app
-          if [[ "$VER" == *-beta.* ]]; then name="TinySSH Beta"; app_id=com.tinyssh.app.beta; fi
+          if [[ "$VER" =~ -(beta|rc)\. ]]; then name="TinySSH Beta"; app_id=com.tinyssh.app.beta; fi
           bundle_version="$VER"
           if [[ "$VER" == 2.0.0-beta.* ]]; then bundle_version="1.999.${VER##*.}"; fi
+          if [[ "$VER" == 2.0.0-rc.* ]]; then bundle_version="1.1000.${VER##*.}"; fi
           # Info.plist 用 echo 行拼（函数体内 heredoc 终止符必须顶格，缩进会炸）
           write_plist() {
             {
@@ -395,7 +400,7 @@ jobs:
             local tgz
             tgz="$(mktemp -d)"
             local cli=tinyssh
-            if [[ "$VER" == *-beta.* ]]; then cli=tinyssh-beta; fi
+            if [[ "$VER" =~ -(beta|rc)\. ]]; then cli=tinyssh-beta; fi
             run cp "$2/tinyssh" "$tgz/$cli"
             run tar -czf "dist/tinyssh-cli_${VER}_macos_$1.tar.gz" -C "$tgz" "$cli"
           }
@@ -416,7 +421,7 @@ jobs:
           export TINYSSH_MASTER_KEY="$(printf 'ab%.0s' $(seq 1 32))"
           name=TinySSH
           app_id=com.tinyssh.app
-          if [[ "$VER" == *-beta.* ]]; then name="TinySSH Beta"; app_id=com.tinyssh.app.beta; fi
+          if [[ "$VER" =~ -(beta|rc)\. ]]; then name="TinySSH Beta"; app_id=com.tinyssh.app.beta; fi
           [[ $(plutil -extract CFBundleIdentifier raw "$name.app/Contents/Info.plist") == "$app_id" ]]
           "./$name.app/Contents/MacOS/TinySSH" > smoke.log 2>&1 &
           pid=$!
@@ -512,8 +517,9 @@ jobs:
 
   # Android release APK：与 ci.yml 的 android 档同构（JDK17 / aarch64 / SDK+NDK /
   # cargo-tauri 缓存 / 16 KB 门），额外做版本号、签名与 applicationId 断言。
-  # 正式版仅在完全未配置 Android 时允许跳过，公开 Beta 必须包含已签名 APK。
+  # Beta 5 起限桌面，Android 在独立验收前不进入该版本的构建和下载清单。
   secrets_probe:
+    needs: [verify]
     if: github.event_name != 'workflow_dispatch' || !inputs.check_sessiond_keys
     name: probe · Android 签名 Secrets
     runs-on: ubuntu-24.04
@@ -521,7 +527,10 @@ jobs:
     outputs:
       android: ${{ steps.chk.outputs.ok }}
     steps:
+      - if: needs.verify.outputs.desktop_only == 'true'
+        run: echo "本预发布版仅发布桌面和 Linux 助手"
       - id: chk
+        if: needs.verify.outputs.desktop_only == 'false'
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -834,11 +843,14 @@ jobs:
     permissions:
       contents: write
     name: 发布 GitHub 预发布版
-    needs: [verify, sessiond, build, android]
+    needs: [verify, sessiond, build, android, secrets_probe]
     if: >-
       !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish_beta != '' &&
       needs.verify.outputs.beta == 'true' && needs.verify.result == 'success' &&
-      needs.build.result == 'success' && needs.sessiond.result == 'success' && needs.android.result == 'success'
+      needs.build.result == 'success' && needs.sessiond.result == 'success' &&
+      needs.secrets_probe.result == 'success' &&
+      ((needs.verify.outputs.desktop_only == 'true' && needs.android.result == 'skipped') ||
+      (needs.verify.outputs.desktop_only == 'false' && needs.android.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency: beta-publish-${{ needs.verify.outputs.version }}

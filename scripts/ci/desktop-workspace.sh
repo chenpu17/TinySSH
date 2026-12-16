@@ -8,20 +8,23 @@ unset DOCKER_CONTEXT
 export DOCKER_HOST="$endpoint"
 cargo build --locked -j 4 -p tinyssh-cli
 container=$(docker run -d --init -p 127.0.0.1::22 "${TINYSSH_SMOKE_IMAGE:-alpine:3.22}" timeout 900 sh -ec '
-  command -v sshd >/dev/null || apk add --no-cache openssh-server || { sleep 3; apk add --no-cache openssh-server; }
+  { command -v sshd >/dev/null && command -v bash >/dev/null; } || apk add --no-cache openssh-server bash || { sleep 3; apk add --no-cache openssh-server bash; }
   mkdir -p /run/sshd
   for account in alpha bravo charlie; do adduser -D "$account"; done
+  sed -i -E "/^(alpha|charlie):/s|/bin/a?sh$|/bin/bash|" /etc/passwd
+  printf "#!/bin/sh\nsleep 1\n" > /tmp/codex
+  chmod 755 /tmp/codex
   ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/ssh_host_ed25519_key
-  exec /usr/sbin/sshd -D -e -f /dev/null -h /etc/ssh/ssh_host_ed25519_key -o PermitRootLogin=no
+  exec /usr/sbin/sshd -D -e -f /dev/null -h /etc/ssh/ssh_host_ed25519_key -o PermitRootLogin=no -o "Subsystem=sftp internal-sftp"
 ')
 trap 'docker rm -f "$container" >/dev/null' EXIT
 trap 'exit 130' INT TERM
 for ((i=0;i<120;i++)); do
-  if docker logs "$container" 2>&1 | grep -q 'Server listening'; then break; fi
+  if docker logs "$container" 2>&1 | grep 'Server listening' >/dev/null; then break; fi
   [[ $(docker inspect --format '{{.State.Running}}' "$container") == true ]] || break
   sleep 1
 done
-docker logs "$container" 2>&1 | grep -q 'Server listening' || { docker logs "$container"; exit 1; }
+docker logs "$container" 2>&1 | grep 'Server listening' >/dev/null || { docker logs "$container"; exit 1; }
 port=$(docker port "$container" 22/tcp)
 [[ $port =~ ^127\.0\.0\.1:([0-9]+)$ ]]
 export TINYSSH_LIVE_PORT="${BASH_REMATCH[1]}"
@@ -47,8 +50,29 @@ while IFS= read -r answer; do
   esac
 done
 SH
+# 仅临时容器。用真实二进制转发 bridge，只替换 version 输出以覆盖更新入口。
+docker exec -i "$container" sh -c 'cat >/tmp/fixture-old-helper.sh' <<'SH'
+set -eu
+cd "$HOME/.tinyssh/sessiond"
+mkdir -m 700 versions/smoke-old
+ln -s "$(readlink current)/tinyssh-sessiond" versions/smoke-old/real
+cat > versions/smoke-old/tinyssh-sessiond <<'WRAPPER'
+#!/bin/sh
+if [ "$1" = version ]; then
+  echo 'tinyssh-sessiond 1.99.0 protocol=2 range=2..=2'
+  exit 0
+fi
+exec "$(dirname "$0")/real" "$@"
+WRAPPER
+chmod 700 versions/smoke-old/tinyssh-sessiond
+ln -sfn "$PWD/versions/smoke-old" current
+echo FIXTURE_READY
+SH
+if [[ ${1:-} == --editor ]]; then
+  docker exec -u alpha "$container" sh -ec 'cd /home/alpha; echo first > note.txt; cp -p note.txt twin.txt'
+fi
 password=$(openssl rand -hex 24)
 for account in alpha bravo charlie; do
   printf '%s:%s\n' "$account" "$password"
 done | docker exec -i "$container" chpasswd
-TINYSSH_LIVE_PASSWORD="$password" node scripts/ci/desktop-smoke.mjs --workspace
+TINYSSH_LIVE_PASSWORD="$password" node scripts/ci/desktop-smoke.mjs --workspace "$@"

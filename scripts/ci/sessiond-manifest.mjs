@@ -44,8 +44,8 @@ export function processBundle(mode, dir, env) {
 // Beta 的签名私钥仅在本进程使用，构建与复核作业只得到公钥。
 export function signBeta(dir, env) {
   const version = JSON.parse(readFileSync(new URL("../../ui/package.json", import.meta.url))).version;
-  if (!/^2\.0\.0-beta\.[1-9]\d{0,2}$/.test(version) || env.VER !== version)
-    throw Error("Expected matching 2.0 beta version");
+  if (!/^2\.0\.0-(?:beta|rc)\.[1-9]\d{0,2}$/.test(version) || env.VER !== version)
+    throw Error("Expected matching 2.0 prerelease version");
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const trust = {
     TINYSSH_SESSIOND_KEY_ID: "tinyssh-sessiond-" + version + "-" + env.GITHUB_RUN_NUMBER,

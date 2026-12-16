@@ -2,7 +2,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,10 +17,18 @@ const config = JSON.parse(readFileSync(join(root, "src-tauri/tauri" + suffix + "
 const token = randomBytes(16).toString("hex");
 const result = Promise.withResolvers();
 const workspace = process.argv.includes("--workspace");
+const editor = process.argv.includes("--editor");
+if (editor && (!workspace || platform !== "darwin")) throw Error("Use desktop-workspace.sh --editor on macOS");
+const localStream = process.argv.includes("--local-stream");
+if (localStream && (platform !== "darwin" || workspace)) throw Error("Use --local-stream alone on macOS");
 const accounts = ["alpha", "bravo", "charlie"];
 const importStable = workspace && platform !== "win32" &&
-  JSON.parse(readFileSync(join(root, "ui/package.json"))).version.includes("-beta.");
-const fixture = workspace ? { accounts, importStable, fingerprint: process.env.TINYSSH_LIVE_FINGERPRINT } : null;
+  JSON.parse(readFileSync(join(root, "ui/package.json"))).version.includes("-");
+const fixture = workspace ? { editor, accounts, importStable, fingerprint: process.env.TINYSSH_LIVE_FINGERPRINT } : null;
+if (workspace && process.env.TINYSSH_LIVE_BUNDLE_DIR) {
+  fixture.bundleDir = process.env.TINYSSH_LIVE_BUNDLE_DIR;
+  if (!process.env.TINYSSH_SESSIOND_TRUSTED_KEYS) throw Error("Missing test bundle public key");
+}
 const server = createServer((req, res) => {
   const path = req.url;
   if (path === "/tick") {
@@ -44,7 +52,7 @@ const server = createServer((req, res) => {
   if (path === "/smoke.js") {
     console.log("WebView requested probe");
     res.setHeader("Content-Type", "text/javascript");
-    return res.end(`(${probe})("${token}","${platform}",${JSON.stringify(fixture)},${probeWorkspace})`);
+    return res.end(`(${probe})("${token}","${platform}",${JSON.stringify(fixture)},${probeWorkspace},${localStream})`);
   }
   const ext = /^\/(?:assets\/)?[\w.-]+\.(js|css|woff2|wasm)$/.exec(path)?.[1];
   if (ext) {
@@ -76,6 +84,14 @@ try {
   const [code] = await once(build, "exit");
   if (code !== 0) throw Error("Desktop build failed");
   env.TINYSSH_DB = join(dir, "smoke.db");
+  if (localStream) {
+    env.HOME = dir;
+    env.SHELL = "/bin/zsh";
+    mkdirSync(join(dir, "demo-project"));
+    for (const name of ["claude", "codex", "agy", "gemini", "opencode"]) {
+      writeFileSync(join(dir, name), "#!/bin/sh\n/bin/sleep 1\n", { mode: 0o700 });
+    }
+  }
   if (platform === "linux") {
     env.XDG_DATA_HOME = join(dir, "data");
     env.XDG_CACHE_HOME = join(dir, "cache");
@@ -83,6 +99,7 @@ try {
   }
   env.TINYSSH_MASTER_KEY = randomBytes(32).toString("hex");
   if (workspace) {
+    if (fixture.bundleDir) env.TINYSSH_SESSIOND_TRUSTED_KEYS = process.env.TINYSSH_SESSIOND_TRUSTED_KEYS;
     const { TINYSSH_LIVE_PASSWORD: password, TINYSSH_LIVE_PORT: port } = process.env;
     if (!/^\d+$/.test(port ?? "") || !password || !fixture.fingerprint) throw Error("Run desktop-workspace.sh");
     const cli = join(env.CARGO_TARGET_DIR || join(root, "target"), "debug", "tinyssh");
@@ -99,14 +116,31 @@ try {
     }
   }
   if (importStable) delete env.TINYSSH_DB;
+  if (editor) {
+    // 只替换隔离子进程的打开方式，不改系统关联。Vim 无插件、无历史，替换 inode 后保存。
+    env.HOME = env.TMPDIR = dir;
+    env.PATH = dir + ":" + env.PATH;
+    writeFileSync(join(dir, "open"), `#!/bin/sh
+set -eu
+[ "$1" = "--" ]
+case "$2" in "$TMPDIR"/tinyssh-edit-*/document.txt) ;; *) exit 2 ;; esac
+/usr/bin/vim -Nu NONE -n -i NONE -es -c 'set backupcopy=no' -c '1s/^/vim-/' -c 'wq' -- "$2"
+`, {mode:0o700});
+  }
   const exe = platform === "win32" ? "tinyssh-app.exe" : "tinyssh-app";
   child = spawn(join(env.CARGO_TARGET_DIR || join(root, "target"), "debug", exe), [], {
     cwd: root, env, stdio: "inherit",
   });
   stopped = once(child, "exit");
-  deadline = setTimeout(() => result.reject(Error("Desktop smoke timed out")), workspace ? 90000 : 30000);
+  deadline = setTimeout(() => result.reject(Error("Desktop smoke timed out")), workspace ? 90000 : localStream ? 60000 : 30000);
   const raw = await Promise.race([result.promise, stopped.then(() => { throw Error("Desktop exited early"); })]);
   const report = JSON.parse(raw);
+  if (editor && report.ok) {
+    const retained = readdirSync(dir).filter(name => name.startsWith("tinyssh-edit-"))
+      .map(name => readFileSync(join(dir,name,"document.txt"),"utf8").trim()).sort();
+    if (retained.join(",") !== "vim-other,vim-vim-first") throw Error("Unexpected retained editor copies");
+    report.checks.push("verified retained copies on disk");
+  }
   console.log(JSON.stringify(report));
   if (!report.ok) throw Error(report.error);
 } finally {
@@ -123,7 +157,7 @@ try {
 }
 
 // Runs inside the actual WKWebView / WebView2 / WebKitGTK.
-async function probe(token, platform, fixture, probeWorkspace) {
+async function probe(token, platform, fixture, probeWorkspace, localStream) {
   const report = { platform, ok: false, checks: [] };
   const find = sel => document.querySelector(sel);
   const test = id => find('[data-testid="' + id + '"]');
@@ -144,6 +178,8 @@ async function probe(token, platform, fixture, probeWorkspace) {
     await document.fonts.ready;
     const box = sel => find(sel).getBoundingClientRect();
     report.viewport = [innerWidth, innerHeight];
+    await check("visible app version", () => box(".ver-tag").width > 0 &&
+      /^v\d+\.\d+\.\d+/.test(find(".ver-tag").textContent));
     await check("titlebar clearances", () => {
       const brand = box(".tb-left"), tabs = box(".tabbar-row");
       return tabs.width > 120 && brand.right <= tabs.left && tabs.right <= innerWidth &&
@@ -167,6 +203,102 @@ async function probe(token, platform, fixture, probeWorkspace) {
       !document.documentElement.classList.contains("theme-switching"));
     test("settings-close").click();
     await check("terminal retained", () => !test("settings-close") && find(".term-session.active .xterm"));
+    if (localStream) {
+      const sid = find(".tab-active").dataset.sid;
+      const invoke = (cmd, args = {}) => window.__TAURI_INTERNALS__.invoke(cmd, {sid, ...args});
+      await check("local OSC 133", async () => (await invoke("shell_capability")).integration_present);
+      test("console-mode-toggle").click();
+      const input = () => test("stream-composer-input");
+      await check("local stream", input);
+      const submit = cmd => {
+        const el = input();
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(el, cmd);
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: cmd }));
+        el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      };
+      const feed = () => find(".sc-feed");
+      submit("seq 1 35");
+      await check("long output", () => input() && feed().scrollHeight > feed().clientHeight + 40);
+      feed().scrollTop = 0;
+      await check("history unpinned", () => find(".sc-scroll-bottom"));
+      submit("echo STREAM_FOLLOW");
+      await check("submit follows output", () => input() && feed().textContent.includes("STREAM_FOLLOW") &&
+        feed().scrollHeight - feed().scrollTop - feed().clientHeight <= 1);
+      submit("/usr/bin/top -s 1 -n 5");
+      await check("top enters alternate", () => !feed() && find(".term-session.active .xterm"));
+      await new Promise(resolve => setTimeout(resolve, 1400));
+      await invoke("send_keys", {keys: "q"});
+      await check("top exits cleanly", async () => {
+        const b = (await invoke("read_blocks", {limit:1})).at(-1);
+        return input() && b?.command.includes("/usr/bin/top") && b.end && !b.output.includes("Processes:") &&
+          !b.output_ansi?.includes("CPU usage") && !feed().textContent.includes("Processes:");
+      });
+      submit("echo AFTER_TOP");
+      await check("next output intact", () => input() && feed().textContent.includes("AFTER_TOP"));
+      submit("tinyssh_missing_command_71");
+      await check("shell error and exit code preserved", async () => {
+        const b = (await invoke("read_blocks", {limit:1})).at(-1);
+        const body = feed()?.querySelector(".sc-slot:last-child .sc-turn-body");
+        return b?.exit_code === 127 && b.output.includes("tinyssh_missing_command_71") &&
+          body?.textContent.includes("tinyssh_missing_command_71") && !body.textContent.trim().endsWith("%");
+      });
+      submit("printf '100%%'");
+      await check("literal percent retained", () =>
+        feed()?.querySelector(".sc-slot:last-child .sc-turn-body")?.textContent.trim() === "100%");
+      // 同时核对最近的已完成块与渲染结果。不能把输入行回显当成命令执行成功。
+      for (const [label, cmd, code, expected] of [
+        ["pipeline", "printf 'beta\\nalpha\\n' | LC_ALL=C sort", 0, "alpha\nbeta"],
+        ["empty success", "true", 0, ""],
+        ["stderr", "printf '检查失败\\n' >&2; false", 1, "检查失败"],
+        ["unicode", "printf '中文 café 🚀\\n'", 0, "中文 café 🚀"],
+        ["color", "printf '\\033[32mREADY\\033[0m\\n'", 0, "READY"],
+        ["progress", "printf '10%%\\r50%%\\r100%%\\n'", 0, "100%"],
+      ]) {
+        submit(cmd);
+        await check("stream " + label, async () => {
+          const b = (await invoke("read_blocks", {limit:1})).at(-1);
+          const card = feed()?.querySelector(".sc-slot:last-child .sc-turn");
+          if (!input() || !b?.end || b.command !== cmd || card?.querySelector(".sc-turn-cmd")?.textContent !== cmd) return false;
+          const rendered = card.querySelector(".sc-pre")?.textContent ?? "";
+          if (b.exit_code !== code || b.output !== expected || rendered !== expected ||
+              !card.classList.contains(code ? "sc-turn-err" : "sc-turn-ok") ||
+              (label === "color" && !card.querySelector(".sc-fg-ok"))) {
+            report.mismatch = { label, code: b.exit_code, output: b.output.slice(-120), rendered: rendered.slice(-120) };
+            return false;
+          }
+          delete report.mismatch;
+          return true;
+        });
+      }
+      submit("cd ~/demo-project");
+      await check("project cwd", async () => (await invoke("session_cwd"))?.endsWith("/demo-project") && input());
+      // 临时 HOME 中的同名替身，覆盖 zsh → 核心命令块 → 原生标签，不调用真实模型。
+      for (const tool of ["claude", "codex", "agy", "gemini", "opencode"]) {
+        const cmd = "~/" + tool;
+        submit(cmd);
+        await check(tool + " icon", () => find('.tab-active .session-symbol[data-kind="' + tool + '"]'));
+        await check(tool + " project", () => find(".tab-active").title.includes("demo-project"));
+        await check(tool + " exit", async () => {
+          const b = (await invoke("read_blocks", {limit:1})).at(-1);
+          return input() && b?.command === cmd && b.exit_code === 0 && !find(".tab-active .session-symbol");
+        });
+      }
+      const pwd=await invoke("session_cwd");
+      const archive={path:pwd+"/test.tssh", pass:"temporary test only",token:null};
+      await invoke("connection_archive",{...archive,mode:"backup"});
+      const preview=await invoke("connection_archive",{...archive,mode:"import"});
+      await check("native encrypted archive preview",()=>preview.token?.length===64 && preview.hosts.length===0);
+      find(".tab-active").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:380,clientY:60}));
+      await check("native open here",()=>test("tab-here"));
+      test("tab-here").click();
+      await check("native cwd inherited",async()=>{
+        const target=(await invoke("list_sessions")).find(s=>s.id!==sid);
+        const actual=target && await invoke("session_cwd",{sid:target.id});
+        report.openHere={created:!!target, cwd:!!actual,active:find(".tab-active")?.dataset.sid===target?.id,
+          notices:window.__t_toasts?.slice(-2).map(t=>t.text)};
+        return !!target && actual===pwd;
+      });
+    }
     if (fixture) await probeWorkspace({ check, find, test, report, ...fixture });
     report.ok = true;
   } catch (error) {
@@ -179,7 +311,7 @@ async function probe(token, platform, fixture, probeWorkspace) {
 }
 
 // 仅 desktop-workspace.sh 启用。在真实 WebView 内点击，通过后端核对会话。
-async function probeWorkspace({ check, find, test, report, accounts, fingerprint, importStable }) {
+async function probeWorkspace({ check, find, test, report, accounts, fingerprint, importStable, bundleDir, editor }) {
   const all = sel => [...document.querySelectorAll(sel)];
   const card = name => all(".host-card").find(c => c.querySelector(".host-name").textContent === name);
   const active = () => find(".tab-active")?.dataset.sid;
@@ -231,6 +363,89 @@ async function probeWorkspace({ check, find, test, report, accounts, fingerprint
           !card(name).querySelector(".host-connect-btn").disabled;
       });
       ids.push(active());
+      if (name === "alpha" && i === 0) {
+        if (editor) {
+          const sid = active();
+          const path = "/home/alpha/note.txt";
+          const ipc = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, { sid, ...args });
+          const edit = (op, token = "", file = path) => ipc("remote_editor", { op, path: file, token });
+          const send = keys => ipc("send_keys", { keys: keys + "\r" });
+          const text = async () => (await edit("preview")).text.trim();
+          const denied = async action => {
+            try { await action(); } catch { return true; }
+            return false;
+          };
+          await check("editor initial file", async () => (await text().catch(() => "")) === "first");
+          const initial = await edit("preview");
+          const twin = "/home/alpha/twin.txt";
+          await check("identical twin", async () => (await edit("preview", "", twin)).text === initial.text);
+          if (!await denied(() => edit("start", initial.token, twin))) throw Error("Preview applied to another file");
+          report.checks.push("other path rejected");
+          // 从真实文件面板进入，保存由隔离环境中的系统 Vim 完成。
+          test("rb-files").click();
+          const row = () => find('.sftp-row[data-name="note.txt"]');
+          await check("editor SFTP file", () => {
+            report.filePanel = { path: test("sftp-crumbs")?.title, rows: all(".sftp-row").length,
+              open: test("rb-files")?.className, error: find(".task-panel .err")?.textContent };
+            return row();
+          });
+          row().dispatchEvent(new MouseEvent("contextmenu", {bubbles:true,clientX:730,clientY:220}));
+          await check("editor context menu", () => test("sftp-menu-preview"));
+          test("sftp-menu-preview").click();
+          await check("editor preview ready", () => test("edit-start"));
+          test("edit-start").click();
+          await check("editor saved from Vim", async () => test("edit-status") && (await text()) === "vim-first");
+          test("edit-stop").click();
+          await check("editor finished", () => !test("edit-status"));
+          test("rb-files").click();
+          const before = await edit("preview");
+          const second = await edit("start", before.token);
+          await send("printf 'other\\n' > note.txt");
+          await check("external change seen", async () => (await text()) === "other");
+          await check("editor conflict", () => denied(() => edit("sync", second.token)));
+          if ((await text()) !== "other" || !(await edit("stop", second.token)).kept) throw Error("Conflict lost data");
+          report.checks.push("conflict preserves both files");
+          const old = await edit("preview");
+          const third = await edit("start", old.token);
+          await send("exit");
+          await check("SSH session renewed", async () =>
+            (await sessions()).find(s=>s.id===sid)?.state === "Reconfirming");
+          await send("pwd");
+          await check("SSH restored", async () => (await text().catch(() => "")) === "other");
+          if (!await denied(() => edit("sync", third.token))) throw Error("Old editor can sync after reconnect");
+          if (!(await edit("stop", third.token)).kept) throw Error("Lost offline copy");
+          if (!await denied(() => edit("start", old.token))) throw Error("Stale preview accepted after reconnect");
+          report.checks.push("old preview rejected after reconnect");
+          const fresh = await edit("preview");
+          const fourth = await edit("start", fresh.token);
+          await check("fresh preview can save", async () => (await edit("sync", fourth.token)).saved);
+          if ((await text()) !== "vim-other" || (await edit("stop", fourth.token)).kept) throw Error("Fresh save failed");
+          return;
+        }
+        test("console-mode-toggle").click();
+        await check("SSH integration guidance", () => test("toast-action"));
+        test("toast-action").click();
+        await check("SSH integration opt-in", () => test("host-shell-integration") && !test("host-shell-integration").checked);
+        test("host-shell-integration").click();
+        test("add-host-actions").querySelector("button").click();
+        await check("SSH integration saved", async () => !test("host-shell-integration") &&
+          (await window.__TAURI_INTERNALS__.invoke("list_hosts")).find(h => h.name === name)?.shell_integration);
+        await check("original SSH kept", () => active() === ids[0]);
+      } else if (name === "alpha" && i === 1) {
+        const sid = active();
+        await check("remote Bash OSC 133", async () =>
+          (await window.__TAURI_INTERNALS__.invoke("shell_capability", {sid})).integration_present);
+        test("console-mode-toggle").click();
+        await check("SSH stream ready", () => test("stream-composer-input"));
+        await window.__TAURI_INTERNALS__.invoke("send_keys", { sid, keys: "echo STREAM_SSH_OK\r" });
+        await check("SSH stream output", async () =>
+          (await window.__TAURI_INTERNALS__.invoke("read_blocks", {sid,limit:1})).at(-1)?.output.includes("STREAM_SSH_OK"));
+        test("console-mode-toggle").click();
+        await check("return to SSH terminal", () => !test("stream-console"));
+        await window.__TAURI_INTERNALS__.invoke("send_keys", { sid, keys: "/tmp/codex\r" });
+        await check("SSH foreground tool", () => find('.tab-active [data-kind="codex"]'));
+        await check("SSH foreground exit", () => !find('.tab-active [data-kind="codex"]'));
+      }
     }
     const actual = (await sessions()).filter(s => s.host_name === name && s.state === "Connected");
     if (new Set(ids).size !== 3 || !ids.every(id => actual.some(s => s.id === id))) throw Error("Missing SSH sessions");
@@ -315,4 +530,62 @@ async function probeWorkspace({ check, find, test, report, accounts, fingerprint
     document.activeElement === test("stream-composer-input") && !test("stream-composer-input").value);
   test("console-mode-toggle").click();
   await check("classic focus restored", () => focused(sid));
+  if (!bundleDir) return;
+  // 可选：仅在临时 SSH 容器内通过实际授权界面安装已签名助手。
+  const fill = (el, text) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, text);
+    el.dispatchEvent(new InputEvent("input", { bubbles:true, inputType:"insertText", data:text }));
+  };
+  test("persistent-enable-btn").click();
+  await check("offline install available", () => find(".pi-offline-toggle") &&
+    find(".pi-meta dd").textContent.includes("linux/") && !find(".pi-actions .sc-send-btn").disabled);
+  find(".pi-offline-toggle").click();
+  await check("offline directory", () => test("persistent-bundle-dir-input"));
+  fill(test("persistent-bundle-dir-input"), bundleDir);
+  fill(test("persistent-name"), "resume-test");
+  await check("install target", () => test("persistent-bundle-dir-input").value === bundleDir &&
+    test("persistent-name").value === "resume-test");
+  find(".pi-actions .sc-send-btn").click();
+  const currentPersistent = async () => (await sessions()).find(s => s.persistent);
+  await check("signed install and attach", async () => !test("persistent-install-card") && await currentPersistent());
+  const first = await currentPersistent();
+  const select = async id => {
+    await check("persistent tab", () => all(".tab").some(el => el.dataset.sid === id));
+    all(".tab").find(el => el.dataset.sid === id).click();
+    await check("persistent focused", () => focused(id));
+  };
+  await select(first.id);
+  const send = (sid, keys) => window.__TAURI_INTERNALS__.invoke("send_keys", {sid, keys:keys + "\r"});
+  await send(first.id, "export SESSION_TEST=42; echo ready-$SESSION_TEST");
+  await check("state set", async () => (await screen(first.id)).includes("ready-42"));
+  await send(first.id, "/tmp/codex");
+  await check("persistent foreground tool", () => find('.tab-active [data-kind="codex"]'));
+  await check("persistent foreground exit", () => !find('.tab-active [data-kind="codex"]'));
+  await send(first.id, "sh /tmp/fixture-old-helper.sh");
+  await check("old helper fixture", async () => (await screen(first.id)).includes("FIXTURE_READY"));
+  find(".tab-active .tab-x").click();
+  const detach = () => all(".confirm-dialog button").find(el => el.textContent.trim() === "分离会话");
+  await check("detach confirmation", detach);
+  detach().click();
+  await check("detached", async () => !(await currentPersistent()));
+  all(".tab").find(el => el.dataset.sid === sid).click();
+  await check("original terminal", () => focused(sid));
+  test("persistent-enable-btn").click();
+  await check("remote tool history", () => find('.pi-row [data-kind="codex"]'));
+  await check("old helper version", () => test("helper-version")?.textContent.includes("1.99.0") && test("helper-update"));
+  find(".pi-offline-toggle").click();
+  await check("update source", () => test("persistent-bundle-dir-input"));
+  fill(test("persistent-bundle-dir-input"), bundleDir);
+  await check("offline update ready", () => test("persistent-bundle-dir-input").value === bundleDir);
+  test("helper-update").click();
+  await check("signed helper updated", () => !test("helper-update") && test("helper-version")?.textContent.includes(find(".ver-tag").textContent));
+  await check("remote task retained", () => test("persistent-attach") && !test("persistent-attach").disabled);
+  test("persistent-attach").click();
+  await check("reattached", async () => !test("persistent-install-card") && await currentPersistent());
+  const second = await currentPersistent();
+  await check("same remote identity", () => first.id !== second.id &&
+    first.persistent.join("/") === second.persistent.join("/"));
+  await select(second.id);
+  await send(second.id, "echo resumed-$SESSION_TEST");
+  await check("shell state survived", async () => (await screen(second.id)).includes("resumed-42"));
 }

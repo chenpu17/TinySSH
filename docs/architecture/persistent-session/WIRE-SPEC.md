@@ -13,7 +13,7 @@
 | 流控 | `STREAM_CREDIT` 窗口与自适应 | 单流 32–64 KiB 起步（上限 256 KiB）；整桥硬上限 ≤4 MiB，按排空速率自适应目标队列 100–200ms；联动 `russh` 通道窗口；允许后台 `credit=0` 静音 | §6 |
 | 控制面 | 并发请求 / 控制队列 | 每 bridge 最多 64 未完成请求；控制队列 ≤256 KiB | §6 |
 | 写控制 | Writer Lease / 续约 / 自我接管 | TTL 15s、每 5s 续约（远端单调时钟）；`LEASE` 发内存态一次性 `takeover_token` 支持同实例自我接管 | §7 |
-| 输入 | `INPUT` 流水线窗口 | 每写入流最多 16 帧且总字节 ≤64 KiB 在途；服务端严格顺序 **fail-stop** | §7 |
+| 输入 | `INPUT` 流水线窗口 | 协议每写入流最多 16 帧且合计 ≤64 KiB 在途。2.0 生产客户端每流仅 1 帧在途。服务端严格顺序 **fail-stop** | §7 |
 | 幂等与预算 | op 账本 / 原始 ring | 24h 或 4096 条；单会话 ring 8 MiB（惰性）、UID 全局 256 MiB | §8 / TDD §3 |
 
 ## 1. 承载与复用
@@ -145,7 +145,11 @@ holder 每个会话一条有序事件日志/原始 ring，唯一读取 PTY 的�
 
 holder 单一串行授权域维护 writer lease，绑定 epoch/attachment/control_epoch。候选 TTL 15s、5s 续约；以远端单调时钟为准。**跨客户端冲突拒绝，同实例支持令牌自我接管**：针对客户端 keepalive（约 10s）或网络切换后 1–2s 内快速重连、而服务端默认 `ClientAliveInterval 0` 导致旧 bridge 滞留的场景，`LEASE` 下发一次性 128-bit 随机 `takeover_token`（**仅存客户端内存，严禁写入磁盘或 vault**）。同一客户端实例在新 attachment 上调用 `ACQUIRE_WRITER` 时可附带 `(prev_control_epoch, takeover_token)`：服务端经常量时间核验匹配后，原子执行自我接管——严格递增 `control_epoch`、轮换新 `takeover_token`、并向旧 attachment 发送 `REVOKED(reason=SelfTakeover)` 主动清理僵尸流。无有效令牌的跨客户端请求仍返回 `WriterBusy`，不开放跨客户端抢占；明确释放、bridge 失联或过期后亦可授新 epoch。断线时客户端立即停输入；旧控制 epoch 的 INPUT/RESIZE 在实际写入/改尺寸前核验，撤权后丢弃队列内未提交操作。PTY 写采用有界非阻塞/短分块，授权检查与实际提交原子串行；撤销需定义已提交部分不可逆，不能让无限阻塞写持锁。过期只影响未来写，不能撤回已写字节。
 
-INPUT 二进制：attachment_id 16 bytes + u64 BE control_epoch + u64 BE input_id + 非空 bytes（≤64KiB）。input_id 在每 attachment/lease 内从 1 严格递增、禁止回绕；**有界流水线窗口与顺序 fail-stop**：为避免高延迟链路（如 200ms RTT）下每批按键额外等待 1 RTT，首版即允许每写入流最多 **16 帧且总在途输入 ≤64 KiB**（候选参数）。服务端先核验目标/权限/严格连续的 `input_id`，再按顺序写入并在有限账本记录 `written/partial/unknown/rejected`；同一 lease 通过高水位避免重复提交，已淘汰旧 ID 返回 Unknown，不再写入。**fail-stop 硬不变量**：若某帧 `input_id=k` 发生 `partial`/`rejected` 或租约失效，服务端必须拒绝同批已在途的所有 `input_id > k`（直到客户端重新同步状态或建立新租约），绝不允许跳过失败帧继续写入后续按键。INPUT_RESULT 仅表示向 PTY 写入字节状态，不表示命令执行成功。重连从不自动重放任何未确认输入；用户确认当前现场后自行操作。历史回放触发的终端自动应答也受输入门控制；不得将查询应答当普通人工按键重放。
+INPUT 二进制：attachment_id 16 bytes + u64 BE control_epoch + u64 BE input_id + 非空 bytes（≤64KiB）。input_id 在每 attachment/lease 内从 1 严格递增、禁止回绕；**有界流水线窗口与顺序 fail-stop**：协议允许每写入流最多 **16 帧且总在途输入 ≤64 KiB**，发送方还须遵守对端通告的更小限制。
+
+**2.0 客户端策略**（[R2-03 / D10 补记](DECISIONS.md)）为每个写入流一次预留 1 帧，收到本帧完整写入确认后才继续下一块。数据体上限取本地 64 KiB、对端帧负载上限和在途字节上限的最小值。对端帧数或可用字节为零时停止发送。已写入前缀的长粘贴若后续失败，禁止整体重发。仅在同一活跃流明确收到 `StateBaselineRequired` 且该次请求在触及 PTY 与写租约前已被拒绝时，才允许按快照同步流程用同一 ID 有限重试。不得将超时、断线或未知结果视为此类拒绝。
+
+服务端先核验目标/权限/严格连续的 `input_id`，再按顺序写入并在有限账本记录 `written/partial/unknown/rejected`；同一 lease 通过高水位避免重复提交，已淘汰旧 ID 返回 Unknown，不再写入。**fail-stop 硬不变量**：若某帧 `input_id=k` 发生 `partial`/`rejected` 或租约失效，服务端必须拒绝同批已在途的所有 `input_id > k`（直到客户端重新同步状态或建立新租约），绝不允许跳过失败帧继续写入后续按键。INPUT_RESULT 仅表示向 PTY 写入字节状态，不表示命令执行成功。重连从不自动重放任何未确认输入；用户确认当前现场后自行操作。历史回放触发的终端自动应答也受输入门控制；不得将查询应答当普通人工按键重放。
 
 RESIZE 仅 writer 可请求；同一租约中有序与 INPUT 串行提交。实际尺寸变更产生 RESIZE_EVENT（与 DATA 同事件日志），RESIZED 只是请求结果、不是让 UI 再执行第二次 resize；未变化返回 unchanged。客户端先完成回放且画面状态可用，后申请控制、变更远端几何。
 

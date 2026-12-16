@@ -5,7 +5,9 @@ root=$PWD
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ver=$(node -p 'require("./ui/package.json").version')
-[[ $ver == 2.0.0-beta.* ]] || exit 0
+[[ $ver =~ ^2\.0\.0-(beta|rc)\.([1-9][0-9]{0,2})$ ]] || exit 0
+channel=${BASH_REMATCH[1]}
+number=${BASH_REMATCH[2]}
 export GH_REPO=example/test GH_TOKEN=unused GITHUB_REF=refs/heads/feat/v2.0 BETA_TAG="v$ver"
 GITHUB_SHA=$(git rev-parse HEAD)
 export GITHUB_SHA
@@ -49,6 +51,7 @@ for file in TinySSH_${ver}_{windows_x64_portable.exe,linux_amd64.deb,linux_amd64
   tinyssh-sessiond_${ver}_linux_{x86_64,aarch64}_musl{,.manifest.json,.manifest.json.sig}; do
   echo sample > "rel/$file"
 done
+if [[ "$channel" == rc || "$number" -ge 5 ]]; then rm "rel/TinySSH_${ver}_android_arm64.apk"; fi
 export scenario
 for scenario in interrupted retry corrupt success; do
   if [[ $scenario != retry ]]; then rm -f rel/created rel/uploaded; fi
@@ -62,3 +65,12 @@ for scenario in interrupted retry corrupt success; do
   if [[ $scenario == corrupt ]]; then grep -q invalid log || { cat log; exit 1; }; fi
   echo "ok $scenario"
 done
+
+if [[ "$channel" == rc || "$number" -ge 5 ]]; then
+  label=Beta
+  if [[ "$channel" == rc ]]; then label=RC; fi
+  grep -q "$label $number · 桌面" rel/notes.md
+  if grep -q '\.apk' rel/notes.md rel/SHA256SUMS.txt rel/uploaded; then exit 1; fi
+  [[ $(wc -l < rel/SHA256SUMS.txt) -eq 16 ]]
+  echo "ok desktop-only $ver"
+fi

@@ -2,8 +2,11 @@
 # 只发布本次构建的 Beta。上传中断时保留草稿，绝不覆盖已发布的版本。
 set -euo pipefail
 ver=$(node -p 'require("./ui/package.json").version')
-[[ $ver =~ ^2\.0\.0-beta\.([1-9][0-9]{0,2})$ ]]
-number=${BASH_REMATCH[1]}
+[[ $ver =~ ^2\.0\.0-(beta|rc)\.([1-9][0-9]{0,2})$ ]]
+channel=${BASH_REMATCH[1]}
+number=${BASH_REMATCH[2]}
+label=Beta
+if [[ "$channel" == rc ]]; then label=RC; fi
 [[ $BETA_TAG == "v$ver" && $GITHUB_REF == refs/heads/feat/v2.0 ]]
 [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 cd rel
@@ -12,8 +15,14 @@ assets=(
   "tinyssh-cli_${ver}_windows_x64.exe"
   "TinySSH_${ver}_linux_amd64.deb"
   "TinySSH_${ver}_linux_amd64.tar.gz"
-  "TinySSH_${ver}_android_arm64.apk"
 )
+android_row=""
+android_note=""
+if [[ "$channel" == beta && "$number" -lt 5 ]]; then
+  assets+=("TinySSH_${ver}_android_arm64.apk")
+  android_row="| Android arm64 | \`TinySSH_${ver}_android_arm64.apk\` |"
+  android_note="- Android APK 使用原应用 ID 和发布签名，安装会覆盖现有版本。降级可能需要卸载并清除数据，建议使用测试设备。"
+fi
 for arch in arm64 x86_64; do
   assets+=("TinySSH_${ver}_macos_${arch}.app.zip" "TinySSH_${ver}_macos_${arch}.dmg"
     "tinyssh-cli_${ver}_macos_${arch}.tar.gz")
@@ -27,11 +36,21 @@ for file in "${assets[@]}"; do
 done
 sha256sum "${assets[@]}" > SHA256SUMS.txt
 assets+=(SHA256SUMS.txt)
-title="TinySSH 2.0 Beta $number"
+title="TinySSH 2.0 $label $number"
 cat > notes.md <<EOF
 **这是面向试用和反馈的预发布版。** 建议先备份主机、凭据和工作区数据。Beta 不通过稳定版自动更新分发，请手动下载。
 EOF
-if [[ "$number" == 2 ]]; then
+if [[ "$channel" == rc || "$number" -ge 8 ]]; then
+  cat >> notes.md <<EOF
+
+### $label $number · 桌面候选
+
+- 桌面客户端使用 TinySSH Beta 标识和独立测试库。请退出旧测试版后再打开，正式版仍可独立运行。
+- 按主机浏览时可以选择普通连接或检查持久会话助手。仅在你确认后安装。
+- 流式视图可检索最近的命令与输出，筛选失败回合。测试版数据不会自动写回正式库。
+- 仅提供桌面客户端和两架构 Linux 助手。请使用同一版本的离线包和签名。
+EOF
+elif [[ "$number" == 2 ]]; then
   cat >> notes.md <<'EOF'
 
 ### 从 Beta 1 升级
@@ -63,6 +82,29 @@ elif [[ "$number" == 4 ]]; then
 - 运行中的连接、主题、工作区和历史独立。切回正式版前请自行保存 Beta 中新建的主机。
 - 改进流式交互回显、中文选词、粘贴保护与跨主机切换。
 EOF
+elif [[ "$number" == 6 || "$number" == 7 ]]; then
+  cat >> notes.md <<EOF
+
+### Beta $number · 桌面工作空间
+
+- 提供桌面客户端与两种架构的 Linux 助手，Android 单独验收。
+- 支持确认后粘贴 SSH 截图、跨主机提醒、在当前目录新建标签和分屏。生产主机请添加 prod 标签。
+- 继续使用独立 Beta 数据库，正式库单向导入。切换版本前请备份。
+EOF
+  if [[ "$number" == 7 ]]; then
+    echo '- 新增加密迁移、OpenSSH 配置导出、转发预设和远端文本预览。请先在测试文件上验证编辑器回写。' >> notes.md
+  fi
+elif [[ "$number" == 5 ]]; then
+  cat >> notes.md <<'EOF'
+
+### Beta 5 · 桌面安全与可靠性
+
+- 本次提供桌面客户端和两种架构的 Linux 助手。Android 将单独验收。
+- 加固远端助手初始化和安装验签。建议在「持久会话」中检查更新。运行中的守护进程不会被替换，新助手在下次启动时生效。有重要任务时请勿强制停止旧进程。
+- 调整连接复用，主机或跳板凭据变更后，新连接会重新认证。改进多路会话恢复、写权限续租与慢连接下的响应。
+- 流式视图在空闲和全屏时暂停历史轮询。标题栏显示版本号，常用终端 Agent 提供轻量图标与项目提示。
+- 延续 Beta 4 的独立桌面数据库。正式库到 Beta 仍为单向同步，Beta 中新增或修改的主机尚不能自动回迁。
+EOF
 fi
 cat >> notes.md <<EOF
 
@@ -80,12 +122,12 @@ cat >> notes.md <<EOF
 | macOS Apple Silicon | \`TinySSH_${ver}_macos_arm64.dmg\` |
 | macOS Intel | \`TinySSH_${ver}_macos_x86_64.dmg\` |
 | Linux amd64 | \`TinySSH_${ver}_linux_amd64.deb\` 或 tar.gz |
-| Android arm64 | \`TinySSH_${ver}_android_arm64.apk\` |
+${android_row}
 
 ### 安装与已知限制
 
 - Windows 便携版未做代码签名，可能触发 SmartScreen。macOS 使用本机临时签名，未经 Apple 公证。校验文件请参照 SHA256SUMS.txt。
-- Android APK 使用原应用 ID 和发布签名，安装会覆盖现有版本。降级可能需要卸载并清除数据，建议使用测试设备。
+${android_note}
 - 24 小时和 168 小时长稳验证尚未完成。持久会话受远端账户和系统进程回收策略影响，请保留重要任务的独立备份。
 
 构建提交 \`${GITHUB_SHA}\` · [反馈问题](https://github.com/${GH_REPO}/issues)

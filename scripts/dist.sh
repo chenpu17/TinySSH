@@ -9,7 +9,7 @@ npm run build --prefix ui
 
 echo "== 2/3 tauri 打包（release，首次 5-10 分钟）=="
 name=TinySSH
-if [[ $(node -p 'require("./ui/package.json").version') == *-beta.* ]]; then
+if [[ $(node -p 'require("./ui/package.json").version') =~ -(beta|rc)\. ]]; then
   name="TinySSH Beta"
   cargo tauri build --config '{"identifier":"com.tinyssh.app.beta","productName":"TinySSH Beta","bundle":{"icon":["icons/beta/icon.icns","icons/beta/icon.ico","icons/beta/icon.png"]}}'
 else

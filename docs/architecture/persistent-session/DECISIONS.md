@@ -29,7 +29,7 @@
 |---|---|---|---|
 | R2-01 | 8 MiB ring 下过夜跑日志等主场景 Gap 是常态，B 路线应提前评估 | 采纳：将 B 路线（远端轻量化 headless 终端状态）提为 **M2 正式对照组**，在 G1 与 A1+A2 二选一收敛；同时标明 `alacritty_terminal 0.26` 非活动缓冲共享缺口及 B 的远端 CPU/体积实测门槛 | TDD §4.2–4.3 / Validation §1,§2(T24),§4–5 / D06–D07 |
 | R2-02 | Debian `.bashrc` / zsh `.zshenv` 污染非交互 SSH `exec` stdout 会致握手失败 | 采纳并加固：改为客户端经 **stdin**（不放 `argv`）发 128-bit 随机 `handshake_nonce`，远端输出 `magic + nonce`，客户端在 ≤8 KiB 有界前缀内对齐，超限明确诊断 | Wire §0,§2 / Validation T01 |
-| R2-03 | `INPUT` 仅允许 1 项在途在高延迟下打字发卡 | 采纳并补硬不变量：首版放开有界流水线窗口（≤16 帧 / ≤64 KiB），服务端严格顺序 **fail-stop**（某帧失败则拒绝同批后续已在途帧），重连仍零重发 | Wire §0,§7 / Validation T07 |
+| R2-03 | `INPUT` 仅允许 1 项在途在高延迟下打字发卡 | 采纳并补硬不变量：协议允许有界流水线窗口（≤16 帧 / ≤64 KiB），2.0 生产发送策略见下方 2026-12-16 补记，服务端严格顺序 **fail-stop**（某帧失败则拒绝同批后续已在途帧），重连仍零重发 | Wire §0,§7 / Validation T07 |
 | R2-04 | 整桥 4 MiB 在途在 1 Mbps 弱网下按 Ctrl-C 需等 ~32s | 采纳并双层联动：`STREAM_CREDIT` 改小初始窗口（32–64 KiB）按排空速率/RTT 自适应（目标 100–200ms 队列），联动 `russh` bridge 通道窗口；T22 增加 `cat 大文件 → Ctrl-C → 画面停止` 时延指标 | Wire §0,§6 / TDD §1,§7 / Validation T22,§3 |
 | R2-05 | 客户端 keepalive ~10s / 快速重连后受 15s 不可抢占租约阻塞打字 | 采纳：`LEASE` 下发仅存客户端内存的一次性 `takeover_token`，允许同实例自我接管（递增 `control_epoch` 并 `REVOKED` 旧僵尸流）；跨客户端仍返回 `WriterBusy` | Wire §0,§4,§7 / Validation T07,T14 |
 | R2-06 | 协议版本兼容窗口未定义 | 采纳并补版本指针规则：优先 `HELLO` `caps` 演进，正式版客户端至少兼容 `N` 与 `N-1` 稳定 `major`；有活任务时 `current` 指针不切，超窗口明确引导不杀活任务 | Wire §0,§2 / TDD §6 / Validation T17 |
@@ -50,7 +50,7 @@
 | D07 | 若 B 在体积（≤5 MiB）与高吞吐 CPU 达标，M3 收敛为 A0+B，砍掉复杂 A1 内容持久化与 A2 模式跟踪 | G1 决策，禁止 M3 并存三套状态机 |
 | D08 | 签名助手按需取得、缓存、离线导入；有活任务时 `current` 指针不切 | 方向确定；签名具体标准待 GF |
 | D09 | ACK 仅消费水位/观测，不表示持久化或 GC 保证 | 协议约束 |
-| D10 | 自适应 `STREAM_CREDIT`（联动 `russh` 窗口 + 支持 `credit=0` 静音）、有界流水线 fail-stop `INPUT`、单写者 fencing + 内存态 `takeover_token` 自我接管 | 协议约束；参数待测 |
+| D10 | 自适应 `STREAM_CREDIT`（联动 `russh` 窗口 + 支持 `credit=0` 静音）、有界流水线 fail-stop `INPUT`（2.0 客户端每写入流仅 1 帧在途）、单写者 fencing + 内存态 `takeover_token` 自我接管 | 协议约束；参数待测 |
 | D11 | 白名单环境，连接认证资源隔离；首版不新增 agent forwarding | 范围约束 |
 | D12 | 单 manager 与独立 holder 的故障域/升级成本实验；拓扑与 wire 解耦 | M0 决策 |
 | D13 | stdin 随机 `handshake_nonce` + stdout 有界（≤8 KiB）前缀对齐；帧 `len` 上限 `65584`；major 2 去掉 `LIST` 分页 | 协议约束，待 GF 冻结 |
@@ -108,3 +108,11 @@
 ## 2026-12-13 · T22 中断后的直播积压
 
 沿用既有 SlowConsumerOverflow 与 remote_screen_v1，帧格式不变。单流计费帧按顺序发完，已确认中断后超过一个最大窗口的直播积压显式走快照，见 WIRE-SPEC §6。按中断确认、后续命令确认、结果可见分别计时，使用多轮独立输出标记避免命令回显造成假阳性。
+
+## 2026-12-16 · R2-03 / D10 生产发送策略补记
+
+2.0 生产客户端每个写入流最多 **1 帧在途**。建立流和重新获得写租约时，`PersistentChannelHandle` 使用 `InputPipelineWindow::new(1, MAX_DATA_BODY_LEN)`。写入逐块等待确认，优先避免后续按键越过失败帧。中途取消后遗留的预留不能据此认定输入未写入。
+
+[Wire §0、§7](WIRE-SPEC.md) 仍规定每流不超过 16 帧且合计不超过 64 KiB。线上协议及握手上限没有改变。多帧顺序和 fail-stop 继续作为协议测试要求，单帧生产路径无法证明这些要求全部成立。
+
+这项收紧可能让连续输入逐批等待 RTT。按 [T07](VALIDATION-PLAN.md) 在 100 ms 和 200 ms RTT 复测，保留延迟目标。任何扩大生产窗口的提案须先证明按序确认、失败后阻断、取消、过期租约、断线和重复输入安全，再用同一负载比较手感。

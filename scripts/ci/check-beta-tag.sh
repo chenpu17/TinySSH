@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $BETA_TAG =~ ^v2\.0\.0-beta\.[1-9][0-9]{0,2}$ ]]
+[[ $BETA_TAG =~ ^v2\.0\.0-(beta|rc)\.[1-9][0-9]{0,2}$ ]]
 refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$BETA_TAG" --paginate \
   --jq ".[] | select(.ref == \"refs/tags/$BETA_TAG\") | .ref")
 if [[ -n "$refs" ]]; then

@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         assert select.select([proc.stdout], [], [], 10)[0] and "session " in proc.stdout.readline()
         return proc
 
-    assert "1." in run(old, "--version") and "-beta." in run(new, "--version")
+    assert "1." in run(old, "--version") and any(tag in run(new, "--version") for tag in ("-beta.", "-rc."))
     for exe, path in [(old, stable), (new, beta)]:
         assert str(path) in run(exe, "vault", "version")
     run(old, "host", "add", "stable-only", "192.0.2.40", "--username", "test", "--password", secrets.token_hex(18))
