@@ -38,6 +38,8 @@ tauri-build = { version = "2", features = [] }
 chrono = { workspace = true }
 
 [dependencies]
+# 剪贴板图片经命令层解码，移动端同样编译。
+base64 = "0.22"
 zeroize = { workspace = true }
 tempfile = { workspace = true }
 sha2 = { workspace = true }
@@ -64,14 +66,13 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 futures-util = "0.3"
 # 桌面专属实现，按目标平台排除（移动端由装配层注入，见 mobile feature）：
 # - transport-pty：本地终端（移动端沙箱 shell 语义不等价）
-# - tauri-plugin-updater / minisign-verify / base64：应用内更新与便携版自更新
+# - tauri-plugin-updater / minisign-verify：应用内更新与便携版自更新
 #   （移动端随商店分发；minisign 与 tauri-plugin-updater 同一 crate 同一格式，
 #   公钥/签名的 tauri 包装 = minisign 文本文件内容的 base64）
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 transport-pty = { workspace = true }
 tauri-plugin-updater = { version = "2" }
 minisign-verify = { version = "0.3" }
-base64 = "0.22"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

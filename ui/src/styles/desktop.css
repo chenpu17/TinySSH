@@ -129,7 +129,7 @@
   align-items: center;
   gap: 5px;
   padding: 0 7px;
-  min-height: 28px;
+  min-height: 26px;
   white-space: nowrap;
   font-size: var(--type-control);
 }
