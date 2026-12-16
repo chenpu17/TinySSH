@@ -6,6 +6,7 @@
 // ssh_config 预览/导入、TOFU 指纹门（create_session 内挂起等决定，与真实
 // 后端同构，拒绝走 HostKeyRejected）、未知命令显式报错（不再静默 null）。
 
+import { isClipboardPath } from "./console/clipboardPath";
 import { safeProjectPath, projectCommand } from "./workspace/projects";
 import type { ProjectLaunch } from "./adapter/wire";
 import { apiError } from "./adapter/errors";
@@ -14,6 +15,7 @@ import { normalizeTmuxSessionName } from "./tmux-session-name";
 // app-data→bridge→demo 已成链，再反向导入会闭出 demo→app-data→bridge→demo 模块环
 import { version as pkgVersion } from "../package.json";
 import type { AttachOutput, DebugSubscriptions, ResyncOutput, ScreenCheckpoint, SessionStateEvent } from "./adapter/wire";
+const clipboardOwners = new Map<string, string>();
 type Handler = (data: Uint8Array) => void;
 
 /** R41（§6.1/§6.6）连接详情要展示的连接时身份——地址/端口/用户/认证/指纹/编码。 */
@@ -202,6 +204,7 @@ function saveDemoRemoteSessions() {
   try { sessionStorage.setItem("demo.sessiond", JSON.stringify([...demoRemoteSessions.values()])); } catch { /* memory only */ }
 }
 type DemoSession = {
+  end_on_close?: boolean;
   persistent?: [string, string];
   id: string; host_id: string; host_name: string; kind: string;
   state: string;
@@ -841,6 +844,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         logging: !!s.logging,
         // tmux 联动：SSH 会话下发最近探测状态（None=local/未探测，同真实口径）
         persistent: s.persistent,
+        end_on_close: s.end_on_close,
         tmux: s.kind === "ssh" ? (s.tmux ?? null) : null,
         // tmux 联动二：此刻接着的会话名（事实记录；Agent 分窗提示行据它显示）
         tmux_attached: s.kind === "ssh" ? (s.tmux_attached ?? null) : null,
@@ -948,13 +952,19 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       if (!row || row.kind === "Password") throw apiError("invalid_input", "没有公钥");
       return (row.kind === "Rsa" ? "ssh-rsa " : "ssh-ed25519 ") + "DEMO_PUBLIC_KEY";
     }
-    case "upload_clipboard_png":
+    case "upload_clipboard_png": {
       if (!demoState.sessions.some(s => s.id === args?.sid && s.kind === "ssh" && s.state === "Connected") ||
           !String(args?.png).startsWith("iVBORw0KGgo") || String(args?.png).length > 11184812)
         throw apiError("invalid_input", "图片或会话无效");
-      return "/tmp/tinyssh-" + crypto.randomUUID().replaceAll("-", "") + ".png";
+      const token = () => crypto.randomUUID().replaceAll("-", "");
+      const path = "/tmp/tinyssh-" + token() + "/" + token() + ".png";
+      clipboardOwners.set(path, String(args?.sid));
+      return path;
+    }
     case "remove_clipboard_png":
-      if (!/^\/tmp\/tinyssh-[0-9a-f]{32}\.png$/.test(String(args?.path))) throw apiError("invalid_input", "图片路径无效");
+      if (!isClipboardPath(args?.path) || clipboardOwners.get(args.path) !== String(args.sid))
+        throw apiError("invalid_input", "图片路径无效");
+      clipboardOwners.delete(args.path);
       return null;
     case "list_identities":
       return [...demoState.identities];
@@ -1726,9 +1736,10 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const now = Date.now();
       return demoState.sessions.map((s) => ({ session_id: s.id, idle_ms: Math.max(0, now - s.lastOutAt) }));
     }
+    case "project_git":
     case "launch_workspace_project": {
       const sid = String(args?.sid ?? "");
-      const project = args?.project as ProjectLaunch;
+      const project = (args?.project ?? args?.request) as ProjectLaunch;
       const s = demoState.sessions.find(x => x.id === sid);
       const host = s && demoState.hosts.find(h => h.id === s.host_id);
       const target = project.route[0];
@@ -1739,6 +1750,13 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         target.auth_type === snap.auth_type && target.identity_id === (snap.identity_id ??
           (snap.auth_type === "Password" ? "pwd-" + s.host_id : null)) &&
         !snap.jump_host_id && project.route.length === 1;
+      if (cmd === "project_git") {
+        const request = args?.request as import("./adapter/wire").GitRequest;
+        if (!s || !host || !match || s.state !== "Connected" || !safeProjectPath(request.path))
+          throw apiError("invalid_input","连接身份已变化");
+        const { demoGit } = await import("./workspace/demo-git");
+        return demoGit(request, host.id);
+      }
       if (!s || !host || !match || host.startup_command?.trim() || host.shell_integration === false ||
           s.state !== "Connected" || s.persistent || !safeProjectPath(project.path) ||
           typeof projectCommand(project.action) !== "string" || demoState.inputStarted.has(sid))
@@ -2841,6 +2859,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         remote_home: "/home/dev",
         supported: true,
         installed,
+        target_version: pkgVersion,
         installed_version: installed ? `tinyssh-sessiond ${pkgVersion} protocol=2 range=2..=2` : null,
         version_state: installed ? "current" : "unknown",
         install_dir: "/home/dev/.tinyssh/sessiond",
@@ -2864,10 +2883,17 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     }
     case "list_remote_sessions":
       return [...demoRemoteSessions.values()].filter(x => x.host_id === args?.hostId);
+    case "set_session_retention":
     case "terminate_attached_session": {
       const s = demoState.sessions.find(x => x.id === args?.sid);
       if (!s?.persistent || s.persistent[0] !== args?.remoteId || s.persistent[1] !== args?.epoch)
         throw apiError("session_not_found", "会话不存在（演示）");
+      if (s.state !== "Connected" || (args?.onlyTemporary && !s.end_on_close))
+        throw apiError("invalid_input", "保留方式或连接已变更，请重新确认");
+      if (cmd === "set_session_retention") {
+        s.end_on_close = !args?.keepRunning;
+        return;
+      }
       demoRemoteSessions.delete(s.persistent[0]);
       saveDemoRemoteSessions();
       return;

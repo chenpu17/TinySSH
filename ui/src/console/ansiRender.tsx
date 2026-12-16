@@ -1,4 +1,46 @@
-import type { ReactNode } from "react";
+import type { ReactNode, MouseEvent } from "react";
+import { t } from "../i18n";
+
+// Chromium 中，若按下时内联元素获得焦点，从首字符左半边开始的拖选会被吞掉。
+// 只在这次鼠标按下的默认动作期间让正文接收选区，保留 Tab / Enter 的键盘操作。
+function startLinkSelection(event: MouseEvent<HTMLSpanElement>) {
+  if (event.button !== 0) return;
+  const path = event.currentTarget;
+  path.removeAttribute("tabindex");
+  window.setTimeout(() => { path.tabIndex = 0; }, 0);
+}
+
+// 拖选链接正文时浏览器仍可能派发 click。键盘与辅助技术产生的 click 不受影响。
+function selectingLink(event: MouseEvent<HTMLElement>) {
+  const selection = event.currentTarget.ownerDocument.getSelection();
+  return event.detail > 0 && selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true);
+}
+
+// WebKit 会优先拖动原生超链接，即使设置 draggable=false 仍可能吞选区。
+// 网址与路径共用可选中的文本节点，跳转统一经过应用现有的打开逻辑。
+function OutputLink({ text, path, open }: { text: string; path?: string; open: () => void }) {
+  return (
+    <span role="link" tabIndex={0}
+      className={path ? "sc-path-link" : "sc-link"}
+      data-testid={path ? "sc-path-link" : "sc-url-link"}
+      data-path={path}
+      title={path ? t("在 SFTP 面板定位 {0}", path) : text}
+      onMouseDown={startLinkSelection}
+      onMouseUp={event => { event.currentTarget.tabIndex = 0; }}
+      onKeyDown={event => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) open();
+      }}
+      onClick={event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!selectingLink(event)) open();
+      }}
+    >{text}</span>
+  );
+}
 
 interface SgrStyle {
   bold: boolean;
@@ -29,7 +71,9 @@ function sgrFgClass(code: number): string | null {
     case 93:
       return "sc-fg-warn";
     case 34:
+      return "sc-fg-blue";
     case 94:
+      return "sc-fg-bright-blue";
     case 36:
     case 96:
       return "sc-fg-accent";
@@ -47,7 +91,7 @@ function sgrFgClass(code: number): string | null {
 const ANSI_SGR_RE = /\x1b\[([0-9;]*)m/g;
 // Single-pass matcher: URLs first (highest priority), then Unix/home file paths (e.g. /var/log/nginx/error.log:42 or ~/app/main.rs).
 const ENTITY_RE =
-  /(\bhttps?:\/\/[^\s<>"'`)\]]+)|((?:^|[\s"'(\[:=])((?:~\/|\/(?:[a-zA-Z0-9._-]+\/)+)[a-zA-Z0-9._+-]+(?::\d+(?::\d+)?)?))/g;
+  /(\bhttps?:\/\/[^\s<>"'`)\]]+)|((?:^|[\s"'(\[:=])((?:~\/(?:[\p{L}\p{M}\p{N}._+-]+\/)*|\/(?:[\p{L}\p{M}\p{N}._+-]+\/)+)[\p{L}\p{M}\p{N}._+-]+(?::\d+(?::\d+)?)?))/gu;
 
 function stripLineColSuffix(rawPath: string): string {
   return rawPath.replace(/:\d+(?::\d+)?$/, "");
@@ -76,21 +120,9 @@ function renderTextWithEntities(
         parts.push(text.slice(last, m.index));
       }
       const url = m[1];
-      parts.push(
-        <a
-          key={`${keyPrefix}-u-${idx++}`}
-          href={url}
-          className="sc-link"
-          rel="noreferrer"
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            onOpenUrl?.(url);
-          }}
-        >
-          {url}
-        </a>,
-      );
+      parts.push(onOpenUrl
+        ? <OutputLink key={`${keyPrefix}-u-${idx++}`} text={url} open={() => onOpenUrl(url)} />
+        : url);
       last = m.index + url.length;
     } else if (m[3] && onOpenPath) {
       const fullMatch = m[2];
@@ -106,21 +138,8 @@ function renderTextWithEntities(
         parts.push(text.slice(last, pathStart));
       }
       parts.push(
-        <button
-          key={`${keyPrefix}-p-${idx++}`}
-          type="button"
-          className="sc-path-link"
-          data-testid="sc-path-link"
-          data-path={cleanPath}
-          title={`在 SFTP 面板定位 ${cleanPath}`}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            onOpenPath(cleanPath);
-          }}
-        >
-          {rawPath}
-        </button>,
+        <OutputLink key={`${keyPrefix}-p-${idx++}`} text={rawPath} path={cleanPath}
+          open={() => onOpenPath(cleanPath)} />,
       );
       last = pathStart + rawPath.length;
     }

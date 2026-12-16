@@ -27,7 +27,12 @@ export interface PersistentInstallCardProps {
   onBundleDirChange?: (dir: string) => void;
   onPickBundleDir?: () => void;
   busy?: boolean;
-  onAuthorize: (name: string) => void;
+  target?: SessionInfo;
+  managed: boolean;
+  retentionBusy: boolean;
+  onRetention: (target: SessionInfo, keep: boolean) => void;
+  onManage: (enabled: boolean) => void;
+  onAuthorize: (name: string, manageNew: boolean) => void;
   hostId: string;
   preferPersistent: boolean;
   setPreferred: (checked: boolean) => void;
@@ -56,12 +61,13 @@ export function PersistentInstallCard({
   onBundleDirChange,
   onPickBundleDir,
   busy = false,
-  onAuthorize, hostId, preferPersistent, setPreferred, sessions, onAttach, onTerminate,
+  target, managed, retentionBusy, onRetention, onManage, onAuthorize, hostId, preferPersistent, setPreferred, sessions, onAttach, onTerminate,
   onDecline, activeSid, onDetach,
 }: PersistentInstallCardProps) {
   const ref = useRef<HTMLDivElement>(null);
   useDialogFocus(true, ref);
   const [name, setName] = useState("");
+  const [manageOnInstall, setManageOnInstall] = useState(true);
   const [revision, setRevision] = useState(0);
   const [remote, setRemote] = useState<RemoteSessionRef[] | null>(null);
   const [failure, setFailure] = useState("");
@@ -98,13 +104,39 @@ export function PersistentInstallCard({
           <bdi className="dim mono" title={hostName}>{hostName}</bdi>
         </div>
         <div className="pi-body">
+          {target?.persistent ? <div className="pi-retention">
+            <div><strong>{t("当前标签")}</strong>
+              <small>{target.end_on_close ? t("关闭时结束，意外断网仍可接回") : t("关闭标签或退出后，远端任务继续运行")}</small>
+            </div>
+            <button type="button" className="ghost" role="switch" aria-checked={!target.end_on_close}
+              data-testid="keep-running" disabled={busy || retentionBusy || target.state !== "Connected" || target.persistent_read_only}
+              onClick={()=>onRetention(target,!!target.end_on_close)}>
+              {t("保持运行")}<span aria-hidden="true" />
+            </button>
+          </div> : <p className="pi-note" data-testid="direct-retention-info">
+            {t("当前是普通 SSH。新建会话不会接管这里正在运行的程序，请保留原标签。")}
+          </p>}
+          {installed && <div className="pi-policy" role="radiogroup" aria-label={t("新标签默认方式")}>
+            <span>{t("新标签默认方式")}</span>
+            <div>
+              <label><input type="radio" name="new-tab-policy" data-testid="direct-default" disabled={busy}
+                checked={!preferPersistent && !managed} onChange={()=>{setPreferred(false);onManage(false);}}/>
+                <span>{t("普通 SSH")}</span></label>
+              <label title={t("关闭时结束，随时可开启「保持运行」")}><input type="radio" name="new-tab-policy" data-testid="managed-default" disabled={busy}
+                checked={!preferPersistent && managed} onChange={()=>{setPreferred(false);onManage(true);}}/>
+                <span>{t("托管 · 关闭时结束")}</span></label>
+              <label><input type="radio" name="new-tab-policy" data-testid="persistent-default" disabled={busy}
+                checked={preferPersistent} onChange={()=>setPreferred(true)}/>
+                <span>{t("保持运行")}</span></label>
+            </div>
+          </div>}
           {installed && <div className="pi-version" data-testid="helper-version">
             <div>{t("已部署助手")} <bdi className="mono">{installedVersion ? "v" + installedVersion : t("版本未知")}</bdi></div>
             {canUpdate ? <>
               <button type="button" className="ghost sc-pill-btn" data-testid="helper-update" disabled={busy}
                 onClick={onUpdate}>{t("授权更新至 v{0}", version)}</button>
               <small>{t("验签后更新磁盘文件，助手下次启动生效。现有任务继续运行。")}</small>
-            </> : <small>{versionState === "current" ? t("与客户端一致") :
+            </> : <small>{versionState === "current" ? t("已是目标版本") :
               versionState === "newer" ? t("远端版本较新，保留现有版本") :
               versionState === "incompatible" ? t("协议版本不同，请先检查兼容性") : t("无法确认兼容性，保留现有版本")}</small>}
           </div>}
@@ -210,10 +242,10 @@ export function PersistentInstallCard({
             <input value={name} disabled={busy} placeholder={hostName} maxLength={64} data-testid="persistent-name"
               onChange={e => setName(e.currentTarget.value)} />
           </label>
-          {installed && <label className="pi-default">
-            <input type="checkbox" data-testid="persistent-default" disabled={busy} checked={preferPersistent}
-              onChange={e => setPreferred(e.target.checked)} />
-            {t("此主机默认使用持久会话")}
+          {!installed && <label className="pi-default">
+            <input type="checkbox" data-testid="managed-default" disabled={busy} checked={manageOnInstall}
+              onChange={e=>setManageOnInstall(e.target.checked)}/>
+            {t("新标签交给助手托管，随时可开启「保持运行」")}
           </label>}
           {statusMessage && (
             <div className="pi-status mono" data-testid="persistent-install-status">
@@ -229,13 +261,13 @@ export function PersistentInstallCard({
             type="button"
             className="sc-send-btn"
             disabled={busy || !canProceed}
-            onClick={() => onAuthorize(name.trim() || hostName)}
+            onClick={() => onAuthorize(name.trim() || hostName, installed ? managed : manageOnInstall)}
           >
             {busy
               ? (statusMessage || t("正在校验并启用…"))
               : installed
-                ? t("立即启用持久会话")
-                : t("授权安装并启用")}
+                ? t("新建持久会话")
+                : t("授权安装并新建")}
           </button>
         </div>
       </div>

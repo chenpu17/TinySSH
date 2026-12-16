@@ -32,15 +32,31 @@ pub(crate) async fn list_remote_sessions(
 }
 
 #[tauri::command]
+pub(crate) async fn set_session_retention(
+    state: ApiState<'_>,
+    sid: SessionId,
+    remote_id: String,
+    epoch: String,
+    keep_running: bool,
+) -> CmdResult<()> {
+    state
+        .api
+        .set_session_retention(&sid, &remote_id, &epoch, keep_running)
+        .await
+        .map_err(WireError::from)
+}
+
+#[tauri::command]
 pub(crate) async fn terminate_attached_session(
     state: ApiState<'_>,
     sid: SessionId,
     remote_id: String,
     epoch: String,
+    only_temporary: Option<bool>,
 ) -> CmdResult<()> {
     state
         .api
-        .terminate_attached_session(&sid, &remote_id, &epoch)
+        .confirmed_termination(&sid, &remote_id, &epoch, only_temporary.unwrap_or(false))
         .await
         .map_err(WireError::from)
 }

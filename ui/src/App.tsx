@@ -21,6 +21,7 @@ import { createTabActivity, REMOTE_POLL_MS, TICK_MS } from "./terminal/activity"
 import type { OutputFeed } from "./terminal/checkpoint";
 import { terminalFocusTarget } from "./terminal/focus-report";
 import { stripMotionOnlyMouseReports } from "./terminal/mouse-guard";
+import { isSessionKeySequence, resetExtendedKeys, setExtendedKeys } from "./terminal/extended-keys";
 import { installMouseModeGuard, resetMouseReporting } from "./terminal/mouse-mode-guard";
 import { repaintAll } from "./terminal/repaint";
 import { installAdaptiveSmoothScroll } from "./terminal/scroll";
@@ -94,7 +95,7 @@ import { isMonitorPaused, setMonitorPaused as setStoreMonitorPaused, setMonEnabl
 import {
   IconSliders, IconPlus, IconX, IconChevronUp, IconChevronDown,
   IconDownload, IconFolder, IconMaximize, IconMinimize,
-  IconServer, IconBlocks, IconGauge,
+  IconServer, IconBlocks, IconGauge, IconPersistent,
   IconCommand, IconLink, IconRoute, IconPalette,
 } from "./icons";
 
@@ -175,6 +176,7 @@ import { SessionSymbol } from "./components/session-symbol";
 import { HostStart } from "./components/host-start";
 import { HostPersistent } from "./components/host-persistent";
 import { resumeStatus } from "./console/resume";
+import { useSessionRetention, temporary } from "./workspace/useSessionRetention";
 import { localForRemote, remoteKey } from "./workspace/persistent";
 import { HostSymbol } from "./components/host-symbol";
 import { ToolHint } from "./components/tool-hint";
@@ -306,7 +308,11 @@ export default function App() {
   // 事件应用：会话状态即时更新（免 3s 轮询盲窗）+ 重连计数推进；
   // 终态（Reconfirming/Disconnected/Connected/Closed）清除本会话在途计数
   const applyStateEvent = useCallback((ev: SessionStateEvent) => {
-    if (ev.state !== "Connected" && ev.state !== "Degraded") endCommand(ev.session_id);
+    if (ev.state !== "Connected" && ev.state !== "Degraded") {
+      endCommand(ev.session_id);
+      const term = termsRef.current.get(ev.session_id)?.term;
+      if (term?.options.vtExtensions?.kittyKeyboard) setExtendedKeys(term, false);
+    }
     const prev = sessionsRef.current.find((x) => x.id === ev.session_id);
     setSessions((cur) => carrySessionsSnapAt(cur, applyTabOrder(cur.map((s) => (s.id === ev.session_id ? { ...s, state: ev.state } : s)))));
     setRetries((cur) => {
@@ -447,7 +453,7 @@ export default function App() {
   // 补实体、关掉的删掉），再按实体顺序出条目——实体表是标签身份与顺序的唯一真源。
   const wideDesktop = useDesktopLayout();
   const [hostLayout, setHostLayout] = useState(() => {
-    try { return localStorage.getItem("ui.hostTabs") === "1"; } catch { return false; }
+    try { return localStorage.getItem("ui.hostTabs") !== "0"; } catch { return true; }
   });
   const [selectedHost, setSelectedHost] = useState<string | null>(null);
   // 恢复时会逐格临时切换终端。只有组装结束后的真实目标才能写回访问顺序。
@@ -456,7 +462,10 @@ export default function App() {
   const visitsRef = useRef(visits);
   const byHost = wideDesktop && !isMobilePlatform() && hostLayout;
   const workspaceHost = byHost ? hosts.find(h => h.id === (current?.host_id ?? selectedHost)) : undefined;
-  const scopeId = byHost ? current?.host_id ?? workspaceHost?.id ?? null : null;
+  // 启动停在欢迎页时，本机终端可能已经就绪。只展示现有标签，不自动连接或跳过欢迎页。
+  const initialLocal = byHost && !current && !workspaceHost && !selectedHost
+    ? sessions.find(s => s.kind === "local") : undefined;
+  const scopeId = byHost ? current?.host_id ?? workspaceHost?.id ?? initialLocal?.host_id ?? null : null;
   const scopeRef = useRef(scopeId);
   useLayoutEffect(() => { scopeRef.current = scopeId; }, [scopeId]);
   // 收纳（collapsed）挂在实体上是 ref 态：切换后靠这个序号触发重算与重渲染。
@@ -618,7 +627,13 @@ export default function App() {
       probe.__t_toasts.push({ kind, text, at: Date.now() });
       if (probe.__t_toasts.length > 40) probe.__t_toasts.shift();
     }
-    setToasts((cur) => [...cur.slice(-3), { id, kind, text, action }]);
+    setToasts(cur => {
+      // 连续打开同一主机的多个终端时，只保留最新一条相同的成功提示。
+      const stack = kind === "ok" && !action && ttlMs == null
+        ? cur.filter(item => item.kind !== kind || item.text !== text || item.action)
+        : cur;
+      return [...stack.slice(-3), { id, kind, text, action }];
+    });
     // 错误常常是长句（后端原文/shell 失败原因），2.6s 读不完且无法复制；给 6s
     // 并允许点 × 手动关闭（栈本身仍 pointer-events:none，不挡背后操作）。
     // ttlMs：调用方按句子长度自定停留（重确认说明这类长句，KI-137）。
@@ -1779,6 +1794,11 @@ export default function App() {
     blocksList, blocksBusy, blocksErr, loadBlocks, toggleConsoleMode, switchClassic,
   } = useSessionConsole(sid, sessions, termsRef, rightPanel === "blocks", !!splitPanes, pushToast, missingMarkers);
   useEffect(() => {
+    if (!sid || activeConsoleMode !== "stream") return;
+    const term = termsRef.current.get(sid)?.term;
+    if (term?.options.vtExtensions?.kittyKeyboard) setExtendedKeys(term, false);
+  }, [sid, activeConsoleMode]);
+  useEffect(() => {
     if (!streamOnReady) return;
     if (sid !== streamOnReady || splitPanes) { setStreamOnReady(null); return; }
     // 只等待这次用户明确发起的新连接，收到真实命令标记后再切换。
@@ -1803,6 +1823,7 @@ export default function App() {
     return () => { stopped = true; clearTimeout(timer); };
   }, [streamOnReady, sid, splitPanes, marked, activeConsoleMode, loadBlocks, pushToast]);
   // 2.0 远端存活持久会话稳定身份清单（仅稳定 RemoteSessionRef，绝不含 lease/token）
+  const retention = useSessionRetention(refreshLists, pushToast);
   const [preferredHosts, setPreferredHosts] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(localStorage.getItem("ui.persistentHosts") || "[]")); }
     catch { return new Set(); }
@@ -1813,6 +1834,7 @@ export default function App() {
     hostId: string;
     hostName: string;
     targetArch: string;
+    targetVersion?: string;
     installedVersion?: string;
     versionState?: import("./adapter/wire").RemoteDaemonProbe["version_state"];
     installed: boolean;
@@ -1856,6 +1878,7 @@ export default function App() {
           ...cur,
           targetArch: `${probe.target_os}/${probe.target_arch} (${probe.target_abi})`,
           installed: probe.installed,
+          targetVersion: probe.target_version,
           installedVersion: probe.installed_version?.match(/^tinyssh-sessiond ([0-9A-Za-z.+-]{1,64})(?: |$)/)?.[1],
           versionState: probe.version_state,
           supported: probe.supported,
@@ -1891,7 +1914,7 @@ export default function App() {
       pushToast("err", friendlyError(e));
     }
   };
-  const confirmPersistentSession = useCallback(async (name: string) => {
+  const confirmPersistentSession = useCallback(async (name: string, manageNew: boolean) => {
     if (!persistentModal || persistentModal.busy) return;
     const navigation = ++focusGenRef.current;
     setPersistentModal((cur) => cur ? {
@@ -1917,6 +1940,7 @@ export default function App() {
       });
       setPersistentResumeBySid((prev) => ({ ...prev, [res.session_id]: res.report }));
       setPersistentModal(null);
+      retention.configure(persistentModal.hostId, manageNew);
       commitTabRename(res.session_id, name, false);
       void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
       await finishPersistentOpen(res.session_id, navigation);
@@ -1926,7 +1950,7 @@ export default function App() {
       setPersistentModal((cur) => cur ? { ...cur, busy: false, statusMessage: null } : cur);
       pushToast("err", friendlyError(e));
     }
-  }, [persistentModal, pushToast, finishPersistentOpen]);
+  }, [persistentModal, pushToast, finishPersistentOpen, retention.configure]);
   const attachingRef = useRef(new Set<string>());
   const [attaching, setAttaching] = useState<ReadonlySet<string>>(new Set());
   const reattachPersistentRef = useCallback(async (ref: RemoteSessionRef) => {
@@ -2829,6 +2853,9 @@ export default function App() {
     // 远端 TUI 退出后残留鼠标上报：离开备用屏/回到提示符时自动关协议（KI-001 补强）
     installMouseModeGuard(term);
     term.open(el);
+    // Linkifier clears hover on leave but caches the last cell. Returning
+    // directly to that cell must evaluate the link again (also on desktop).
+    term.element?.querySelector(".xterm-screen")?.addEventListener("mouseleave", () => forgetLinkHoverCell(term));
     // 原生菜单/系统粘贴落到 xterm textarea 时，xterm 自带的 DOM paste 监听会直接
     // triggerDataEvent → onData，绕过 pasteTextInto 的危险扫描、多行确认与广播抑制
     // （macOS NSMenu 的 ⌘V 在 WebView keydown 之前就被消费，自定义键处理器收不到）。
@@ -3039,6 +3066,8 @@ export default function App() {
       const parts = data.split(";");
       const kind = parts[0]?.trim();
       if (kind === "A" || kind === "B" || kind === "C" || kind === "D") {
+        if ((kind === "A" || kind === "D") && term.buffer.active.type === "normal" &&
+            term.options.vtExtensions?.kittyKeyboard) resetExtendedKeys(term);
         marked.current.add(term);
         if (kind === "C" || kind === "D") commandEpoch.current.set(term, (commandEpoch.current.get(term) ?? 0) + 1);
         if (kind === "C") {
@@ -3051,7 +3080,7 @@ export default function App() {
           blocksMarkTimer = window.setTimeout(() => {
             blocksMarkTimer = null;
             blocksActivityRef.current(sessionSid);
-          }, 150);
+          }, 16);
         }
       }
       // 块失败通知：D 标记带退出码（`133;D;<code>`，FinalTerm/iTerm2 惯例）且非零
@@ -3202,7 +3231,9 @@ export default function App() {
         term.write(`\r\n\x1b[31m✕ ${errMsg(e)}\x1b[0m\r\n`);
       });
       // 广播扇出（P2-a）：主发之后复制到勾选会话（目标逐会话过离线闸，见 broadcastSendRef）
-      if (!bcastSuppressRef.current) broadcastSendRef.current(sessionSid, keys);
+      if (!bcastSuppressRef.current && broadcastRef.current.length && !isSessionKeySequence(keys)) {
+        broadcastSendRef.current(sessionSid, keys);
+      }
     });
     return {
       term, el, search: searchAddon, tag, tagLabel, zoomBtn, detachBtn,
@@ -3289,6 +3320,9 @@ export default function App() {
     // tmux 格子同样防残留上报（tmux 自身退出/崩溃时 1003 可能留着）
     installMouseModeGuard(term);
     term.open(body);
+    // Linkifier clears hover on leave but caches the last cell. Returning
+    // directly to that cell must evaluate the link again (also on desktop).
+    term.element?.querySelector(".xterm-screen")?.addEventListener("mouseleave", () => forgetLinkHoverCell(term));
     // 与主终端同一收口：系统粘贴不得绕过 pasteTextInto（危险/多行确认、面板格子存活门）。
     body.addEventListener("paste", (ev) => {
       const e = ev as ClipboardEvent;
@@ -6084,7 +6118,7 @@ export default function App() {
     // 文件动作菜单 z-index 高于一切遮罩（z200），先关它、且只关它（保留文件面板）。
     // 它此前不在这条链里：移动端返回会先关掉整个文件面板，菜单孤零零留在终端上。
     if (sftpMenu) { setSftpMenu(null); return true; }
-    if (quitSummary) { void cancelQuit(); return true; }
+    if (quitSummary) { if (!quitBusyRef.current) void cancelQuit(); return true; }
     const ap = authPromptQueue[0];
     if (ap) { void answerAuthPrompt(ap.id, ""); return true; }
     const hk = hostKeyQueue[0];
@@ -6554,16 +6588,21 @@ export default function App() {
     const entry = termsRef.current.get(sid);
     if (!entry || entry.webgl) return;
     if (glInUse() < WEBGL_BUDGET) { attachWebgl(entry); return; }
-    const g = groupOf(sid);
-    const visible = new Set<string>([sid]);
-    if (g) { visible.add(g.main); visible.add(g.second); }
-    for (const [otherSid, other] of termsRef.current) {
-      if (!visible.has(otherSid) && other.webgl) {
-        detachWebgl(other);
-        attachWebgl(entry);
-        break;
+    // 名额用尽时，快速浏览标签先沿用已有 DOM 渲染器，停留后才回收后台
+    // 上下文。WebKit 同步释放和重建会拖慢点击；文字与键盘焦点不等待 GPU。
+    const timer = window.setTimeout(() => {
+      if (sidRef.current !== sid || termsRef.current.get(sid) !== entry ||
+          termLigaRef.current || entry.webgl || !entry.el.isConnected) return;
+      if (glInUse() >= WEBGL_BUDGET) {
+        const group = groupOf(sid);
+        const victim = Array.from(termsRef.current).find(([key, other]) =>
+          key !== sid && key !== group?.main && key !== group?.second && other.webgl);
+        if (!victim) return;
+        detachWebgl(victim[1]);
       }
-    }
+      attachWebgl(entry);
+    }, 220);
+    return () => window.clearTimeout(timer);
   }, [sid, glInUse, groupOf]);
 
   // 点到哪个 pane 就聚焦哪个会话（事件委托挂在 #term 上，覆盖单 pane 与分屏）
@@ -7266,6 +7305,24 @@ export default function App() {
     if (!quitSummary || quitBusyRef.current) return;
     quitBusyRef.current = true;
     setQuitBusy(true);
+    // 只处理用户确认弹窗中列出的临时附件。逐项核验当前关闭偏好与 writer。
+    const ending = quitSummary.sessions.filter(temporary);
+    if (ending.length) {
+      const results = await Promise.allSettled(ending.map(async s => {
+        const [remoteId,epoch] = s.persistent!;
+        await invoke("terminate_attached_session", {sid:s.id, remoteId, epoch, onlyTemporary:true});
+        await invoke("remove_persistent_ref", {hostId:s.host_id, sessionId:remoteId});
+        await invoke("close_session", {sid:s.id});
+      }));
+      await Promise.allSettled([refreshLists(), refreshPersistentRefs()]);
+      if (results.some(r=>r.status==="rejected")) {
+        quitBusyRef.current = false;
+        setQuitBusy(false);
+        await cancelQuit();
+        pushToast("err", t("部分临时任务未确认结束，已取消退出，请核对远端会话"));
+        return;
+      }
+    }
     // 受控退出前冲刷标签结构存档：核心随后采集退出快照，两者出自同一拍——
     // 「恢复上次现场」才能拿快照定成员、拿存档补分屏与布局（planSceneRestore）。
     // 防抖补写若还挂着就此结算；写链卡住不得拦住退出（2s 放行）。
@@ -7318,6 +7375,8 @@ export default function App() {
     identity: JSON.stringify(current && endpoints.get(current.id)) ?? "",
   });
   const projects = useProjects({
+    refs: persistentRefs, attaching, history: sessionHistory,
+    resume: ref => void reattachPersistentRef(ref),
     host: current ? hosts.find(h => h.id === current.host_id) : workspaceHost,
     hosts, current, sessions, endpoints, cwd: sessionCwd?.sid === sid ? sessionCwd.cwd : null,
     active: () => sidRef.current, navigation: () => focusGenRef.current,
@@ -7399,12 +7458,15 @@ export default function App() {
   }, [modal, inTauri, noteTerminalFocus]);
   const requestCloseSession = useCallback((s: SessionInfo) => {
     if (s.state === "Disconnected") { void disconnectSid(s.id); return; }
-    setConfirm({ kind: "closeSession", sid: s.id, hostName: tabStateRef.current.names[s.id] ?? s.host_name, persistent: !!s.persistent, paneCount: s.panes?.length ?? 0 });
-  }, [disconnectSid]);
+    if (retention.busy.has(s.id)) return;
+    setConfirm({ kind: "closeSession", sid: s.id, onlyTemporary: temporary(s),
+      terminate: temporary(s) ? s.persistent! : undefined, hostName: tabStateRef.current.names[s.id] ?? s.host_name, persistent: !!s.persistent, paneCount: s.panes?.length ?? 0 });
+  }, [disconnectSid, retention.busy]);
   const deleteHost = async (id: string) => {
     try {
       await invoke("delete_host", { id });
       projects.removeHost(id);
+      retention.configure(id, false);
       await refreshLists();
     } catch (e) {
       setConnError({ title: t("删除主机失败"), detail: friendlyError(e) });
@@ -7423,7 +7485,7 @@ export default function App() {
         if (confirm.terminate) {
           const [remoteId, epoch] = confirm.terminate;
           try {
-            await invoke("terminate_attached_session", { sid: confirm.sid, remoteId, epoch });
+            await invoke("terminate_attached_session", { sid: confirm.sid, remoteId, epoch, onlyTemporary: confirm.onlyTemporary });
             pushToast("ok", t("远端已接受终止请求"));
             const ref = persistentRefs.find(x => x.session_id === remoteId && x.session_epoch === epoch);
             if (ref) dismissPersistentRef(ref);
@@ -7590,9 +7652,15 @@ export default function App() {
     overlayPrevRef.current = overlayOpen;
   }, [overlayOpen]);
   useEffect(() => {
+    // WKWebView 可在仍有焦点时变为隐藏。即使回到前台，也不能恢复旧的自动启动意图。
     const onBlur = () => { focusGenRef.current++; };
+    const onVisibility = () => { if (document.hidden) onBlur(); };
     window.addEventListener("blur", onBlur);
-    return () => window.removeEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
 
   // ---- 文件传输（T20；C5 R32 注册表对账）----
@@ -8601,10 +8669,21 @@ export default function App() {
       return false;
     }
     pendingHostsRef.current.add(lockId);
-    if (!observer && !direct && !draft && !intoSplit && host.id !== "local" && preferredHosts.has(host.id)) {
+    const managed = retention.managed.has(host.id);
+    const keep = preferredHosts.has(host.id);
+    if (!observer && !direct && !draft && !intoSplit && host.id !== "local" && (keep || managed)) {
       const navigation = ++focusGenRef.current;
       try {
         const res = await invoke("open_persistent_session", { hostId: host.id, sessionName: host.name });
+        if (!keep) {
+          // 先建立可恢复的连接。设置失败仍展示原标签，绝不静默改开另一个终端。
+          try {
+            await invoke("set_session_retention", { sid: res.session_id, remoteId: res.report.session_id,
+              epoch: res.report.session_epoch, keepRunning: false });
+          } catch {
+            pushToast("err", t("未能设为临时会话，已保留远端任务"));
+          }
+        }
         setPersistentResumeBySid(prev => ({ ...prev, [res.session_id]: res.report }));
         wsArmRef.current();
         void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
@@ -10248,10 +10327,21 @@ export default function App() {
         onClick={() => setRightPanel(rightPanel === "blocks" ? null : "blocks")}><IconBlocks size={17} /></button>}
     </div>
   );
+  const keyboardTerm = current && current.state === "Connected" && !current.persistent &&
+    !current.persistent_read_only && !isMobilePlatform() && activeConsoleMode === "classic"
+    ? termsRef.current.get(current.id)?.term : undefined;
   const sessionToolbar = current && (
     <SessionToolbar
+      compact={desktopLayout}
       hookAgent={!isMobilePlatform() ? activeAgents.get(current.id) : undefined}
       onHooks={start => toggleHooks(current.id, start)}
+      extendedKeys={!!keyboardTerm?.options.vtExtensions?.kittyKeyboard}
+      onExtendedKeys={keyboardTerm ? () => {
+        if (sidRef.current !== current.id || termsRef.current.get(current.id)?.term !== keyboardTerm) return;
+        const enable = !keyboardTerm.options.vtExtensions?.kittyKeyboard;
+        if (!setExtendedKeys(keyboardTerm, enable)) pushToast("err", t("此终端不支持扩展键盘"));
+        else if (enable) pushToast("info", t("仅当前终端开启。请启动支持 Kitty 键盘协议的工具。"));
+      } : undefined}
       onProjects={!isMobilePlatform() && currentHost ? () => projects.show() : undefined}
       onDraft={draftPad.show} hasDraft={draftPad.hasDraft}
       current={current} cwd={currentCwd} sid={sid} oscTitles={oscTitles}
@@ -10295,12 +10385,14 @@ export default function App() {
 
   return (
     <div className={"app-shell" + (desktopLayout ? " desktop-workspace" : "") + (focusMode ? " focus-mode" : "") + (focusMode && zenStripAuto ? " zen-auto" : "")
+      + (nativeFullscreen ? " native-fullscreen" : "")
       + (focusMode && mobileChrome ? " m-chrome-open" : "")
       + (focusMode && focusMetrics ? " focus-metrics" : "")
       + (focusMode && inTauri && isMacPlatform() && !nativeFullscreen ? " focus-windowed" : "")}>
       {!isMobilePlatform() && <ToolHint />}
       {/* 标题区 38（§4.2）：整行拖拽区；红绿灯安全区由 .native-chrome 留白；可交互控件不在拖拽链上 */}
       <Titlebar
+        buildTime={buildTime}
         appVersion={appVersion}
         updateInfo={updateInfo}
         openExternal={openExternal}
@@ -10320,7 +10412,7 @@ export default function App() {
             hints={hints}
             actions={dockActions ? workspaceActions : undefined}
             hostSessions={h => {
-              const preferred = preferredHosts.has(h.id);
+              const preferred = preferredHosts.has(h.id) || retention.managed.has(h.id);
               const rows = (!sid && byHost && h.id === scopeId ? resumeRows : persistentRefs).filter(r => r.host_id === h.id);
               return <HostPersistent notices={notices} activeAgents={activeAgents} history={sessionHistory} host={h.name} rows={rows} names={tabNames} current={sid} sessions={sessions}
                 selected={!byHost || h.id === scopeId} pending={attaching} onOpen={reattachPersistentRef}
@@ -10436,12 +10528,12 @@ export default function App() {
             {sessions.length > 1 ? ` · ${sessions.length}` : ""}
           </div>
         )}
-        <div className={"tabbar-row" + (focusMode && zenStripAuto && zenPin ? " zen-pin" : "")}
+        <div className={"tabbar-row" + (byHost && desktopLayout ? " scoped-tabs" : "") + (focusMode && zenStripAuto && zenPin ? " zen-pin" : "")}
           inert={monitorOpen || !!tmuxWallSid} data-tauri-drag-region>
           {scopeId && (
             <span className="host-context" data-testid="host-context"
               title={current ? sessionEndpoint(current) : workspaceHost && endpointText(workspaceHost)}>
-              <bdi>{current?.host_name ?? workspaceHost?.name}</bdi>
+              <bdi>{current?.host_name ?? workspaceHost?.name ?? initialLocal?.host_name}</bdi>
               {contextHint && <bdi className="host-context-hint">{contextHint}</bdi>}
             </span>
           )}
@@ -10809,6 +10901,16 @@ export default function App() {
                   ) : (
                     <span className="tab-label">{e.collapsed ? shortLabel : label}</span>
                   )}
+                  {!group && !e.collapsed && repSession.persistent && !repSession.persistent_read_only &&
+                    <button type="button" className="ghost tab-retention" data-testid="tab-retention"
+                      aria-label={t("关闭标签后保持运行")} aria-pressed={!repSession.end_on_close}
+                      title={repSession.end_on_close ? t("关闭时结束 · 点击保持运行") : t("保持运行 · 点击改为关闭时结束")}
+                      disabled={repSession.state !== "Connected" || retention.busy.has(repSession.id)}
+                      onPointerDown={ev=>ev.stopPropagation()} onMouseDown={ev=>{ ev.preventDefault();ev.stopPropagation(); }}
+                      onKeyDown={ev=>ev.stopPropagation()}
+                      onClick={ev=>{ev.stopPropagation();void retention.change(repSession,!!repSession.end_on_close);}}>
+                      <IconPersistent size={14}/>
+                    </button>}
                   {members.some(x => x.persistent_read_only) && <span className="tab-count">{t("只读")}</span>}
                   {group && <span className="tab-count" aria-hidden="true">{members.length}</span>}
                   {/* R27（§7.4）：关闭改真按钮——键盘 Tab 可达、focus-visible 可见、
@@ -10979,7 +11081,7 @@ export default function App() {
           confirm={confirm} setConfirm={setConfirm}
           closeConfirmRef={closeConfirmRef} confirmImpact={confirmImpact} confirmAction={confirmAction}
           confirmBusy={confirmBusy} quitBusy={quitBusy}
-          quitSummary={quitSummary} setQuitSummary={setQuitSummary}
+          quitSummary={quitSummary} sessionLabels={sessionLabels} setQuitSummary={setQuitSummary}
           quitConfirmRef={quitConfirmRef} confirmQuit={confirmQuit} cancelQuit={cancelQuit}
           delHostRef={delHostRef} delIdentRef={delIdentRef}
         />
@@ -11059,7 +11161,7 @@ export default function App() {
           {!sid && workspaceHost ? (
             <HostStart projects={projects.list} onProjects={projects.show} host={workspaceHost} rows={resumeRows.filter(r => r.host_id === workspaceHost.id)}
               history={sessionHistory} attaching={attaching} connecting={connectingIds.has(workspaceHost.id)}
-              preferred={preferredHosts.has(workspaceHost.id)} resume={r=>void reattachPersistentRef(r)}
+              managed={retention.managed.has(workspaceHost.id)} preferred={preferredHosts.has(workspaceHost.id)} resume={r=>void reattachPersistentRef(r)}
               connect={mode=>void createSession(workspaceHost, false, undefined, undefined, true,
                 mode==="persistent" && !preferredHosts.has(workspaceHost.id) ? {configurePersistent:true} : undefined,
                 mode==="direct")} />
@@ -11278,7 +11380,7 @@ export default function App() {
                   <button type="button" className="ghost" data-testid="stream-metrics"
                     aria-pressed={!collapseStatus} disabled={statusRequired}
                     title={t("资源监控")} onClick={() => setStreamMetrics(v => !v)}>
-                    <IconGauge size={14} />{current.persistent ? t("持久会话") : sbLeft} · {stateLabel(current.state).text}
+                    <IconGauge size={14} />{current.end_on_close ? t("关闭时结束") : current.persistent ? t("保持运行") : sbLeft} · {stateLabel(current.state).text}
                   </button>
                 </div>
               ))}
@@ -11341,6 +11443,11 @@ export default function App() {
           {persistentModal && (
             <PersistentInstallCard
               key={persistentModal.sid} activeAgents={activeAgents} history={sessionHistory}
+              target={sessions.find(s=>s.id===persistentModal.sid)}
+              retentionBusy={retention.busy.has(persistentModal.sid)}
+              onRetention={retention.change}
+              managed={retention.managed.has(persistentModal.hostId)}
+              onManage={enabled => retention.configure(persistentModal.hostId, enabled)}
               preferPersistent={preferredHosts.has(persistentModal.hostId)}
               setPreferred={enabled => {
                 const next = new Set(preferredHosts);
@@ -11351,7 +11458,7 @@ export default function App() {
               hostId={persistentModal.hostId}
               sessions={sessions}
               activeSid={sid}
-              onDetach={local => { setPersistentModal(null); requestCloseSession(local); }}
+              onDetach={local => { setPersistentModal(null); requestCloseSession({ ...local, end_on_close: false }); }}
               onAttach={(ref) => { setPersistentModal(null); void reattachPersistentRef(ref); }}
               onTerminate={(local, name) => {
                 if (!local.persistent || local.persistent_read_only) return;
@@ -11361,7 +11468,7 @@ export default function App() {
               }}
               hostName={persistentModal.hostName}
               targetArch={persistentModal.targetArch}
-              version={appVersion ?? APP_VERSION}
+              version={persistentModal.targetVersion ?? appVersion ?? APP_VERSION}
               sizeLabel="~1.9 MiB"
               installed={persistentModal.installed}
               installedVersion={persistentModal.installedVersion}
@@ -11384,7 +11491,7 @@ export default function App() {
                   .catch(() => {});
               }}
               busy={persistentModal.busy}
-              onAuthorize={(name) => void confirmPersistentSession(name)}
+              onAuthorize={(name, manage) => void confirmPersistentSession(name, manage)}
               onDecline={() => setPersistentModal(null)}
             />
           )}

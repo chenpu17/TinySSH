@@ -47,7 +47,7 @@ export function HostPersistent({ notices, activeAgents, history, host, rows, ses
           const { name, viewed, tool } = sessionSummary(row, host, history, local && names[local.id], (info ?? notice)?.project);
           const ago = active ? "" : viewedAgo(viewed, now);
           const state = local?.persistent_read_only ? t("只读") : local?.state === "Disconnected" ? t("已断开")
-            : notice ? noticeText(notice) : active ? t("当前会话") : local ? t("已打开") : "";
+            : notice ? noticeText(notice) : local?.end_on_close ? t("关闭时结束") : local?.persistent ? t("保持运行") : active ? t("当前会话") : local ? t("已打开") : "";
           const busy = pending.has(remoteKey(row));
           const action = busy ? t("接回中…") : local ? t("切换到标签") : t("接回");
           return <button type="button" key={remoteKey(row)} className="ghost hp-session" data-notice={notice?.kind}

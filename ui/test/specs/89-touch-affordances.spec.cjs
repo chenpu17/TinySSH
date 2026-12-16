@@ -78,6 +78,7 @@ module.exports = {
 
     // ── 非当前标签关闭钮：独立桌面页；Android 平台标记会隐藏桌面标签条 ──
     const desktop = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await desktop.addInitScript(() => localStorage.setItem("ui.hostTabs", "0"));
     await desktop.goto(BASE, { waitUntil: "domcontentloaded" });
     await desktop.waitForTimeout(1300);
     const inactiveTab = desktop.locator('.tab:not(.tab-active)').first();
@@ -97,6 +98,7 @@ module.exports = {
 
     // ── 真触屏媒体环境：不是只挂 data-platform；非当前标签关闭钮无需 hover 即可点 ──
     const touch = await browser.newPage({ viewport: { width: 1440, height: 900 }, hasTouch: true });
+    await touch.addInitScript(() => localStorage.setItem("ui.hostTabs", "0"));
     await touch.goto(BASE, { waitUntil: "domcontentloaded" });
     await touch.waitForTimeout(1300);
     const touchClose = await touch.evaluate(() => {

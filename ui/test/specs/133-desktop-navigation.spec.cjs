@@ -51,17 +51,24 @@ module.exports = {
     await prod.click();
     await page.setViewportSize({ width: 960, height: 600 });
     const hint = page.getByTestId("tool-hint");
-    const search = page.locator('.session-toolbar [aria-label="搜索终端内容"]');
-    await search.hover();
+    const menu=page.locator(".session-toolbar .st-more");
+    await menu.click();
+    const searchItem=page.getByTestId("tools-search");
+    ck.check("搜索菜单明示当前快捷键", (await searchItem.innerText()).includes("搜索终端内容") &&
+      (await searchItem.locator("kbd").innerText()).length>1);
+    await searchItem.click();
+    await page.locator(".term-search input").waitFor({timeout:2000});
+    await page.keyboard.press("Escape");
+    const toolButton = page.getByTestId("persistent-enable-btn");
+    await toolButton.hover();
     await hint.waitFor({ timeout: 2000 });
-    ck.check("搜索提示沿用当前键位", (await hint.innerText()).includes("搜索终端内容") &&
-      (await hint.locator("kbd").innerText()) === await search.getAttribute("data-shortcut"));
+    ck.check("持久会话图标悬停有明确提示",(await hint.innerText()).includes("持久会话"));
     await page.keyboard.press("Escape");
     await hint.waitFor({ state: "hidden", timeout: 1500 });
     await page.mouse.move(2, 2);
-    await search.focus();
+    await toolButton.focus();
     await hint.waitFor({ timeout: 2000 });
-    ck.check("键盘提示不抢焦点", await search.evaluate(el => document.activeElement === el));
+    ck.check("键盘提示不抢焦点", await toolButton.evaluate(el => document.activeElement === el));
     await page.keyboard.press("Escape");
     await page.getByTestId("rb-files").hover();
     await hint.waitFor({ timeout: 2000 });

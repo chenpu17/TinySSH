@@ -86,11 +86,15 @@ async function preflight() {
 }
 
 /** 跑一个 spec 函数，统一收尾（关浏览器）并返回结果。 */
-async function runSpec(specName, fn, { legacyTmux = false } = {}) {
+async function runSpec(specName, fn, { legacyTmux = false, globalTabs = parseInt(specName, 10) <= 172 } = {}) {
   const ck = new Checker(specName);
   let ctx = null;
   try {
     ctx = await freshContext();
+    // 前 172 组用例沿用跨主机双标签夹具。新增用例默认使用产品的无偏好布局。
+    if (globalTabs) await ctx.context.addInitScript(() => {
+      if (localStorage.getItem("ui.hostTabs") === null) localStorage.setItem("ui.hostTabs", "0");
+    });
     if (legacyTmux) await ctx.context.addInitScript(() => localStorage.setItem("ui.legacyTmux", "1"));
     await openDemo(ctx.page);
     await fn({ ...ctx, ck, check: ck.check.bind(ck), BASE });

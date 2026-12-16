@@ -104,3 +104,13 @@ body:has(.pi-overlay) .toast-stack .toast.ok:not(:has(.toast-act)) { visibility:
   .desktop-workspace .add-host-dlg .connection-fields { padding-block: 12px; row-gap: 2px; }
   .desktop-workspace .connection-options { margin-top: 6px; padding-top: 6px; row-gap: 2px; }
 }
+
+/* 矮窗内让保留开关、运行列表和创建名称都可见。更长列表仍单独滚动。 */
+@media (max-height: 680px) and (min-width: 760px) {
+  .desktop-workspace .pi-card .pi-retention { padding: 8px 10px; margin-bottom: 8px; }
+  .desktop-workspace .pi-card .pi-policy { margin-bottom: 6px; }
+  .desktop-workspace .pi-card .pi-create {
+    display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 12px;
+  }
+  .desktop-workspace .pi-card .pi-note { margin-block: 5px 8px; }
+}

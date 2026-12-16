@@ -1,10 +1,29 @@
-import type { Host, ProjectAction, ProjectLaunch, SessionInfo } from "../adapter/wire";
+import type { Host, ProjectAction, ProjectLaunch, RemoteSessionRef, SessionInfo } from "../adapter/wire";
 import type { Endpoint } from "./identity";
 
 export const projectTools = ["shell", "claude", "codex", "agy"] as const;
 export type Tool = typeof projectTools[number];
 type Route = ProjectLaunch["route"];
-export type Project = { hostId: string; scope: string; name: string; path: string; tool: Tool };
+export type ProjectLink = Pick<RemoteSessionRef, "session_id" | "session_epoch" | "remote_uid">;
+export type Project = { hostId: string; scope: string; name: string; path: string; tool: Tool; links?: ProjectLink[] };
+export function projectLink({session_id, session_epoch, remote_uid}: ProjectLink): ProjectLink {
+  return { session_id, session_epoch, remote_uid };
+}
+export function sameLink(a: ProjectLink, b: ProjectLink) {
+  return a.session_id === b.session_id && a.session_epoch === b.session_epoch && a.remote_uid === b.remote_uid;
+}
+
+function readLinks(raw: unknown): ProjectLink[] {
+  if (!Array.isArray(raw)) return [];
+  const links: ProjectLink[] = [];
+  const valid = (id: unknown) => typeof id === "string" && /^[0-9a-f]{32}$/.test(id);
+  for (const item of raw.slice(0,64)) {
+    if (item && valid(item.session_id) && valid(item.session_epoch) &&
+        (item.remote_uid === null || (Number.isSafeInteger(item.remote_uid) && item.remote_uid >= 0)) &&
+        !links.some(x => sameLink(x,item))) links.push(projectLink(item));
+  }
+  return links;
+}
 export const projectKey = "ui.savedProjects.v1";
 
 export function safeProjectName(name: string) {
@@ -54,7 +73,9 @@ export function readProjects(): Project[] {
     if (!Array.isArray(data)) return [];
     return data.filter(p => p && typeof p.hostId === "string" && typeof p.scope === "string" &&
       typeof p.name === "string" && safeProjectName(p.name) &&
-      typeof p.path === "string" && safeProjectPath(p.path) && projectTools.includes(p.tool)).slice(0, 100);
+      typeof p.path === "string" && safeProjectPath(p.path) && projectTools.includes(p.tool)).slice(0, 100)
+      .map(({hostId, scope, name, path, tool, links}: Project) =>
+        ({hostId, scope, name, path, tool, links: readLinks(links)}));
   } catch { return []; }
 }
 

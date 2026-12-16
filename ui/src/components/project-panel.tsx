@@ -1,9 +1,10 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { Host, ProjectAction, SessionInfo } from "../adapter/wire";
-import { IconFolder, IconPlus, IconPencil, IconTrash, IconX } from "../icons";
+import type { Host, ProjectAction, RemoteSessionRef, SessionInfo } from "../adapter/wire";
+import { IconFolder, IconPersistent, IconPlus, IconPencil, IconTrash, IconX } from "../icons";
 import { t } from "../i18n";
 import { endpointText } from "../workspace/identity";
-import { projectCommand, projectTools, safeProjectName, safeProjectPath, type Project, type Tool } from "../workspace/projects";
+import { projectCommand, projectLink, sameLink, type ProjectLink, projectTools, safeProjectName, safeProjectPath, type Project, type Tool } from "../workspace/projects";
+import { ProjectGit } from "./project-git";
 import { SessionSymbol } from "./session-symbol";
 import "./project-panel.css";
 
@@ -13,11 +14,15 @@ export function ProjectIcon({tool}: {tool: Tool}) {
 }
 interface Props {
   host: Host;
+  git?: Pick<React.ComponentProps<typeof ProjectGit>, "sid"|"canCreate"> & {route: import("../adapter/wire").GitRequest["route"]};
   projects: Project[];
   selected?: Project;
   folder?: string;
   scope?: string;
   cwd: string | null;
+  currentRef?: RemoteSessionRef;
+  linked: (link: ProjectLink) => { ref: RemoteSessionRef; name: string; tool?: string; local?: string; available: boolean; busy: boolean } | undefined;
+  resumeTask: (project: Project, ref: RemoteSessionRef, visible: () => boolean) => void;
   openTabs: { session: SessionInfo; name: string; path?: string }[];
   close: () => void;
   pick: (sid: string) => void;
@@ -26,8 +31,10 @@ interface Props {
   launch: (project: Project, action: ProjectAction) => void;
 }
 
-export function ProjectPanel({host, projects, selected, folder, scope, cwd, openTabs, close, pick, save, remove, launch}: Props) {
+export function ProjectPanel({host, git, projects, selected, folder, scope, cwd, openTabs, currentRef, linked, resumeTask, close, pick, save, remove, launch}: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [gitTarget, setGitTarget] = useState<string>();
+  const [creating,setCreating] = useState(false);
   const [choice, setChoice] = useState(selected ?? projects[0]);
   const [editing, setEditing] = useState(!choice || (!!folder && !selected));
   const [removing, setRemoving] = useState(false);
@@ -51,6 +58,7 @@ export function ProjectPanel({host, projects, selected, folder, scope, cwd, open
     setRemoving(false);
   };
   const choose = (p: Project) => {
+    setGitTarget(undefined);
     setChoice(p);
     setEditing(false);
     setRemoving(false);
@@ -60,21 +68,41 @@ export function ProjectPanel({host, projects, selected, folder, scope, cwd, open
   const duplicate = projects.some(p => p !== edit && p.path === path && p.scope === scope);
   const unsupported = host.id !== "local" && host.shell_integration !== true;
   const blocked = !scope || scope !== choice?.scope || !!host.startup_command?.trim() || unsupported;
-  const existing = openTabs.filter(tab => tab.path === choice?.path);
+  const sameHost = !!scope && scope === choice?.scope;
+  const associations = choice?.links ?? [];
+  const tasks = associations.map(link => ({link, task: sameHost ? linked(link) : undefined}));
+  const existing = openTabs.filter(tab => sameHost && tab.path === choice?.path && !tasks.some(x => x.task?.local === tab.session.id));
+  const updateLinks = (links: ProjectLink[]) => {
+    const next = { ...choice, links };
+    if (save(next, choice)) setChoice(next);
+  };
+  const rebind = !!edit?.links?.length && (edit.scope !== scope || edit.path !== path);
   const action: ProjectAction = resume && choice?.tool === "claude" ? "claude_resume" :
     resume && choice?.tool === "codex" ? "codex_resume" : choice?.tool;
   const visible = projects.filter(p => (p.name + " " + p.path).toLowerCase().includes(filter.toLowerCase()));
+  const review = !!gitTarget && gitTarget === git?.sid && sameHost;
+  const selection = useRef<Project | undefined>(undefined);
+  useLayoutEffect(() => {
+    selection.current = editing || removing || review ? undefined : choice;
+    return () => { selection.current = undefined; };
+  }, [choice, editing, removing, review]);
   const invalid = !safeProjectPath(path);
   const label = name.trim() || (path.split("/").filter(Boolean).at(-1) || host.name).slice(0,72);
   const invalidName = !safeProjectName(label);
-  return <dialog ref={dialog} className="project-panel" data-testid="project-panel"
-    onCancel={e => { e.preventDefault(); close(); }} aria-labelledby="projects-heading">
+  return <dialog ref={dialog} className={"project-panel" + (review ? " reviewing" : "")} data-testid="project-panel"
+    onCancel={e => { e.preventDefault(); if (!creating) { if (review) setGitTarget(undefined); else close(); } }} aria-labelledby="projects-heading">
     <header>
-      <div><strong id="projects-heading">{t("项目收藏")}</strong>
+      <div><strong id="projects-heading">{review ? t("Git 变更") : t("项目收藏")}</strong>
         <bdi>{host.id === "local" ? host.name : endpointText(host)}</bdi></div>
-      <button className="ghost" aria-label={t("关闭")} onClick={close}><IconX size={16}/></button>
+      <button className="ghost" aria-label={t("关闭")} disabled={creating} onClick={close}><IconX size={16}/></button>
     </header>
-    <div className="project-body">
+    {review && git ? <ProjectGit sid={git.sid} canCreate={git.canCreate} pending={setCreating}
+      root={{path:choice.path,route:git.route}} back={()=>setGitTarget(undefined)}
+      openFolder={path=>{
+        const found = projects.find(p=>p.path===path && p.scope===scope);
+        if (found) choose(found);
+        else { setGitTarget(undefined); startEdit(); setPath(path); }
+      }}/> : <div className="project-body">
       <aside>
         <button className="ghost" data-testid="project-new" onClick={() => startEdit()}><IconPlus size={15}/>{t("添加项目")}</button>
         {projects.length > 5 && <input value={filter} onChange={e => setFilter(e.target.value)}
@@ -99,12 +127,13 @@ export function ProjectPanel({host, projects, selected, folder, scope, cwd, open
             invalid && path ? t("请填写绝对路径，暂不支持特殊字符和上级目录。") :
             invalidName ? t("名称包含不支持的字符，请修改。") :
             duplicate ? t("已收藏此目录，请编辑已有项目。") :
+            rebind ? t("更换目录或连接身份会解除原有会话关联。") :
             t("请确认目录。名称、路径和连接标识保存在本机。")}</p>
           <footer>
             {choice && <button className="ghost" onClick={() => choose(choice)}>{t("取消")}</button>}
             <button className="sc-send-btn" data-testid="project-save" disabled={!scope || invalid || invalidName || duplicate}
               onClick={() => {
-                const item = { hostId: host.id, scope: scope!, path, name: label, tool };
+                const item = { hostId: host.id, scope: scope!, path, name: label, tool, links: rebind ? undefined : edit?.links };
                 if (save(item,edit)) choose(item);
               }}>{t("保存项目")}</button>
           </footer>
@@ -123,6 +152,25 @@ export function ProjectPanel({host, projects, selected, folder, scope, cwd, open
                 if (next) choose(next); else close();
               }}>{t("确认移除")}</button></footer>
           </> : <>
+            {tasks.length > 0 && <div className="project-links">
+              {tasks.map(({link, task}) => <div key={link.session_id + link.session_epoch} className="project-link">
+                <button className="ghost project-switch" data-testid="project-task" disabled={!task?.available || task.busy}
+                  onClick={() => { if (task?.local) pick(task.local); else if (task) resumeTask(choice, task.ref, () => selection.current === choice); }}>
+                  {task?.tool ? <SessionSymbol name={task.tool}/> : <IconPersistent size={15}/>}
+                  <bdi title={link.session_id}>{task?.name ?? t("关联不可用")}
+                    {!task?.name.endsWith(" · " + link.session_id.slice(0,5)) && " · " + link.session_id.slice(0,6)}
+                  </bdi>
+                  <span>{task?.busy ? t("接回中…") : task?.local ? t("切回终端") : t("接回")}</span>
+                </button>
+                <button data-testid="project-unlink" className="ghost" aria-label={t("解除关联，保留远端任务")} title={t("解除关联，保留远端任务")}
+                  onClick={() => updateLinks(associations.filter(x => x !== link))}><IconX size={13}/></button>
+              </div>)}
+            </div>}
+            {currentRef && sameHost && associations.length < 64 && !associations.some(x => sameLink(x,currentRef)) &&
+              <button className="ghost project-bind" data-testid="project-bind"
+                onClick={() => updateLinks([projectLink(currentRef), ...associations])}>
+                <IconPersistent size={15}/>{t("关联当前持久会话")}
+              </button>}
             {existing.map(({session, name}) => <button key={session.id} data-testid="project-switch" className="ghost project-switch"
               onClick={() => pick(session.id)}><bdi>{name}</bdi><span>{t("切回终端")}</span></button>)}
             {(choice.tool === "codex" || choice.tool === "claude") &&
@@ -133,11 +181,15 @@ export function ProjectPanel({host, projects, selected, folder, scope, cwd, open
               host.startup_command?.trim() ? t("此主机已配置启动命令，请手动打开项目。") :
               unsupported ? t("请先启用 Shell 集成，再启动项目。") :
               t("在新终端进入目录。仅支持已启用集成的 Bash 和 Zsh。")}</p>
-            <footer><button className="sc-send-btn" data-testid="project-launch" disabled={blocked}
-              onClick={() => launch(choice,action)}>{existing.length ? t("另开终端") : t("在新终端打开")}</button></footer>
+            <footer>
+              {git && sameHost && <button className="ghost" data-testid="project-git-open"
+                title={t("仅在信任的仓库中打开。通过当前连接运行 Git。")}
+                onClick={()=>setGitTarget(git.sid)}>{t("Git 变更")}</button>}
+              <button className="sc-send-btn" data-testid="project-launch" disabled={blocked}
+              onClick={() => launch(choice,action)}>{existing.length || tasks.length ? t("另开终端") : t("在新终端打开")}</button></footer>
           </>}
         </>}
       </section>
-    </div>
+    </div>}
   </dialog>;
 }

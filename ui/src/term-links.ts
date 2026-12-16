@@ -6,9 +6,9 @@
 import type { ILink, ILinkProvider, Terminal } from "@xterm/xterm";
 
 export interface PathHit {
-  /** 起点列（cell，0 基） */
+  /** 起点（UTF-16 下标，0 基） */
   start: number;
-  /** 终点列（不含） */
+  /** 终点（UTF-16 下标，不含） */
   end: number;
   /** 点击复制的原文（path 或 path:line 或 path:line:col） */
   text: string;
@@ -72,34 +72,36 @@ export function matchPaths(line: string): PathHit[] {
   return hits;
 }
 
-/**
- * 把一行缓冲的**字符**按 cell 位置对齐后跑匹配器。宽字符（CJK）占 2 cell 但 1 个
- * 字符——逐 cell 取字符、右半 spacer 以空串占位，join 后字符串下标即 cell 列，
- * 匹配区间可直接用作 IBufferRange。空白 cell 的 getChars() 是空串，归一成空格。
- */
-export function lineCellText(line: { length: number; getCell(x: number): { getWidth(): number; getChars(): string } | undefined }): string {
-  const cells: string[] = [];
+// A path match uses UTF-16 offsets, while xterm uses columns. CJK spacer
+// cells consume no text and combining marks consume no additional columns.
+function indexedLine(line: { length: number; getCell(x: number): { getWidth(): number; getChars(): string } | undefined }) {
+  const columns: number[] = [];
+  let text = "";
   for (let x = 0; x < line.length; x++) {
-    const c = line.getCell(x);
-    if (!c) break;
-    cells.push(c.getWidth() === 0 ? "" : (c.getChars() || " "));
+    const cell = line.getCell(x);
+    if (!cell) break;
+    if (!cell.getWidth()) continue;
+    const chars = cell.getChars() || " ";
+    for (let i = 0; i < chars.length; i++) columns.push(x);
+    text += chars;
   }
-  return cells.join("");
+  columns.push(line.length);
+  return { text, columns };
 }
 
 /** xterm 链接提供者：命中即建链接，激活时回调原文（点击复制在宿主闭包里）。
  * 官方 WebLinksAddon 同款约定：provideLinks 的 bufferLineNumber 是 **1 基**（它
- * 自己 getLine(e - 1)）；range.x 是「start 1 基含、end 排他」。 */
+ * 自己 getLine(e - 1)）；range.x 是「start 1 基含、end 1 基含」。 */
 export function pathLinkProvider(term: Terminal, onActivate: (text: string) => void): ILinkProvider {
   return {
     provideLinks(bufferLineNumber, callback) {
       const line = term.buffer.active.getLine(bufferLineNumber - 1);
       if (!line) { callback(undefined); return; }
-      const text = lineCellText(line);
+      const { text, columns } = indexedLine(line);
       const hits = matchPaths(text);
       if (hits.length === 0) { callback(undefined); return; }
       const links: ILink[] = hits.map((h) => ({
-        range: { start: { x: h.start + 1, y: bufferLineNumber }, end: { x: h.end, y: bufferLineNumber } },
+        range: { start: { x: columns[h.start] + 1, y: bufferLineNumber }, end: { x: columns[h.end], y: bufferLineNumber } },
         text: h.text,
         activate: () => onActivate(h.text),
       }));

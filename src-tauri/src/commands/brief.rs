@@ -74,3 +74,16 @@ pub(crate) async fn launch_workspace_project(
         .await
         .map_err(WireError::from)
 }
+
+#[tauri::command]
+pub(crate) async fn project_git(
+    state: ApiState<'_>,
+    sid: String,
+    request: core_session::GitRequest,
+) -> CmdResult<core_session::GitResponse> {
+    state
+        .api
+        .project_git(&sid, request)
+        .await
+        .map_err(WireError::from)
+}

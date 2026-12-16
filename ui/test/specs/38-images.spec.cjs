@@ -71,13 +71,16 @@ module.exports = {
     ck.check("解码出 1x1 原图且渲染源就绪", s1 && s1.w === 1 && s1.h === 1 && s1.bitmap, JSON.stringify(s1));
     ck.check("auto 尺寸占 1 格（tileCount=1）", s1?.tileCount === 1, JSON.stringify(s1));
 
-    // ── 声明 4x2 单元格 → 占 8 格；orig 被重采样为 4 格宽（4×8px=32，声明生效证据）──
+    // ── 声明 4x2 单元格 → 占 8 格；orig 被重采样为 4 格宽（使用当前渲染器的实际格宽）──
     await writeAndSettle(`\r\n BIG:\x1b]1337;File=inline=1;width=4;height=2;size=70:${PNG1x1}\x07 Z\r\n`);
     const after2 = await dumpImages();
     ck.check("两张图入库", after2.n === 2, JSON.stringify(after2));
     const s2 = after2.specs?.find((x) => x.tileCount === 8);
     ck.check("声明 4x2 占 8 格（tileCount=8）", !!s2, JSON.stringify(after2.specs));
-    ck.check("声明宽度生效（重采样 4 格×8px=32px）", s2?.w === 32, JSON.stringify(s2));
+    const cellWidth = await page.evaluate(() => [...window.__t_terms.values()]
+      .find(t => t.element?.closest(".term-session.active"))._core._renderService.dimensions.css.cell.width);
+    ck.check("声明宽度生效（实际格宽的四倍）", cellWidth>0 && s2?.w === Math.round(cellWidth*4),
+      JSON.stringify({cellWidth,s2}));
 
     // ── 文字流不吞位：IMG:/END、BIG:/Z 都完整落在各自行 ──
     const lines = await page.evaluate(() => {

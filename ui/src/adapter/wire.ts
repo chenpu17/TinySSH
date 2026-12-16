@@ -72,6 +72,7 @@ export interface SshImportOutcome {
 }
 
 export interface SessionInfo {
+  end_on_close?: boolean;
   persistent_read_only?: boolean;
   /** sessiond identity, never a lease or a takeover token */
   persistent?: [string, string] | null;
@@ -346,6 +347,7 @@ export interface BlockInfo {
   output_ansi?: string | null;
   /** true = 完整输出超 8KB，头部被裁（保留尾部） */
   output_truncated: boolean;
+  interactive_screen?: boolean;
 }
 
 /** P2-b 输出触发器：规则（匹配按完整行、剥 ANSI、冷却节流）。 */
@@ -392,6 +394,7 @@ export interface RemoteDaemonProbe {
   supported: boolean;
   installed: boolean;
   installed_version: string | null;
+  target_version: string;
   version_state: "unknown" | "current" | "older" | "newer" | "incompatible";
   install_dir: string;
   detail: string | null;
@@ -889,3 +892,15 @@ export interface ProjectLaunch {
   path: string;
   route: NonNullable<SessionDetail["jump_chain"]>;
 }
+
+export type GitAction = {kind:"status"} | {kind:"trees"} |
+  {kind:"diff"; file:string; staged:boolean} |
+  {kind:"create"; branch:string; target:string; base:string};
+export type GitRequest = Pick<ProjectLaunch,"path"|"route"> & {action: GitAction};
+export interface GitFile { path:string; index:string; working:string; preview:boolean }
+export interface GitTree { path:string; head:string; branch:string; locked:boolean; prunable:boolean }
+export type GitResponse =
+  | {kind:"status"; files:GitFile[]; limited:boolean; skipped:number}
+  | {kind:"diff"; text:string; summary:"binary"|"empty"|"large"|"encoding"|null}
+  | {kind:"trees"; trees:GitTree[]; head:string|null}
+  | {kind:"created"};

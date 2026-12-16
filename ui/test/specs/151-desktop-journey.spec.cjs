@@ -46,7 +46,7 @@ module.exports = {
       await page.locator(".ts-appearance button").filter({hasText:tone}).first().click();
       await id("settings-close").click();
       await shot(width + "-classic");
-      ck.check(width + " 持久入口未被标签遮住", await entry.locator("span").isVisible() && await entry.evaluate(accessible));
+      ck.check(width + " 持久入口未被标签遮住", await entry.locator("svg").isVisible() && await entry.getAttribute("aria-label") === "持久会话" && await entry.evaluate(accessible));
       await entry.click();
       await page.locator(".pi-offline-toggle").click();
       await id("persistent-bundle-dir-input").fill("/tmp/demo/sessiond");

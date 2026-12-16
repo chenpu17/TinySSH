@@ -590,7 +590,8 @@ module.exports = {
     p.on("console", (m) => { if (m.type() === "error") errs.push(m.text()); });
     await p.addInitScript(({ seed }) => {
       for (const [k, v] of Object.entries(seed)) localStorage.setItem(k, v);
-    }, { seed: { "ui.v2.locale": "en" } });
+    // This separate context tests a background host while a local tab is active.
+    }, { seed: { "ui.v2.locale": "en", "ui.hostTabs": "0" } });
     try {
       await p.goto(`${BASE}/`, { waitUntil: "networkidle" });
       await p.waitForSelector(".hostbar", { timeout: 30000 });

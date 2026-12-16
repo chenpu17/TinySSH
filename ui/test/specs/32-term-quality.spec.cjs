@@ -213,8 +213,8 @@ module.exports = {
     await page.evaluate(() => document.querySelector('[data-testid="comfort-preset-undo"]')?.click());
     await page.waitForTimeout(700);
     const preset2 = await termInfo(page, sids0[0]);
-    ck.check("撤销回放应用前原值（14px / 1.15 / 闪烁恢复开 / 字距回到 1）",
-      preset2.fontSize === 14 && preset2.lineHeight === 1.15 && preset2.cursorBlink === true && preset2.letterSpacing === 1,
+    ck.check("撤销回放应用前原值（13px / 1.15 / 闪烁恢复开 / 字距回到 1）",
+      preset2.fontSize === 13 && preset2.lineHeight === 1.15 && preset2.cursorBlink === true && preset2.letterSpacing === 1,
       JSON.stringify({ font: preset2.fontSize, lineHeight: preset2.lineHeight, blink: preset2.cursorBlink, spacing: preset2.letterSpacing }));
     // 撤销把闪烁恢复成开；后面的 reload 断言沿用既有「闪烁关」口径，再关回去
     await page.click('[data-testid="term-cursor-blink-toggle"]');

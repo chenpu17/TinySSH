@@ -31,7 +31,11 @@ module.exports = {
       await output("\x1b]133;C\x07\x1b[?2004h");
       await tab.locator('[data-kind="codex"]').waitFor();
     };
-    const open = async () => { await id("open").click(); await id("text").waitFor(); };
+    const open = async () => {
+      if (!await id("open").isVisible()) await page.locator(".session-toolbar .st-more").click();
+      await id("open").click();
+      await id("text").waitFor();
+    };
     const hide = async () => { await page.keyboard.press("Escape"); await id("pad").waitFor({state:"hidden"}); };
     const calls = () => page.evaluate(() => window.written);
     await open();

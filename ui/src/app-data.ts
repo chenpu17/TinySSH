@@ -506,7 +506,7 @@ export const SPLIT_FRAC_MAX = 0.8;
 export const FONT_MIN = 9;
 export const FONT_MAX = 28;
 // §7.2：终端默认字号 14px（用户可调，范围 9–28 保留；已存偏好优先于默认）
-export const FONT_DEFAULT = 14;
+export const FONT_DEFAULT = 13;
 // C8（R15）：字号迁到命名空间键；旧键 ui.font_size 由核心 V5 迁移写入新键后
 // 保留不删（回退兼容），浏览器 demo 读新键缺失时回落旧键
 export const SETTING_FONT = "ui.v2.terminal.font_size";

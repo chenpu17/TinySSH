@@ -30,39 +30,40 @@
 .sc-fg-err { color: var(--danger); }
 .sc-fg-warn { color: var(--warn); }
 .sc-fg-accent { color: var(--accent-text); }
+.sc-fg-blue { color: var(--ansi-4, var(--accent-text)); }
+.sc-fg-bright-blue { color: var(--ansi-12, var(--accent-text)); }
 .sc-fg-dim { color: var(--dim); }
-.sc-link {
-  color: var(--accent-text);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
+/* 内联链接保持等宽列和原始行高，选区与经典终端使用同一对前景和背景。 */
+.sc-pre, .sc-pre * { -webkit-user-select: text; user-select: text; }
+.sc-pre::selection, .sc-pre *::selection, .sc-turn-cmd::selection {
+  color: var(--term-sel-fg);
+  background-color: var(--term-sel-bg);
+  text-shadow: none;
 }
-.sc-link:hover {
-  opacity: 0.85;
-}
-.sc-path-link {
-  display: inline;
-  padding: 0;
-  margin: 0;
-  border: none;
+.sc-pre :is(.sc-link,.sc-path-link) {
   border-radius: 2px;
-  background: transparent;
+  cursor: pointer;
+  text-decoration-line: underline;
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
+}
+.sc-link { color: var(--accent-text); }
+.sc-path-link {
   color: inherit;
-  font: inherit;
-  line-height: inherit;
-  text-decoration: underline;
   text-decoration-style: dotted;
   text-decoration-color: var(--dim);
-  text-underline-offset: 3px;
-  cursor: pointer;
 }
-.sc-path-link:hover,
-.sc-path-link:focus-visible {
-  color: var(--accent-text);
-  background: var(--accent-soft);
+.sc-pre :is(.sc-link,.sc-path-link):is(:hover,:focus-visible) {
+  color: var(--text);
+  background-color: var(--accent-ring);
   text-decoration-style: solid;
-  text-decoration-color: var(--accent-text);
+  text-decoration-color: currentColor;
 }
+.sc-pre :is(.sc-link,.sc-path-link):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.sc-ansi-dim:has(.sc-link,.sc-path-link) { opacity: 1; }
 .sc-resume-banner.sc-resume-ok {
   border-color: var(--ok-line);
   background: var(--ok-soft);
@@ -335,6 +336,13 @@
   -webkit-user-select: text; user-select: text;
 }
 
+.sc-turn-body[data-columns] .sc-pre {
+  white-space: pre;
+  overflow-x: auto;
+  tab-size: 8;
+  word-break: normal;
+  overscroll-behavior-inline: contain;
+}
 .sc-fold-bar {
   display: block;
   width: 100%;
@@ -971,3 +979,38 @@
 .clip-image bdi { display: block; overflow-wrap: anywhere; color: var(--accent-text); }
 .clip-image img { display: block; width: 100%; height: min(28vh, 215px); margin: 14px 0 6px; object-fit: contain; border-radius: 8px; background: var(--bg); }
 .clip-image footer { display: flex; justify-content: flex-end; gap: 10px; }
+
+/* 单个标签的保留方式与主机默认配置分开。 */
+.pi-retention {
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  background:var(--quiet); padding:12px; border-radius:10px; margin-bottom:12px;
+}
+.pi-retention small { display:block; margin-top:3px; color:var(--text-sub); }
+.pi-retention button[role=switch] { display:inline-flex; flex:none; align-items:center; gap:8px; }
+.pi-retention [role=switch] > span {
+  display:flex; box-sizing:border-box; padding:2px; width:32px; height:18px;
+  background:var(--text-sub); border-radius:12px;
+}
+.pi-retention [role=switch] > span::after {
+  content:""; width:14px; height:14px; border-radius:50%; background:var(--panel);
+}
+.pi-retention [aria-checked=true] > span { background:var(--accent-text); justify-content:flex-end; }
+.tabbar .tab button.tab-retention {
+  display:inline-flex; flex:none; align-items:center; justify-content:center;
+  width:20px; height:22px; min-width:0; min-height:0; border:0; border-radius:6px;
+  padding:0; color:var(--text-sub);
+}
+.tabbar .tab button.tab-retention[aria-pressed=true] { color:var(--accent-text); }
+.tabbar .tab button.tab-retention:hover { background:var(--quiet); }
+
+.pi-policy {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  gap:6px; margin-bottom:12px; color:var(--text-sub); font-size:var(--type-control);
+}
+.pi-policy > div { display:flex; flex-wrap:wrap; padding:3px; border-radius:9px; background:var(--quiet); }
+.pi-policy label { position:relative; margin:0; cursor:pointer; }
+.pi-policy input { position:absolute; width:100%; height:100%; opacity:0; inset:0; margin:0; cursor:pointer; }
+.pi-policy label span { display:block; padding:5px 9px; border-radius:7px; border:1px solid transparent; }
+.pi-policy label:hover span { color:var(--text); }
+.pi-policy input:checked + span { background:var(--panel); border-color:var(--border); color:var(--accent-text); font-weight:600; }
+.pi-policy input:focus-visible + span { outline:2px solid var(--accent-text); }

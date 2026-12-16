@@ -8,7 +8,7 @@ import { isTurnRunning, type ConsoleViewMode } from "./types";
 function sameBlock(a: BlockInfo, b: BlockInfo) {
   return a.start === b.start && a.end === b.end && a.command === b.command &&
     a.exit_code === b.exit_code && a.source === b.source && a.exec_id === b.exec_id &&
-    a.output === b.output && a.output_ansi === b.output_ansi && a.output_truncated === b.output_truncated;
+    a.interactive_screen === b.interactive_screen && a.output === b.output && a.output_ansi === b.output_ansi && a.output_truncated === b.output_truncated;
 }
 
 type TerminalMap = { current: ReadonlyMap<string, { term: Terminal }> };
@@ -32,7 +32,12 @@ export function useSessionConsole(
   const activeConsoleMode = (sid && modes[sid]) || "classic";
   const stream = !splitActive && activeConsoleMode === "stream";
   const terminal = sid ? terms.current.get(sid)?.term : undefined;
-  const streamAltScreen = useAlternateScreen(stream ? terminal : undefined);
+  const [page, setPage] = useState<{ sid: string; rows: BlockInfo[] } | null>(null);
+  const blocksList = page && page.sid === sid ? page.rows : [];
+  const last = blocksList.at(-1);
+  const alternate = useAlternateScreen(stream ? terminal : undefined);
+  // Linux top 在主屏重画。让出输入和显示，但保留 OSC 133 完成通知。
+  const streamAltScreen = alternate || !!(stream && last?.interactive_screen && isTurnRunning(last));
   useLayoutEffect(() => {
     if (!streamAltScreen || !terminal || terminal.element?.closest("[inert]")) return;
     const active = document.activeElement;
@@ -42,10 +47,8 @@ export function useSessionConsole(
   }, [streamAltScreen, terminal]);
   const streamDrafts = useRef(new Map<string, string>());
   const marked = useRef(new WeakSet<Terminal>());
-  const [page, setPage] = useState<{ sid: string; rows: BlockInfo[] } | null>(null);
   const [blocksBusy, setBusy] = useState(false);
   const [blocksErr, setError] = useState<string | null>(null);
-  const blocksList = page && page.sid === sid ? page.rows : [];
   const request = useRef(0);
   const pendingEnter = useRef(false);
 
@@ -122,7 +125,6 @@ export function useSessionConsole(
 
   // 交互问答、进度刷新只有普通输出，不会重复产生 OSC 133 边界。
   // 只订阅前台运行中的 PTY，合并高频写入，始终最多一个增量读取在途。
-  const last = blocksList.at(-1);
   const liveStart = last && isTurnRunning(last) ? last.start : null;
   useLayoutEffect(() => {
     if (!stream || streamAltScreen || !terminal || !sid || !liveStart) return;
@@ -154,6 +156,8 @@ export function useSessionConsole(
       }
     };
     const sub = terminal.onWriteParsed(schedule);
+    // C 边界的快照返回前可能已解析了最后一包输出，订阅时补读一次，与新输出合并。
+    schedule();
     return () => {
       disposed = true;
       sub.dispose();
@@ -166,17 +170,17 @@ export function useSessionConsole(
     else void loadBlocks(true);
   }, [stream, switchClassic, loadBlocks]);
   // 流式视图由 OSC 133 和运行态输出驱动。切回前台或退出备用屏时补读一次。
-  const watchBlocks = blocksOpen || (stream && !streamAltScreen);
+  const watchBlocks = blocksOpen || (stream && !alternate);
   const blocksActivityRef = useRef<(id: string) => void>(() => {});
   useLayoutEffect(() => {
     blocksActivityRef.current = id => {
       if (sid === id && watchBlocks && terms.current.has(id)) void loadBlocks();
     };
-    if (!watchBlocks && streamAltScreen) {
+    if (!watchBlocks && alternate) {
       request.current++;
       setBusy(false);
     }
-  }, [sid, watchBlocks, streamAltScreen, terms, loadBlocks]);
+  }, [sid, watchBlocks, alternate, terms, loadBlocks]);
   useEffect(() => {
     if (!sid || !watchBlocks) return;
     const refresh = () => { if (!document.hidden) void loadBlocks(); };

@@ -26,8 +26,10 @@
 .desktop-workspace .titlebar {
   background: transparent;
   border: 0;
-  padding-inline-start: 14px;
+  padding-inline-start: 10px;
 }
+/* macOS 全屏时红绿灯由系统菜单栏承载，窗口模式仍保留原有 84px。 */
+:root.native-chrome.native-mac .native-fullscreen .titlebar { padding-left: 10px; }
 .desktop-workspace .tb-left { margin-right: 6px; gap: 8px; }
 .desktop-workspace .ver-tag {
   color: var(--text-sub); font-size: clamp(10px, var(--type-caption), 12px);
@@ -69,10 +71,20 @@
 .desktop-workspace .tabbar-row .tab-all span { display: none; }
 .desktop-workspace .tabbar { flex: 0 1 auto; gap: 3px; }
 
+.desktop-workspace .scoped-tabs .tabbar { flex: 1 1 auto; }
+.desktop-workspace .scoped-tabs .host-context { max-width: min(12vw, 150px); }
 .desktop-workspace .tabbar-row .session-toolbar { margin-left: auto; }
 .desktop-workspace .tabbar-row > .rb-rail { margin-left: auto; }
 .desktop-workspace .tabbar-row .session-toolbar + .rb-rail { margin-left: 0; }
 :root:not([data-density="compact"]) .desktop-workspace .tab:not(.tab-collapsed) { min-width: 112px; height: 32px; }
+/* 标签多时按剩余宽度均分，保留终端序号和独立关闭热区。 */
+:root .desktop-workspace .scoped-tabs .tabbar:has(.tab:nth-child(4)) .tab:not(.tab-collapsed) {
+  flex: 1 1 132px; max-width: 160px; min-width: calc(47px + 40px * var(--ui-font-scale));
+  gap: 4px; padding-inline: 7px 4px;
+}
+:root .desktop-workspace .scoped-tabs .tabbar .tab:not(.tab-collapsed):is(:has(.session-symbol, .tab-count, .tab-rename), [data-notice]) {
+  min-width: calc(74px + 46px * var(--ui-font-scale));
+}
 .desktop-workspace .tab > .host-symbol { pointer-events: none; }
 .desktop-workspace .tab > .session-symbol {
   pointer-events: none; width: 16px; height: 16px; background: transparent;
@@ -129,7 +141,7 @@
   align-items: center;
   gap: 5px;
   padding: 0 7px;
-  min-height: 28px;
+  min-height: 26px;
   white-space: nowrap;
   font-size: var(--type-control);
 }
@@ -137,39 +149,18 @@
   .desktop-workspace .session-toolbar .st-mode-toggle > span { display: none; }
   .desktop-workspace .session-toolbar .st-mode-toggle { width: 28px; padding: 0; justify-content: center; }
 }
-.desktop-workspace .st-modes {
-  position: relative;
-  isolation: isolate;
-  display: inline-grid;
-  grid-template-columns: repeat(2, 1fr);
-  order: -1;
-  margin: 0 5px;
-  background: var(--quiet);
+/* 两种桌面布局只保留目标视图入口，给标签腾出空间。 */
+.desktop-workspace .session-toolbar > button.icon-btn,
+.desktop-workspace .session-toolbar > .st-tools > button.st-more { height: 28px; width: 28px; }
+.desktop-workspace .session-toolbar > .st-tools > button.tmux-quick-btn { height: 28px; }
+.desktop-workspace .session-toolbar .st-modes {
+  order: -1; display: flex; margin: 0; padding: 0; background: none; border: none;
 }
-.desktop-workspace .st-modes::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset: 2px auto 2px 2px;
-  width: calc(50% - 3px);
-  border-radius: 5px;
-  background: var(--bg);
-  box-shadow: 0 1px 3px var(--shadow-soft);
-  pointer-events: none;
+.desktop-workspace .session-toolbar :is(.st-mode-toggle,.st-modes button.ghost) {
+  width: 28px; height: 28px; min-width: 0; padding: 0; justify-content: center;
 }
-.desktop-workspace .st-modes:has(button:last-child[aria-pressed=true])::before {
-  transform: translateX(calc(100% + 2px));
-}
-@media (prefers-reduced-motion: no-preference) {
-  :root:not([data-theme="eink"]) .desktop-workspace .st-modes::before {
-    transition: transform var(--motion-in) var(--ease-out);
-  }
-}
-.desktop-workspace .st-modes button.ghost[aria-pressed=true] {
-  color: var(--text);
-  background: transparent;
-  box-shadow: none;
-}
+.desktop-workspace .session-toolbar :is(.st-mode-toggle,.st-modes button) > span { display: none; }
+.desktop-workspace .session-tools-menu kbd { margin-left: auto; color: var(--dim); font: inherit; }
 .desktop-workspace .session-toolbar .st-tools > button.ghost.tmux-quick-btn:not(:hover,:focus-visible,.ts-open) {
   color: var(--text-sub);
   border-color: transparent;
@@ -297,6 +288,33 @@
 @container self-meter (max-width: 14em) {
   .desktop-workspace .tb-self > svg { display: none; }
 }
+/* 炭灰首次启动界面：保留纯色终端，欢迎页单独处理层次。 */
+:root[data-theme="carbon"] .desktop-workspace .welcome {
+  background: radial-gradient(ellipse 74% 65% at 48% 8%, color-mix(in srgb, var(--accent) 5%, transparent), transparent 88%), var(--bg);
+}
+:root[data-theme="carbon"] .desktop-workspace .welcome-mark {
+  border-radius: 12px;
+  background: var(--mark-grad);
+  color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+:root[data-theme="carbon"] .desktop-workspace .welcome-target {
+  border-radius: 12px;
+  background: var(--bg);
+  border-color: var(--border-hover);
+  box-shadow: 0 2px 4px var(--shadow-soft), 0 8px 24px color-mix(in srgb, var(--shadow-soft) 38%, transparent);
+}
+:root[data-theme="carbon"] .desktop-workspace .welcome-target:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+:root[data-theme="carbon"] .desktop-workspace .welcome-target button { border-radius: 7px; }
+:root[data-theme="carbon"] .desktop-workspace .host-card[aria-current=true] {
+  background-color: var(--surface-selected);
+  box-shadow: inset 0 0 0 1px var(--accent-ring);
+}
+:root[data-theme="carbon"] .desktop-workspace .host-card[aria-current=true] .host-name { color: var(--accent-text); }
+:root[data-theme="carbon"] .desktop-workspace .tab.tab-active:not([data-notice]) .tab-label { color: var(--accent-text); }
 .desktop-workspace .welcome-box { max-width: calc(536px * var(--ui-font-scale)); padding: 8px 0; }
 .desktop-workspace .welcome-brand { gap: 14px; margin-bottom: 24px; }
 .desktop-workspace .welcome-title { font-size: calc(26px * var(--ui-font-scale)); letter-spacing: 0; }
@@ -308,6 +326,9 @@
 .desktop-workspace .welcome-target button { min-height: 34px; border-radius: 6px; padding-inline: 16px; }
 .desktop-workspace .welcome-actions { margin-bottom: 24px; }
 .desktop-workspace .welcome-actions > button.ghost { gap: 8px; }
+.desktop-workspace .welcome-actions > button.ghost > svg { color: var(--accent-text); }
+.desktop-workspace .welcome-open .welcome-address.mono { flex: 0 1 auto; text-align: right; }
+.desktop-workspace .welcome-open button.ghost:is(:hover,:focus-visible) .welcome-address { color: var(--text-sub); }
 .desktop-workspace .welcome-note { color: var(--dim); font-size: var(--type-control); }
 .desktop-workspace .welcome-open { flex-direction: column; gap: 2px; margin-inline: -8px; }
 .desktop-workspace .welcome-open button.ghost {
@@ -499,7 +520,6 @@ body:not(.split-dragging) .desktop-workspace .pane-div:not(:hover,:focus-visible
   .desktop-workspace .session-toolbar .st-modes { margin-inline: 1px; }
 }
 @media (max-width: 1080px) {
-  .desktop-workspace .app-symbol { display: none; }
   .desktop-workspace .tabbar-row .session-toolbar { gap: 0; }
   .desktop-workspace .tabbar-row .rb-rail { gap: 0; padding: 0; }
   .desktop-workspace .tabbar-row .rb-rail .rail-btn { width: 26px; }
@@ -543,8 +563,8 @@ body:not(.split-dragging) .desktop-workspace .pane-div:not(:hover,:focus-visible
 }
 .desktop-workspace .sc-turn-err .sc-turn-body { padding: 2px 0 2px 14px; border-left: 2px solid var(--danger); }
 .desktop-workspace .sc-pre {
-  font-size: calc(13.5px * var(--ui-font-scale));
-  line-height: 1.62;
+  font-size: calc(13px * var(--ui-font-scale));
+  line-height: 1.52;
   color: color-mix(in srgb, var(--text) 84%, var(--dim));
 }
 .desktop-workspace .sc-turn-status { padding: 0; font-size: var(--type-control); }
@@ -612,7 +632,7 @@ body:not(.split-dragging) .desktop-workspace .pane-div:not(:hover,:focus-visible
   background: var(--panel2);
   box-shadow: 0 2px 5px var(--shadow-soft), 0 10px 26px var(--shadow-dialog);
 }
-.desktop-workspace :is(.tools-menu, .ctx-menu, .split-menu) button[role="menuitem"] {
+.desktop-workspace :is(.tools-menu, .ctx-menu, .split-menu) button:is([role="menuitem"], [role="menuitemcheckbox"]) {
   min-height: var(--chrome-toolbar-h);
   border-radius: 5px;
   font-weight: var(--weight-label);

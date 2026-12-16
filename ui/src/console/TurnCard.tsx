@@ -147,7 +147,7 @@ export function TurnCard({
       )}
 
       {hasOutput ? (
-        <div className="sc-turn-body mono">
+        <div className="sc-turn-body mono" data-columns={/\S\t+\S|\S {2,}\S[^\n]*(?: {2,}\S|\n[^\n]*\S {2,}\S)/.test(block.output) || undefined}>
           {block.output_truncated && (
             <div className="sc-trunc-note">
               {t("完整输出超出 8 KB 摘要上限，已保留末尾关键输出")}
@@ -195,7 +195,7 @@ export function TurnCard({
         </div>
       ) : (
         <div className="sc-turn-empty dim">
-          {t("无文本输出")}
+          {block.interactive_screen ? t("全屏交互已结束") : t("无文本输出")}
         </div>
       )}
     </article>

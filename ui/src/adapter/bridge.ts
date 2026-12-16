@@ -147,6 +147,7 @@ interface CmdArgs {
   // 自身开销监控（本轮）：本进程 CPU/内存，无参只读
   read_self_metrics: undefined;
   shell_capability: { sid: string };
+  project_git: {sid: string; request: wire.GitRequest};
   launch_workspace_project: { sid: string; project: wire.ProjectLaunch };
   enter_workspace_dir: { source: string; sid: string; path: string };
   session_cwd: { sid: wire.SessionId };
@@ -160,7 +161,8 @@ interface CmdArgs {
   pending_auth_prompts: undefined;
   answer_auth_prompt: { id: string; answer: string };
   list_remote_sessions: { hostId: wire.HostId };
-  terminate_attached_session: { sid: wire.SessionId; remoteId: string; epoch: string };
+  set_session_retention: { sid: wire.SessionId; remoteId: string; epoch: string; keepRunning: boolean };
+  terminate_attached_session: { sid: wire.SessionId; remoteId: string; epoch: string; onlyTemporary?: boolean };
   list_persistent_refs: undefined;
   save_persistent_ref: { item: wire.RemoteSessionRef };
   remove_persistent_ref: { hostId: wire.HostId; sessionId: string };
@@ -283,6 +285,7 @@ interface CmdRet {
   updater_install: boolean;
   read_self_metrics: wire.SelfMetrics | null;
   shell_capability: wire.ShellCapability;
+  project_git: wire.GitResponse;
   launch_workspace_project: void;
   enter_workspace_dir: void;
   session_cwd: string | null;
@@ -295,6 +298,7 @@ interface CmdRet {
   pending_auth_prompts: wire.PendingAuthPrompt[];
   answer_auth_prompt: void;
   list_remote_sessions: wire.RemoteSessionRef[];
+  set_session_retention: void;
   terminate_attached_session: void;
   list_persistent_refs: wire.RemoteSessionRef[];
   save_persistent_ref: wire.RemoteSessionRef[];

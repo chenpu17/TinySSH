@@ -238,6 +238,13 @@ export const IconPalette = (p: IconProps) => (
   </Svg>
 );
 
+export const IconReturnKey = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="2" y="4" width="20" height="16" rx="4" />
+    <path d="M17 8v4a1 1 0 0 1-1 1H7m3-3-3 3 3 3" />
+  </Svg>
+);
+
 export const IconKeyboard = (p: IconProps) => (
   <Svg {...p}>
     <rect x="2" y="5" width="20" height="14" rx="2" />

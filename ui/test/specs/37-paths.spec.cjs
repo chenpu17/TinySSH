@@ -80,28 +80,51 @@ module.exports = {
           const r2 = scr.getBoundingClientRect();
           const st = getComputedStyle(scr);
           const padL = parseInt(st.paddingLeft) || 0, padT = parseInt(st.paddingTop) || 0;
-          const row = y - buf.baseY;
-          return { x: r2.left + padL + idx * dims.width + dims.width / 2, y: r2.top + padT + row * dims.height + dims.height / 2, how: "cell" };
+          const row = y - buf.viewportY;
+          return { x: r2.left + padL + (idx + 4.5) * dims.width, y: r2.top + padT + row * dims.height + dims.height / 2, how: "cell", step: dims.width };
         }
       }
       return null;
     }, lineText);
     ck.check("缓冲里定位到路径行与列", !!pos, JSON.stringify(pos));
-    await page.mouse.move(pos.x - 80, pos.y - 40);
-    await page.waitForTimeout(150);
-    await page.mouse.move(pos.x, pos.y);
-    await page.waitForTimeout(600);
-    await page.mouse.move(pos.x - 60, pos.y - 30);
-    await page.waitForTimeout(200);
-    await page.mouse.move(pos.x, pos.y);
-    await page.waitForTimeout(600); // xterm 链接 hover 有防抖
-    await page.mouse.down();
-    await page.mouse.up();
-    await page.waitForTimeout(500);
-    const clip = await page.evaluate(() => navigator.clipboard.readText());
-    ck.check("点击链接复制 path:line:col 原文", clip === "src/main.rs:2:8", clip);
-    const toast = await page.evaluate(() => [...document.querySelectorAll(".toast")].map((t) => t.textContent).join("|"));
-    ck.check("复制后 toast 告知", toast.includes("已复制路径 src/main.rs:2:8"), toast);
+    const center=pos.x;
+    for (const offset of (pos.step ? [-4,0] : [0])) {
+      await page.evaluate(()=>navigator.clipboard.writeText(""));
+      pos.x=center+offset*(pos.step||0);
+      await page.mouse.move(pos.x - 80, pos.y - 40);
+      await page.waitForTimeout(150);
+      await page.mouse.move(pos.x, pos.y);
+      await page.waitForTimeout(600);
+      await page.mouse.move(pos.x - 60, pos.y - 30);
+      await page.waitForTimeout(200);
+      await page.mouse.move(pos.x, pos.y);
+      await page.waitForTimeout(600); // xterm 链接 hover 有防抖
+      await page.mouse.down();
+      await page.mouse.up();
+      await page.waitForTimeout(500);
+      const clip = await page.evaluate(() => navigator.clipboard.readText());
+      ck.check("点击链接复制 path:line:col 原文", clip === "src/main.rs:2:8", clip);
+      const toast = await page.evaluate(() => [...document.querySelectorAll(".toast")].map((t) => t.textContent).join("|"));
+      ck.check("复制后 toast 告知", toast.includes("已复制路径 src/main.rs:2:8"), toast);
+    }
+    // Wide and combining characters use different numbers of columns and UTF-16 units.
+    const end = await page.evaluate(async () => {
+      const term = [...window.__t_terms.values()].find(t => t.element?.closest(".term-session.active"));
+      await new Promise(resolve => term.write("\r\n编译错误在 e\u0301 src/other.rs:7\r\n", resolve));
+      const buf=term.buffer.active, row=buf.cursorY-1;
+      const line=buf.getLine(buf.baseY+row);
+      let x=line.length-1;
+      while(x>0 && line.getCell(x).getChars()!=="7") x--;
+      const r=term.element.querySelector(".xterm-screen").getBoundingClientRect();
+      const cell=term._core._renderService.dimensions.css.cell;
+      return { x:r.left+(x+.5)*cell.width, y:r.top+(row+.5)*cell.height };
+    });
+    await page.mouse.move(end.x,end.y);
+    await page.waitForTimeout(250);
+    await page.mouse.click(end.x,end.y);
+    await page.waitForTimeout(250);
+    ck.eq("宽字符与组合字符后路径末位仍可点击",await page.evaluate(()=>navigator.clipboard.readText()),"src/other.rs:7");
+
 
     // ── 宽字符对齐（provider 视角）：CJK 行里路径列号正确 ──
     const wide = await page.evaluate(() => {

@@ -17,14 +17,15 @@ interface Props {
   history: HistoryMap;
   attaching: ReadonlySet<string>;
   connecting: boolean;
+  managed: boolean;
   preferred: boolean;
-  connect: (mode: "direct" | "persistent") => void;
+  connect: (mode: "direct" | "persistent" | "managed") => void;
   resume: (row: RemoteSessionRef) => void;
 }
 
-export function HostStart({projects, onProjects, host, rows, history, attaching, connecting, preferred, connect, resume}: Props) {
+export function HostStart({projects, onProjects, host, rows, history, attaching, connecting, managed, preferred, connect, resume}: Props) {
   const local = host.id === "local";
-  const choices = local ? ["direct"] as const : preferred ? ["persistent","direct"] as const : ["direct","persistent"] as const;
+  const choices = local ? ["direct"] as const : managed && !preferred ? ["managed","direct"] as const : preferred ? ["persistent","direct"] as const : ["direct","persistent"] as const;
   return <section className="host-empty" data-testid="host-empty">
     <div className="hs-content">
       <header>
@@ -34,12 +35,13 @@ export function HostStart({projects, onProjects, host, rows, history, attaching,
       <div className="hs-options">
         {choices.map((mode,i) => {
           const keep = mode === "persistent";
+          const flexible = mode === "managed";
           return <button type="button" key={mode} disabled={connecting}
             className="ghost hs-option" data-testid={i===0?"host-empty-connect":"host-empty-alternative"}
             data-mode={mode} onClick={()=>connect(mode)}>
-            {keep ? <IconPersistent size={19}/> : <IconTerminal size={19}/>}
-            <span><b>{connecting ? t("连接中…") : local ? t("本地终端") : keep ? t("新建持久会话") : t("新建普通 SSH")}</b>
-              {!local && <small>{keep ? preferred ? t("断线后任务继续运行") : t("先连接并检查助手，确认后才安装") : t("直接进入终端，断线后任务可能结束")}</small>}
+            {keep || flexible ? <IconPersistent size={19}/> : <IconTerminal size={19}/>}
+            <span><b>{connecting ? t("连接中…") : local ? t("本地终端") : flexible ? t("新建托管终端") : keep ? t("新建持久会话") : t("新建普通 SSH")}</b>
+              {!local && <small>{flexible ? t("关闭时结束，随时可开启「保持运行」") : keep ? preferred ? t("断线后任务继续运行") : t("先连接并检查助手，确认后才安装") : t("直接进入终端，断线后任务可能结束")}</small>}
             </span>
             <IconChevronRight size={14}/>
           </button>;

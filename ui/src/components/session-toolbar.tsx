@@ -9,7 +9,7 @@ import type { SessionInfo } from "../adapter/wire";
 import { stateLabel, reconfirmNote } from "../app-data";
 import { t } from "../i18n";
 import type { SplitGroup } from "../app-data";
-import { IconPencil, IconMore, IconChevronDown, IconSearch, IconSplit, IconTerminal, IconBlocks, IconPersistent, IconInfo, IconFolder, IconRoute, IconKeyboard, IconFile, IconX } from "../icons";
+import { IconPencil, IconMore, IconChevronDown, IconSearch, IconSplit, IconTerminal, IconBlocks, IconPersistent, IconInfo, IconFolder, IconRoute, IconReturnKey, IconKeyboard, IconFile, IconX } from "../icons";
 import { TmuxQuick } from "./tmux-quick";
 import { clampIntoView } from "./ctx-menus";
 
@@ -87,6 +87,9 @@ export interface SessionToolbarProps {
   onOpenPersistent?: () => void;
   hookAgent?: { name: string; start?: string; hooks?: boolean };
   onHooks?: (start: string) => void;
+  compact?: boolean;
+  extendedKeys?: boolean;
+  onExtendedKeys?: () => void;
   onProjects?: () => void;
   onDraft?: () => void;
   hasDraft?: boolean;
@@ -105,10 +108,11 @@ export function SessionToolbar({
   tmuxCreateTarget, onTmuxCreateTarget,
   onTmuxCreateOpen, onTmuxCreateCancel, onTmuxCreateName, onTmuxCreateSubmit,
   paneNames, paneCapReached, splitActive, isViewedElsewhere, renderTmuxQuick = true,
-  consoleMode = "classic", onToggleConsoleMode, onOpenPersistent, hookAgent, onHooks, onProjects, onDraft, hasDraft,
+  compact = false, consoleMode = "classic", onToggleConsoleMode, onOpenPersistent, hookAgent, onHooks, extendedKeys, onExtendedKeys, onProjects, onDraft, hasDraft,
 }: SessionToolbarProps) {
   // 工具菜单开合的收口（原内联 setToolsOpen(false) 同款）
   const closeTools = () => setToolsOpen(false);
+  const draftInMenu = compact && !hasDraft && !hookAgent;
   // 「远程文件」是窄屏补位：<760px 右缘竖栏（rb-rail）整条隐藏，文件面板必须另有
   // 入口；宽屏（桌面、平板与手机横屏）rb-files 常驻，菜单里再放一项就回到用户反馈
   // 过的「入口重复」。只按宽度判、与 rail 的媒体查询同断点——此前还叠了
@@ -129,7 +133,7 @@ export function SessionToolbar({
           <span className="st-path-label" title={cwd}><IconFolder size={13} /><bdi className="mono">{cwd}</bdi></span>
         )}
       </div>
-      {onDraft && (
+      {onDraft && !draftInMenu && (
         <button type="button" className="ghost st-mode-toggle draft-trigger"
           data-testid="draft-open" data-filled={hasDraft || undefined} data-tool-hint=""
           aria-label={hasDraft ? t("继续编辑草稿") : t("草稿板")} onClick={onDraft}>
@@ -139,7 +143,7 @@ export function SessionToolbar({
       {sid && current.kind === "ssh" && onOpenPersistent && !splitPanes && (
         <button
           type="button"
-          className={"ghost st-mode-toggle" + (current.persistent ? " ts-open" : "")}
+          className={"ghost st-mode-toggle" + (current.persistent && !current.end_on_close ? " ts-open" : "")}
           data-testid="persistent-enable-btn"
           data-tool-hint="" aria-label={t("持久会话")}
           onClick={onOpenPersistent}
@@ -149,11 +153,12 @@ export function SessionToolbar({
         <div className="st-modes" role="group" aria-label={t("终端视图")}>
           {(["classic", "stream"] as const).map((mode) => {
             const active = mode === consoleMode;
+            if (compact && active) return null;
             const label = mode === "stream" ? t("流式视图") : t("经典终端");
             return (
               <button key={mode} type="button" className="ghost"
                 data-testid={active ? "console-mode-active" : "console-mode-toggle"}
-                aria-pressed={active} aria-label={label} data-tool-hint=""
+                aria-pressed={compact ? undefined : active} aria-label={label} data-tool-hint=""
                 onClick={active ? undefined : onToggleConsoleMode}>
                 {mode === "stream" ? <IconBlocks size={14} /> : <IconTerminal size={14} />}
                 <span>{label}</span>
@@ -162,7 +167,7 @@ export function SessionToolbar({
           })}
         </div>
       )}
-      {sid && (
+      {sid && !compact && (
         <button
           className={"ghost icon-btn" + (searchOpen ? " ts-open" : "")}
           data-tool-hint="" data-shortcut={keyHint("search")}
@@ -221,10 +226,19 @@ export function SessionToolbar({
                 命令块、活动记录、关闭会话；协作走右缘 rb-rail（桌面）——文件只在
                 窄屏出现（<760px 右缘竖栏整条隐藏，否则手机上没有入口；宽屏桌面
                 rb-files 常驻，再放一项就是用户反馈过的重复入口） */}
+            {compact && sid && <button role="menuitem" data-testid="tools-search" aria-label={t("搜索终端内容")}
+              onClick={() => { closeTools(); dispatchRef.current({ id: "search" }); }}><IconSearch size={15}/>{t("搜索终端内容")}<kbd>{keyHint("search")}</kbd></button>}
+            {draftInMenu && onDraft && <button role="menuitem" data-testid="draft-open"
+              onClick={() => { closeTools(); onDraft(); }}><IconPencil size={15}/>{t("草稿板")}</button>}
             {hookAgent?.start && onHooks && <button role="menuitemcheckbox" aria-checked={!!hookAgent.hooks}
               data-testid="tools-hooks" title={t("仅本次运行，需自行配置工具通过 OSC 报告状态。不会自动审批。")}
               onClick={() => { closeTools(); onHooks(hookAgent.start!); }}><IconInfo size={15} />
               {hookAgent.hooks ? t("停用 {0} 状态提醒", hookAgent.name) : t("接收 {0} 状态提醒", hookAgent.name)}
+            </button>}
+            {onExtendedKeys && <button role="menuitemcheckbox" aria-checked={extendedKeys}
+              data-testid="tools-extended-keys" title={t("在启动工具前开启。仅支持协商的工具能区分 Shift+Enter 与回车。")}
+              onClick={() => { closeTools(); onExtendedKeys(); }}><IconReturnKey size={15} />
+              {extendedKeys ? t("关闭扩展键盘") : t("扩展键盘（实验）")}
             </button>}
             {onProjects && <button role="menuitem" data-testid="tools-projects"
               onClick={() => { closeTools(); onProjects(); }}><IconFolder size={15} />{t("项目收藏")}</button>}

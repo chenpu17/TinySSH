@@ -21,7 +21,9 @@ module.exports = {
       files: !!document.querySelector('[data-testid="rb-files"]'),
     }));
     ck.check("右缘 rail 含文件入口", rail.files, JSON.stringify(rail));
-    ck.check("工具栏含搜索", tools.some((t) => t.includes("搜索终端内容")));
+    await page.locator(".session-toolbar .st-more").click();
+    ck.check("工具菜单含搜索",await page.getByTestId("tools-search").isVisible());
+    await page.keyboard.press("Escape");
     ck.check("工具栏含分屏", tools.some((t) => t.includes("分屏")));
     ck.check("工具栏含工具菜单", tools.some((t) => t === "工具"));
 

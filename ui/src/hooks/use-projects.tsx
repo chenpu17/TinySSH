@@ -1,15 +1,22 @@
 import { useEffect, useRef, useState } from "react";
-import type { Host, ProjectAction, SessionInfo } from "../adapter/wire";
+import type { Host, ProjectAction, RemoteSessionRef, SessionInfo } from "../adapter/wire";
 import { invoke } from "../adapter/bridge";
 import { friendlyError } from "../app-data";
 import { ProjectPanel } from "../components/project-panel";
 import { t } from "../i18n";
 import type { Endpoint } from "../workspace/identity";
 import { matchesRoute, projectKey, projectReference, projectRoute, readProjects, type Project } from "../workspace/projects";
+import { localForRemote, remoteKey } from "../workspace/persistent";
+import { sessionSummary, type HistoryMap } from "../workspace/session-history";
+import { sameLink, type ProjectLink } from "../workspace/projects";
 import type { PushToast } from "./use-forwards";
 
 interface Options {
   host?: Host;
+  refs: RemoteSessionRef[];
+  resume: (ref: RemoteSessionRef) => void;
+  attaching: ReadonlySet<string>;
+  history: HistoryMap;
   hosts: Host[];
   sessions: SessionInfo[];
   current?: SessionInfo;
@@ -89,6 +96,38 @@ export function useProjects(props: Options) {
     route && matchesRoute(s, endpoints.get(s.id), route))
     .map(s => ({ session: s, name: s.tab_name || s.host_name, path: s.id === id ? cwd ?? undefined : observed.current.get(s.id) }));
 
+  // 只从本地会话索引还原关联。未找到时保留可解除的占位，不能按名称猜测。
+  const linked = (link: ProjectLink) => {
+    const ref = props.refs.find(r => r.host_id === host.id && sameLink(link, r));
+    if (!ref) return;
+    const local = localForRemote(sessions, ref);
+    const summary = sessionSummary(ref, host.name, props.history, local?.tab_name ?? undefined);
+    const available = !local || openTabs.some(x => x.session.id === local.id);
+    return { ref, ...summary, local: local?.id, available, busy: props.attaching.has(remoteKey(ref)) };
+  };
+  const currentRef = current?.persistent && scope && current.state === "Connected" ?
+    props.refs.find(r => localForRemote([current], r)) : undefined;
+  const resume = async (project: Project, ref: RemoteSessionRef, visible: () => boolean) => {
+    if (inFlight.current || !scope || scope !== project.scope ||
+        !project.links?.some(x => sameLink(x, ref))) return;
+    inFlight.current = true;
+    const nav = props.navigation();
+    try {
+      const [saved, refs] = await Promise.all([invoke("list_hosts"), invoke("list_persistent_refs")]);
+      const h = saved.find(row => row.id === host.id);
+      const target = refs.find(r => r.host_id === host.id && sameLink(r, ref));
+      if (!visible()) return;
+      if (!h || !target || JSON.stringify(projectRoute(h, saved)) !== scope ||
+          here.current.active() !== (id ?? null) || here.current.navigation() !== nav ||
+          !document.hasFocus() || document.hidden) {
+        toast("info", t("主机或会话已变更，请重新选择"));
+        return;
+      }
+      close();
+      here.current.resume(target);
+    } catch (e) { toast("err", friendlyError(e)); }
+    finally { inFlight.current = false; }
+  };
   const launch = async (project: Project, action: ProjectAction) => {
     if (inFlight.current) { toast("info", t("正在启动项目，请稍候")); return; }
     if (!route || project.scope !== scope) return;
@@ -101,7 +140,7 @@ export function useProjects(props: Options) {
       const h = saved.find(row => row.id === host.id);
       if (here.current.active() !== (id ?? null) || here.current.navigation() !== nav ||
           !h || h.startup_command?.trim() || (h.id !== "local" && h.shell_integration !== true) ||
-          project.scope !== JSON.stringify(projectRoute(h, saved)) || !document.hasFocus()) {
+          project.scope !== JSON.stringify(projectRoute(h, saved)) || !document.hasFocus() || document.hidden) {
         toast("info", t("主机或会话已变更，请重新选择"));
         return;
       }
@@ -137,6 +176,9 @@ export function useProjects(props: Options) {
     finally { inFlight.current = false; }
   };
   return { open, show, close, list, files, removeHost, view: <ProjectPanel host={host} projects={list} scope={scope}
+    git={current?.state === "Connected" && matched && route ?
+      {sid:current.id, canCreate:!current.persistent_read_only, route} : undefined}
+    currentRef={currentRef} linked={linked} resumeTask={resume}
     folder={panel?.folder} cwd={matched ? cwd : null} openTabs={openTabs} selected={panel?.selected}
     save={(next, previous) => write([next, ...projects.filter(p => p !== previous)])}
     remove={item => write(projects.filter(p => p !== item))}

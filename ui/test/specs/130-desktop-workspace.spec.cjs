@@ -57,12 +57,10 @@ module.exports = {
     await id("console-mode-toggle").click();
     await id("stream-context").waitFor();
     await page.emulateMedia({ reducedMotion: "reduce" });
-    ck.check("减少动态效果时流式选中标记直接落位", await page.locator(".st-modes").evaluate(el => {
-      const marker = getComputedStyle(el, "::before");
-      const active = el.querySelector('[aria-pressed="true"]').getBoundingClientRect();
-      const left = el.getBoundingClientRect().left + parseFloat(marker.left) + new DOMMatrix(marker.transform).m41;
-      return marker.transitionDuration === "0s" && Math.abs(left - active.left) < 1 &&
-        Math.abs(parseFloat(marker.width) - active.width) < 1;
+    ck.check("减少动态效果时直接显示唯一的经典终端切换按钮", await page.locator(".st-modes").evaluate(el => {
+      const button = el.querySelector("button");
+      return el.querySelectorAll("button").length === 1 && button.getAttribute("aria-label") === "经典终端" &&
+        button.offsetWidth > 0 && getComputedStyle(el,"::before").content === "none";
     }));
     await page.emulateMedia({ reducedMotion: "no-preference" });
     ck.eq("流式页头显示当前主机与登录地址",

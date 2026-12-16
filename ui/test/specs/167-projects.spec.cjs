@@ -16,6 +16,8 @@ module.exports = {
         'window.checkedTarget=args.sid; await window.holdProject;}'+
         'if(cmd==="shell_capability") return {integration_present:true,prompt_ready:true,host_setting:true};'+
         'const result=await orig(cmd,args);'+
+        'if(cmd==="list_hosts" && window.hideOnCheck){window.hideOnCheck=false;'+
+        'Object.defineProperty(document,"hidden",{configurable:true,value:true});}'+
         'if(cmd==="list_hosts" && window.changed) return result.map(h=>h.id==="h-prod1"?{...h,username:"changed"}:h);'+
         'return result;}'});
     });
@@ -72,7 +74,13 @@ module.exports = {
     await id("project-launch").click();
     await id("project-panel").waitFor({state:"hidden"});
     ck.eq("启动前账号变化不连接",(await calls()).length,0);
-    await page.evaluate(()=>window.changed=false);
+    await page.evaluate(()=>{window.changed=false;});
+    await open();
+    await page.evaluate(()=>{window.hideOnCheck=true;});
+    await id("project-launch").click();
+    await page.waitForFunction(()=>document.hidden && document.hasFocus() && !document.querySelector('[data-testid="project-panel"]'));
+    await page.evaluate(()=>{delete document.hidden;});
+    ck.eq("建连前窗口仍有焦点但已不可见，不新建终端", (await calls()).length, 0);
     await open();
     await id("project-resume").check();
     await id("project-launch").click();
@@ -98,5 +106,24 @@ module.exports = {
     await page.evaluate(()=>window.releaseProject());
     await page.waitForFunction(()=>window.__t_toasts?.some(t=>t.text.includes("项目未启动")));
     ck.eq("等待时切走再切回仍不投递", (await calls()).filter(c=>c[0]==="launch_workspace_project").length,0);
+
+    await open();
+    await page.evaluate(()=>{
+      window.projectCalls=[];
+      window.__t_toasts.length=0;
+      window.checkedTarget=null;
+      window.holdProject=new Promise(resolve=>{window.releaseProject=resolve;});
+    });
+    await id("project-launch").click();
+    await page.waitForFunction(()=>window.checkedTarget === document.querySelector(".tab-active")?.dataset.sid);
+    await page.evaluate(()=>{
+      Object.defineProperty(document,"hidden",{configurable:true,value:true});
+      document.dispatchEvent(new Event("visibilitychange"));
+      delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.releaseProject();
+    });
+    await page.waitForFunction(()=>window.__t_toasts?.some(t=>t.text.includes("项目未启动")));
+    ck.eq("等待时隐藏再恢复也不投递", (await calls()).map(x=>x[0]).join(","),"begin_connection");
   }
 };

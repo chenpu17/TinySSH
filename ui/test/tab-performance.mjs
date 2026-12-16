@@ -9,7 +9,9 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("../", import.meta.url));
 const args = process.argv.slice(2);
-if (args.some(arg => !["--dev", "--profile"].includes(arg))) throw Error("可选参数 --dev、--profile");
+if (args.some(arg => !["--dev", "--profile", "--by-host"].includes(arg))) throw Error("可选参数 --dev、--profile、--by-host");
+const byHost = args.includes("--by-host");
+const layout = byHost ? "by-host" : "all-tabs";
 const dev = args.includes("--dev");
 const profile = args.includes("--profile");
 const mode = dev ? "development" : "production";
@@ -82,17 +84,17 @@ try {
   process.env.TINYSSH_UI_BASE = "http://127.0.0.1:" + server.httpServer.address().port;
   const { runSpec } = require("./harness.cjs");
   const spec = require("./specs/163-tab-capacity.spec.cjs");
-  const report = { mode, profile, platform: process.platform, arch: process.arch, node: process.version, runs: [] };
+  const report = { mode, layout, profile, platform: process.platform, arch: process.arch, node: process.version, runs: [] };
   for (let i = 0; i < (profile ? 1 : 3); i++) {
     const result = await runSpec("163", async ctx => {
       report.browser = ctx.browser.version();
-      const stats = await spec.run(ctx, profile ? startProfile : undefined);
+      const stats = await spec.run(ctx, profile ? startProfile : undefined, byHost);
       report.runs.push(stats);
-    });
+    }, { globalTabs: !byHost });
     await writeFile(join(output, "results.json"), JSON.stringify({ ...report, failed: result.failed }, null, 2));
     if (result.failed.length) throw Error(JSON.stringify(result.failed));
   }
-  console.log(mode, profile ? "诊断轮" : "计时轮", "P95 (ms)", report.runs.map(r => r.p95.toFixed(1)));
+  console.log(mode, layout, profile ? "诊断轮" : "计时轮", "P95 (ms)", report.runs.map(r => r.p95.toFixed(1)));
   if (!dev && !profile && report.runs.some(r => r.p95 > 50)) {
     console.error("至少一轮生产构建的标签切换 P95 超过 50 ms");
     process.exitCode = 1;

@@ -6,7 +6,7 @@ import type { SessionInfo, UpdateCheck } from "../adapter/wire";
 import { isMacPlatform, isWindowsPlatform } from "../actions";
 import { APP_VERSION, type SettingsCat } from "../app-data";
 import { formatBinding, type Binding, type KeyActionId } from "../keymap";
-import { IconBlocks, IconDownload, IconGauge, IconRoute, IconServer, IconSliders, IconTerminal, IconZap } from "../icons";
+import { IconBlocks, IconDownload, IconGauge, IconRoute, IconServer, IconSliders, IconZap } from "../icons";
 import { MetricsBar } from "../metrics";
 import { WinControls } from "./window-controls";
 import { t } from "../i18n";
@@ -23,12 +23,14 @@ export function useDesktopLayout() {
 export function Titlebar({
   children,
   appVersion,
+  buildTime,
   updateInfo,
   openExternal,
   onOpenAbout,
 }: {
   children?: ReactNode;
   appVersion: string | null;
+  buildTime: string | null;
   updateInfo: UpdateCheck | null;
   openExternal: (url: string) => void;
   onOpenAbout: () => void;
@@ -66,10 +68,9 @@ export function Titlebar({
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="tb-left" data-tauri-drag-region>
-        <span className="app-symbol" aria-hidden="true"><IconTerminal size={16} /></span>
         <span className="app-title" data-tauri-drag-region>TinySSH</span>
         <span className="ver-tag" data-tauri-drag-region
-          title={t("TinySSH v{0}——编译时间见 设置 → 关于", appVersion ?? APP_VERSION)}>
+          title={buildTime ? `TinySSH v${appVersion ?? APP_VERSION} · ${buildTime}` : t("TinySSH v{0}——编译时间见 设置 → 关于", appVersion ?? APP_VERSION)}>
           v{appVersion ?? APP_VERSION}
         </span>
       </div>

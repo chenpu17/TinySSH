@@ -48,3 +48,10 @@
   .project-body { display: block; }
   .project-body aside { max-height: 26vh; }
 }
+.project-links { display: grid; gap: 4px; max-height: 142px; overflow-y: auto; }
+.project-link { display: flex; gap: 5px; align-items: center; min-width: 0; }
+.project-link .project-switch { min-width: 0; flex: 1; }
+.project-link .project-switch bdi { margin-right: auto; }
+.project-link svg { flex: none; }
+.project-link > button:last-child { padding: 7px; }
+.project-panel .project-bind { justify-content: flex-start; color: var(--accent-text); }
