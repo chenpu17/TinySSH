@@ -974,7 +974,10 @@ impl PersistentChannelHandle {
 
         // 单次只发送一帧。上一次写入中途被取消时仍有预留，必须重新接入后才能继续。
         let limits = &st.client.hello_ok().limits;
-        let max = MAX_DATA_BODY_LEN
+        // Linux PTY 写队列小于协议的 64 KiB 帧。慢读程序来不及排空时，
+        // daemon 只等 8 ms 就必须让出 manager。限制单帧，确认后再交下一帧。
+        const PTY_CHUNK: usize = 8 * 1024;
+        let max = PTY_CHUNK
             .min(limits.max_frame_payload as usize)
             .min(limits.max_input_inflight_bytes as usize);
         if max == 0 || limits.max_input_inflight_frames == 0 {
@@ -993,7 +996,8 @@ impl PersistentChannelHandle {
                 .inputs
                 .reserve(chunk.len())
                 .map_err(|_| Error::InputUnconfirmed)?;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let started = tokio::time::Instant::now();
+            let deadline = started + Duration::from_secs(5);
             let res = loop {
                 let notified = self.gap_resync_notify.notified();
                 tokio::pin!(notified);
@@ -1049,7 +1053,13 @@ impl PersistentChannelHandle {
 
             // WIRE-SPEC §7 fail-stop: NEVER auto-replay Unknown or Partial input!
             match res.status {
-                InputStatus::Written => {}
+                InputStatus::Written => {
+                    // 仅同一调用内的大段输入节流。往返耗时抵扣等待，末帧和键入无额外延迟。
+                    if (index + 1) * max < data.len() {
+                        let interval = Duration::from_micros((chunk.len() * 4) as u64);
+                        tokio::time::sleep_until(started + interval).await;
+                    }
+                }
                 InputStatus::Rejected => return Err(failure("persistent INPUT rejected".into())),
                 InputStatus::Partial | InputStatus::Unknown => return Err(Error::InputUnconfirmed),
             }

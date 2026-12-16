@@ -19,7 +19,7 @@ async fn measure(m: &SessionManager, sid: &str, keys: &[String], period: Duratio
     // announced byte count, with kernel echo and line editing disabled.
     // A one-byte consumer can itself exhaust the PTY write budget for a
     // 64 KiB paste. Measure that single event with an unbuffered bulk reader.
-    let reader = if keys.len() == 1 {
+    let reader = if keys.len() == 1 && !label.ends_with("slow-paste") {
         format!("head -c {}", payload.len())
     } else {
         format!("dd bs=1 count={} status=none", payload.len())
@@ -108,6 +108,22 @@ pub async fn run(m: &SessionManager, direct: &str, persistent: &str, rtt: &Atomi
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let paste = ["abcdefgh".repeat(8193)];
+    if std::env::var("TINYSSH_CONTAINER_SLOW_PASTE").as_deref() == Ok("1") {
+        for ms in [0, 200] {
+            rtt.store(ms, Ordering::Release);
+            for mode in ["slow-paste", "paste"] {
+                let label = format!("rtt_ms={ms} persistent {mode}");
+                tokio::time::timeout(
+                    Duration::from_secs(25),
+                    measure(m, persistent, &paste, Duration::ZERO, &label),
+                )
+                .await
+                .expect(&label);
+            }
+        }
+        rtt.store(0, Ordering::Release);
+        return;
+    }
     for ms in [0, 100, 200] {
         rtt.store(ms, Ordering::Release);
         for (kind, sid) in [("direct", direct), ("persistent", persistent)] {
