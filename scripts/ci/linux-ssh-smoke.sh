@@ -11,9 +11,11 @@ target=$1-unknown-linux-musl
 case "${2:-}" in
   "") seconds=0 ;;
   probe) seconds=8 ;;
+  10m) seconds=600 ;; # 本地开发回归，不能替代 24h / 168h 发布验收
+  40m) seconds=2400 ;; # 双架构开发长测，每 15 秒采样
   24h) seconds=86400 ;;
   168h) seconds=604800 ;;
-  *) echo 'Expected probe, 24h or 168h' >&2; exit 2 ;;
+  *) echo 'Expected probe, 10m, 40m, 24h or 168h' >&2; exit 2 ;;
 esac
 export TINYSSH_CONTAINER_SOAK_SECONDS="$seconds"
 if ((seconds > 0)); then

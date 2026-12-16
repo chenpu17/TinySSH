@@ -18,27 +18,35 @@ const token = randomBytes(16).toString("hex");
 const result = Promise.withResolvers();
 const workspace = process.argv.includes("--workspace");
 const projects = process.argv.includes("--projects");
+const procps = process.argv.includes("--procps");
 const editor = process.argv.includes("--editor");
 if (editor && (!workspace || platform !== "darwin")) throw Error("Use desktop-workspace.sh --editor on macOS");
 const localStream = process.argv.includes("--local-stream");
+const offlineAgents = process.argv.includes("--offline-agents");
+if (offlineAgents && !localStream) throw Error("Use --local-stream --offline-agents on macOS");
 if (localStream && (platform !== "darwin" || workspace)) throw Error("Use --local-stream alone on macOS");
 const accounts = ["alpha", "bravo", "charlie"];
 const importStable = workspace && platform !== "win32" &&
   JSON.parse(readFileSync(join(root, "ui/package.json"))).version.includes("-");
-const fixture = workspace ? { editor, projects, accounts, importStable, fingerprint: process.env.TINYSSH_LIVE_FINGERPRINT } : null;
+const fixture = workspace ? { editor, projects, procps, accounts, importStable, fingerprint: process.env.TINYSSH_LIVE_FINGERPRINT } : null;
 if (workspace && process.env.TINYSSH_LIVE_BUNDLE_DIR) {
   fixture.bundleDir = process.env.TINYSSH_LIVE_BUNDLE_DIR;
   if (!process.env.TINYSSH_SESSIOND_TRUSTED_KEYS) throw Error("Missing test bundle public key");
 }
+let lastCheck = "initialization";
 const server = createServer((req, res) => {
   const path = req.url;
+  if (path.startsWith("/step/" + token + "/")) {
+    lastCheck = decodeURIComponent(path.split("/").at(-1)).slice(0,80);
+    return res.end("ok");
+  }
   if (path === "/tick") {
     res.setHeader("Cache-Control", "no-store");
     return setTimeout(() => res.end("tick"), 40);
   }
   if (req.method === "POST" && path === "/result/" + token) {
     let data = "";
-    req.on("data", chunk => { if (data.length < 4096) data += chunk; });
+    req.on("data", chunk => { if (data.length < 16384) data += chunk; });
     req.on("end", () => {
       res.end("ok");
       result.resolve(data);
@@ -53,7 +61,7 @@ const server = createServer((req, res) => {
   if (path === "/smoke.js") {
     console.log("WebView requested probe");
     res.setHeader("Content-Type", "text/javascript");
-    return res.end(`(${probe})("${token}","${platform}",${JSON.stringify(fixture)},${probeWorkspace},${localStream})`);
+    return res.end(`(${probe})("${token}","${platform}",${JSON.stringify(fixture)},${probeWorkspace},${localStream},${offlineAgents})`);
   }
   const ext = /^\/(?:assets\/)?[\w.-]+\.(js|css|woff2|wasm)$/.exec(path)?.[1];
   if (ext) {
@@ -86,6 +94,11 @@ try {
   if (code !== 0) throw Error("Desktop build failed");
   env.TINYSSH_DB = join(dir, "smoke.db");
   if (localStream) {
+    if (offlineAgents) {
+      const wrappers = spawnSync("python3", ["scripts/ci/agent-startup.py", "--prepare", join(dir,"agents"), "codex", "agy", "claude"],
+        {cwd:root, stdio:"inherit",timeout:5000});
+      if (wrappers.status !== 0) throw Error("Unable to prepare isolated CLIs");
+    }
     env.HOME = dir;
     env.SHELL = "/bin/zsh";
     mkdirSync(join(dir, "demo-project"));
@@ -94,6 +107,15 @@ try {
     }
     // 只使用临时目录中的同名工具，不触及真实用户的账号或 CLI。
     env.PATH = dir + ":/usr/bin:/bin";
+    // 让 TUI 在真实 PTY 里查询光标并读取所有回包。只统计数量，不保存终端输入。
+    writeFileSync(join(dir,"cursor-query"), [
+      "#!/bin/sh",
+      "stty raw -echo min 0 time 8",
+      "trap 'stty sane' EXIT",
+      "printf '\\033[6n'",
+      "count=$(/bin/dd bs=1 count=80 2>/dev/null | /usr/bin/tr -cd R | /usr/bin/wc -c)",
+      '[ "$count" -eq 1 ] || exit 42',
+    ].join("\n") + "\n", {mode:0o700});
     const expected = "\x1b[200~检查草稿\n第二行\x1b[201~";
     writeFileSync(join(dir,"codex"), [
       "#!/bin/sh",
@@ -148,7 +170,7 @@ case "$2" in "$TMPDIR"/tinyssh-edit-*/document.txt) ;; *) exit 2 ;; esac
     cwd: root, env, stdio: "inherit",
   });
   stopped = once(child, "exit");
-  deadline = setTimeout(() => result.reject(Error("Desktop smoke timed out")), workspace ? 90000 : localStream ? 60000 : 30000);
+  deadline = setTimeout(() => result.reject(Error("Desktop smoke timed out during " + lastCheck)), workspace ? 90000 : localStream ? 60000 : 30000);
   const raw = await Promise.race([result.promise, stopped.then(() => { throw Error("Desktop exited early"); })]);
   const report = JSON.parse(raw);
   if (localStream && report.ok) {
@@ -178,10 +200,11 @@ case "$2" in "$TMPDIR"/tinyssh-edit-*/document.txt) ;; *) exit 2 ;; esac
 }
 
 // Runs inside the actual WKWebView / WebView2 / WebKitGTK.
-async function probe(token, platform, fixture, probeWorkspace, localStream) {
+async function probe(token, platform, fixture, probeWorkspace, localStream, offlineAgents) {
   const report = { platform, ok: false, checks: [] };
   if (localStream || fixture?.projects) {
     report.focusEvents = [];
+    document.addEventListener("visibilitychange", () => report.focusEvents.push([document.visibilityState, report.checks.at(-1)]));
     for (const event of ["focus", "blur"]) window.addEventListener(event, () => {
       report.focusEvents.push([event, report.checks.at(-1)]);
     });
@@ -189,6 +212,9 @@ async function probe(token, platform, fixture, probeWorkspace, localStream) {
   const find = sel => document.querySelector(sel);
   const test = id => find('[data-testid="' + id + '"]');
   async function check(label, predicate) {
+    if (localStream || fixture?.projects || fixture?.procps) {
+      void fetch("/step/" + token + "/" + encodeURIComponent(label), {cache:"no-store"}).catch(() => {});
+    }
     const end = performance.now() + 6000;
     while (!(await predicate())) {
       if (performance.now() >= end) {
@@ -197,6 +223,7 @@ async function probe(token, platform, fixture, probeWorkspace, localStream) {
           const invoke = window.__TAURI_INTERNALS__.invoke;
           const active = find(".tab-active")?.dataset.sid;
           const rows = await invoke("list_sessions");
+          report.launchStates = rows.map(s=>s.state);
           report.backgroundLaunch = false;
           for (const {id} of rows.filter(s => s.id !== active)) {
             const blocks = await invoke("read_blocks", {sid:id, limit:1});
@@ -323,6 +350,48 @@ async function probe(token, platform, fixture, probeWorkspace, localStream) {
           return input() && b?.command === cmd && b.exit_code === 0 && !find(".tab-active .session-symbol");
         });
       }
+      submit("~/cursor-query");
+      await check("single cursor position reply", async () => {
+        const block = (await invoke("read_blocks",{limit:1})).at(-1);
+        return input() && block?.command === "~/cursor-query" && block.exit_code === 0;
+      });
+      if (offlineAgents) {
+        // 真实 CLI 在空 HOME 内运行。只观察，绝不在授权菜单中粘贴或确认。
+        report.offlineAgents = {};
+        for (const tool of ["codex","agy","claude"]) {
+          const cmd = "~/agents/" + tool;
+          submit(cmd);
+          const latest = async () => (await invoke("read_blocks",{limit:1})).at(-1);
+          await check(tool + " offline started", async () => (await latest())?.command === cmd);
+          const state = report.offlineAgents[tool] = { icon:false, interrupted:false };
+          for (let i=0;i<36;i++) {
+            state.icon ||= !!find('.tab-active .session-symbol[data-kind="' + tool + '"]');
+            if ((await latest())?.end) break;
+            await fetch("/tick", { cache:"no-store" });
+          }
+          // 仅中断仍位于原始标签、同一命令块的启动页。
+          for (let i=0;i<2;i++) {
+            const block = await latest();
+            if (block?.command !== cmd || block.end || find(".tab-active")?.dataset.sid !== sid) break;
+            state.interrupted = true;
+            await invoke("send_keys",{keys:"\x03"});
+            for (let n=0;n<12;n++) await fetch("/tick", {cache:"no-store"});
+          }
+          await check(tool + " offline back to prompt", async () => {
+            const block = await latest();
+            state.exit = block?.exit_code;
+            if (block?.end && state.exit) {
+              state.blocked = /EPERM|operation not permitted/i.test(block.output);
+              state.missing = /not found|no such file/i.test(block.output);
+            }
+            return block?.command === cmd && block.end && input() && !find(".tab-active .session-symbol");
+          });
+          // Claude Code 在阻断外网时可能直接退出，短命令不保证触发图标。
+          if (state.exit === 127 || state.exit === 126 || state.missing) throw Error(tool + " launcher missing");
+          if (state.exit && !(tool === "claude" && state.blocked)) throw Error(tool + " unexpected offline exit");
+          if (tool!=="claude" && (!state.icon || !state.interrupted)) throw Error(tool + " offline interaction missing");
+        }
+      }
       const pwd=await invoke("session_cwd");
       const archive={path:pwd+"/test.tssh", pass:"temporary test only",token:null};
       await invoke("connection_archive",{...archive,mode:"backup"});
@@ -356,8 +425,7 @@ async function probe(token, platform, fixture, probeWorkspace, localStream) {
       test("project-resume").click();
       await check("picker command", () => test("project-panel").querySelector("code")?.textContent==="codex resume");
       await window.__TAURI_INTERNALS__.invoke("plugin:window|set_focus", {label:"main"});
-      for (let i = 0; i < 6; ++i) await fetch("/tick", { cache: "no-store" });
-      await check("project window ready", () => document.hasFocus() && !test("project-launch").disabled);
+      await check("project window ready", () => !document.hidden && document.hasFocus() && !test("project-launch").disabled);
       test("project-launch").click();
       await check("project new tab", () => {
         return !!find(".tab-active") && find(".tab-active").dataset.sid!==second && !test("project-panel");
@@ -386,7 +454,7 @@ async function probe(token, platform, fixture, probeWorkspace, localStream) {
     report.ok = true;
   } catch (error) {
     report.error = String(error);
-    report.focus = { window: document.hasFocus(), element: document.activeElement?.className };
+    report.focus = { window: document.hasFocus(), hidden:document.hidden, element: document.activeElement?.className };
     report.layout = [".tab", ".term-session", ".xterm", ".toast"].map(sel =>
       Array.from(document.querySelectorAll(sel), el => el.className));
   }
@@ -394,7 +462,7 @@ async function probe(token, platform, fixture, probeWorkspace, localStream) {
 }
 
 // 仅 desktop-workspace.sh 启用。在真实 WebView 内点击，通过后端核对会话。
-async function probeWorkspace({ check, find, test, report, accounts, fingerprint, importStable, bundleDir, editor, projects }) {
+async function probeWorkspace({ check, find, test, report, accounts, fingerprint, importStable, bundleDir, editor, projects, procps }) {
   const all = sel => [...document.querySelectorAll(sel)];
   const card = name => all(".host-card").find(c => c.querySelector(".host-name").textContent === name);
   const active = () => find(".tab-active")?.dataset.sid;
@@ -429,28 +497,42 @@ async function probeWorkspace({ check, find, test, report, accounts, fingerprint
       } else {
         card(name).querySelector(".host-connect-btn").click();
       }
-      // 系统在建连期间切走时，后台连接按设计不夺焦。只在测试窗口失焦时
-      // 手动选择后端确认的新标签，前台仍须自动进入。
+      // 只选本次新增且已连接的同账号会话，等连接流程结束再处理后台标签。
+      // 前台必须自动切入。隐藏的 WKWebView 可能仍有焦点。
       let selected = false;
       await check(name + " terminal " + (i + 1), async () => {
-        if (!document.hasFocus() && !selected && (!active() || active() === old)) {
-          const added = (await sessions()).find(s => s.host_name === name && s.state === "Connected" && !ids.includes(s.id));
-          const tab = added && all(".tab").find(t => t.dataset.sid === added.id);
-          if (tab) {
-            tab.click();
-            selected = true;
-            report.backgroundSelections = (report.backgroundSelections ?? 0) + 1;
-          }
+        const rows = (await sessions()).filter(s => s.host_name === name);
+        const added = rows.filter(s => !ids.includes(s.id) && s.state === "Connected");
+        if (added.length > 1) throw Error("Unexpected extra SSH session");
+        const sid = added[0]?.id;
+        const tab = sid && all(".tab").find(t => t.dataset.sid === sid);
+        const ready = card(name)?.querySelector(".host-connect-btn")?.disabled === false;
+        const background = document.hidden || !document.hasFocus();
+        report.connection = { name, number:i + 1, selected, background, ready,
+          states:rows.map(s => s.state), tab:!!tab, active:!!sid && active() === sid,
+          mounted:!!sid && all(".term-session").some(t => t.dataset.sid === sid) };
+        if (!tab || !ready) return false;
+        if (background && !selected && active() !== sid && (!active() || active() === old)) {
+          tab.click();
+          selected = true;
+          report.backgroundSelections = (report.backgroundSelections ?? 0) + 1;
         }
-        return active() && active() !== old && focused(active()) &&
-          !card(name).querySelector(".host-connect-btn").disabled;
+        return focused(sid);
       });
       ids.push(active());
       if (name === "alpha" && i === 0) {
         if (editor) {
           const sid = active();
           const path = "/home/alpha/note.txt";
-          const ipc = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, { sid, ...args });
+          const ipc = async (cmd, args) => {
+            try {
+              return await window.__TAURI_INTERNALS__.invoke(cmd, { sid, ...args });
+            } catch (error) {
+              // 报告只含固定操作和错误类别，不包含路径、令牌及命令内容。
+              const kind = /^[a-z_]+$/.test(error?.kind ?? "") ? error.kind : "unknown";
+              throw Error([cmd, args.op, kind].filter(Boolean).join(" "));
+            }
+          };
           const edit = (op, token = "", file = path) => ipc("remote_editor", { op, path: file, token });
           const send = keys => ipc("send_keys", { keys: keys + "\r" });
           const text = async () => (await edit("preview")).text.trim();
@@ -503,7 +585,7 @@ async function probeWorkspace({ check, find, test, report, accounts, fingerprint
           const fourth = await edit("start", fresh.token);
           await check("fresh preview can save", async () => (await edit("sync", fourth.token)).saved);
           if ((await text()) !== "vim-other" || (await edit("stop", fourth.token)).kept) throw Error("Fresh save failed");
-          return;
+          if (!projects) return;
         }
         test("console-mode-toggle").click();
         await check("SSH integration guidance", () => test("toast-action"));
@@ -523,6 +605,37 @@ async function probeWorkspace({ check, find, test, report, accounts, fingerprint
         await window.__TAURI_INTERNALS__.invoke("send_keys", { sid, keys: "echo STREAM_SSH_OK\r" });
         await check("SSH stream output", async () =>
           (await window.__TAURI_INTERNALS__.invoke("read_blocks", {sid,limit:1})).at(-1)?.output.includes("STREAM_SSH_OK"));
+        if (procps) {
+          const invoke = (cmd, args = {}) => window.__TAURI_INTERNALS__.invoke(cmd, { sid, ...args });
+          const latest = async () => (await invoke("read_blocks", {limit:1})).at(-1);
+          const submit = cmd => {
+            const input = test("stream-composer-input");
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, cmd);
+            input.dispatchEvent(new InputEvent("input", { bubbles:true, inputType:"insertText", data:cmd }));
+            input.dispatchEvent(new KeyboardEvent("keydown", { key:"Enter", bubbles:true }));
+          };
+          await check("SSH composer ready", () => test("stream-composer-input") && find(".sc-feed").textContent.includes("STREAM_SSH_OK"));
+          submit("top -d 1");
+          await check("SSH procps live grid", async () => active() === sid && focused(sid) &&
+            !test("stream-console") && (await latest())?.interactive_screen &&
+            (await invoke("read_screen")).text.includes("Tasks:"));
+          await invoke("send_keys", {keys:"q"});
+          await check("SSH procps clean exit", async () => {
+            const b = await latest();
+            return b?.command === "top -d 1" && b.end && b.interactive_screen && !b.output.includes("Tasks:") &&
+              !b.output_ansi?.includes("Tasks:") && test("stream-composer-input") && !find(".sc-feed").textContent.includes("Tasks:");
+          });
+          submit("top -b -n 1");
+          await check("SSH batch top captured", async () => {
+            const b = await latest();
+            return b?.end && !b.interactive_screen && b.output.includes("Tasks:") && find(".sc-feed")?.textContent.includes("Tasks:");
+          });
+          submit("ls");
+          await check("SSH next command", async () => {
+            const b = await latest();
+            return b?.end && b.command === "ls" && b.exit_code === 0 && test("stream-composer-input");
+          });
+        }
         test("console-mode-toggle").click();
         await check("return to SSH terminal", () => !test("stream-console"));
         await window.__TAURI_INTERNALS__.invoke("send_keys", { sid, keys: "/tmp/codex\r" });
@@ -619,8 +732,13 @@ async function probeWorkspace({ check, find, test, report, accounts, fingerprint
   };
   if (projects) {
     card("alpha").querySelector(".host-card-main").click();
-    await window.__TAURI_INTERNALS__.invoke("plugin:window|set_focus", { label: "main" });
-    await check("SSH project source", () => document.hasFocus() && focused(targets.get("alpha")));
+    // 窗口获焦与 WebView 可见是两个独立条件。仅恢复本次测试的窗口。
+    const windowAction = action => window.__TAURI_INTERNALS__.invoke("plugin:window|" + action, { label: "main" });
+    await windowAction("unminimize");
+    await windowAction("show");
+    await check("SSH project window visible", () => !document.hidden);
+    await windowAction("set_focus");
+    await check("SSH project source", () => !document.hidden && document.hasFocus() && focused(targets.get("alpha")));
     const original = new Set((await sessions()).map(s => s.id));
     find(".session-toolbar .st-more").click();
     await check("SSH project menu", () => test("tools-projects"));
@@ -637,11 +755,9 @@ async function probeWorkspace({ check, find, test, report, accounts, fingerprint
     test("project-resume").click();
     await check("SSH picker enabled", () => !test("project-launch").disabled &&
       test("project-panel").querySelector("code")?.textContent === "codex resume");
-    await window.__TAURI_INTERNALS__.invoke("plugin:window|set_focus", {label:"main"});
-    for (let i = 0; i < 6; ++i) await fetch("/tick", { cache: "no-store" });
-    await check("SSH launch window ready", () => document.hasFocus() && !test("project-launch").disabled);
+    await check("SSH launch window ready", () => !document.hidden && document.hasFocus() && !test("project-launch").disabled);
     test("project-launch").click();
-    await check("SSH project new tab", () => active() && !original.has(active()));
+    await check("SSH project new tab", () => active() && !original.has(active()) && focused(active()));
     const target = active();
     await check("SSH project picker", async () => {
       const invoke = window.__TAURI_INTERNALS__.invoke;
@@ -675,6 +791,56 @@ async function probeWorkspace({ check, find, test, report, accounts, fingerprint
     await check("SSH picker exit", () => tabFor(target)?.dataset.notice === "exit" &&
       !tabFor(target).querySelector('[data-kind="codex"]') && active() === targets.get("alpha"));
     await check("SSH picker preserves focus", () => focused(targets.get("alpha")));
+    tabFor(target).click();
+    await check("SSH Git session", () => focused(target));
+    find(".session-toolbar .st-more").click();
+    await check("SSH Git projects", () => test("tools-projects"));
+    test("tools-projects").click();
+    await check("SSH Git review available", () => test("project-git-open"));
+    test("project-git-open").click();
+    await check("SSH Git status", () => test("git-file-index") && test("git-file-working") &&
+      test("git-file-new")?.disabled);
+    test("git-file-index").click();
+    await check("SSH staged diff", () => test("git-patch")?.textContent.includes("-original\n+staged"));
+    test("git-file-working").click();
+    await check("SSH working diff", () => test("git-patch")?.textContent.includes("-staged\n+working"));
+    test("git-trees").click();
+    await check("SSH worktree base", () => test("git-new") && !test("git-new").disabled);
+    test("git-new").click();
+    await check("SSH worktree form", () => test("git-branch"));
+    fill(test("git-branch"),"topic/preview");
+    fill(test("git-folder"),"Preview Workspace");
+    await check("SSH worktree valid", () => !test("git-review").disabled);
+    test("git-review").click();
+    await check("SSH worktree confirmation", () => test("git-create"));
+    test("git-create").click();
+    await check("SSH new worktree", () => all('[data-testid="git-save-folder"]').length === 2);
+    test("git-back").click();
+    await check("SSH project review again", () => test("project-launch"));
+    find(".project-panel header button").click();
+    await check("SSH Git leaves original terminal", async () =>
+      active() === target && (await window.__TAURI_INTERNALS__.invoke("session_cwd",{sid:target})) === path);
+
+    // 在同一连接运行真实 PTY 字节接收器，输入从 WebView 键盘事件进入 xterm。
+    const toggleKeyboard = async enabled => {
+      find(".session-toolbar .st-more").click();
+      await check("SSH keyboard " + (enabled ? "on" : "off"), () =>
+        test("tools-extended-keys")?.getAttribute("aria-checked") === String(enabled));
+      test("tools-extended-keys").click();
+      await check("SSH keyboard target", () => focused(target) && !test("tools-extended-keys"));
+    };
+    await toggleKeyboard(false);
+    await window.__TAURI_INTERNALS__.invoke("send_keys", {sid:target,keys:"sh /tmp/check-keys.sh\r"});
+    await check("SSH keyboard negotiated", async () => (await screen(target)).includes("KEYS_NEGOTIATED"));
+    for (const mods of [{shiftKey:true},{ctrlKey:true},{}]) {
+      if (!focused(target)) throw Error("SSH keyboard target changed");
+      for (const type of ["keydown","keyup"]) document.activeElement.dispatchEvent(new KeyboardEvent(type, {
+        key:"Enter",code:"Enter",keyCode:13,which:13,bubbles:true,cancelable:true,...mods,
+      }));
+    }
+    await check("SSH keyboard exact bytes", async () => (await screen(target)).includes("KEYS_EXACT"));
+    await toggleKeyboard(true);
+
   }
   if (!bundleDir) return;
   // 可选：仅在临时 SSH 容器内通过实际授权界面安装已签名助手。

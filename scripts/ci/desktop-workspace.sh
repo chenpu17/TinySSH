@@ -68,11 +68,45 @@ chmod 700 versions/smoke-old/tinyssh-sessiond
 ln -sfn "$PWD/versions/smoke-old" current
 echo FIXTURE_READY
 SH
-if [[ ${1:-} == --editor ]]; then
+if [[ " $* " == *" --editor "* ]]; then
   docker exec -u alpha "$container" sh -ec 'cd /home/alpha; echo first > note.txt; cp -p note.txt twin.txt'
 fi
+if [[ " $* " == *" --procps "* ]]; then
+  docker exec "$container" sh -ec 'apk add --no-cache procps-ng'
+fi
 if [[ " $* " == *" --projects "* ]]; then
-  docker exec -u alpha "$container" mkdir -p "/home/alpha/Project Demo"
+  docker exec "$container" sh -ec 'command -v git >/dev/null || apk add --no-cache git'
+  docker exec -i -u alpha "$container" sh -e <<'GIT'
+cd /home/alpha
+mkdir "Project Demo"
+cd "Project Demo"
+git init -b main
+printf 'original\n' > sample.txt
+git add sample.txt
+git -c user.name=fixture -c user.email=test@example.invalid commit -m base
+printf 'staged\n' > sample.txt
+git add sample.txt
+printf 'working\n' > sample.txt
+printf 'private\n' > untracked.txt
+GIT
+  # 无回显合成终端。先独立确认协商应答，再读取三个键并检查是否多发。
+  docker exec -i "$container" sh -ec 'cat >/tmp/check-keys.sh' <<'SH'
+set -eu
+cd "$HOME"
+trap 'printf "\033[<u"; stty sane' EXIT
+stty raw -echo min 0 time 30
+printf '\033[>1u\033[?u'
+printf '\033[?1u' > keys.expected
+dd bs=1 count=5 of=keys.actual 2>/dev/null
+cmp keys.expected keys.actual || exit 44
+printf 'KEYS_NEGOTIATED\r\n'
+printf '\033[13;2u\033[13;5u\r' > keys.expected
+dd bs=1 count=15 of=keys.actual 2>/dev/null
+stty min 0 time 3
+dd bs=1 count=1 >>keys.actual 2>/dev/null
+cmp keys.expected keys.actual || exit 45
+printf 'KEYS_EXACT\r\n'
+SH
   docker exec -i "$container" sh -ec 'cat > /usr/bin/codex; chmod 755 /usr/bin/codex' <<'SH'
 #!/bin/sh
 set -eu
@@ -97,3 +131,15 @@ for account in alpha bravo charlie; do
   printf '%s:%s\n' "$account" "$password"
 done | docker exec -i "$container" chpasswd
 TINYSSH_LIVE_PASSWORD="$password" node scripts/ci/desktop-smoke.mjs --workspace "$@"
+
+if [[ " $* " == *" --projects "* ]]; then
+  docker exec -i -u alpha "$container" sh -e <<'GIT'
+cd /home/alpha
+test "$(cat "Project Demo/sample.txt")" = working
+test "$(cat "Preview Workspace/sample.txt")" = original
+test ! -e "Preview Workspace/untracked.txt"
+test "$(git -C 'Preview Workspace' branch --show-current)" = topic/preview
+test "$(git -C 'Project Demo' show :sample.txt)" = staged
+GIT
+  echo "SSH worktree and index verified"
+fi
