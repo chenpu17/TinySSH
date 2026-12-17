@@ -143,7 +143,7 @@ export function PersistentInstallCard({
             </div>
           </div>}
           {installed && <div className="pi-version" data-testid="helper-version">
-            <div title={targetArch}>{t("已部署助手")} <bdi className="mono">{installedVersion ? "v" + installedVersion : t("版本未知")}</bdi></div>
+            <div title={targetArch}>{t("已安装助手")} <bdi className="mono">{installedVersion ? "v" + installedVersion : t("版本未知")}</bdi></div>
             {!loading && <div className="pi-runtime" data-testid="helper-runtime">
               {running ? <>{t("正在运行")} <bdi className="mono">v{running}</bdi></> : t("运行版本未知")}
             </div>}

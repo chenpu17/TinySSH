@@ -834,10 +834,10 @@ body:not(.split-dragging) .desktop-workspace .pane-div:not(:hover,:focus-visible
 .desktop-workspace .host-card[data-expanded] .host-card-side .host-connect-btn:not(:disabled) { width: 38px; }
 .desktop-workspace .hostbar button:is(.host-fold,.host-fold-all) { width: 26px; flex: none; }
 .desktop-workspace .host-card[data-expanded] .host-fold {
-  position: absolute; top: 3px; right: 4px;
+  position: absolute; top: 1px; right: 4px;
 }
 .desktop-workspace .host-card[data-expanded] .host-card-side:not(:has(:disabled)) {
-  right: 32px; gap: 2px; top: 3px;
+  right: 32px; gap: 2px; top: 1px;
 }
 .desktop-workspace .host-card[data-expanded] .host-line { padding-right: 26px; }
 .desktop-workspace .host-card[data-expanded]:is(:hover,:focus-within):not(:has(:disabled)) .host-line { padding-right: 92px; }

@@ -298,7 +298,7 @@ const EN: Record<string, string> = {
   "正在运行": "Running",
   "运行版本未知": "Running version unknown",
   "磁盘版本将在助手下次启动时生效，当前会话不受影响。": "The installed version takes effect on the next helper start. Current sessions continue running.",
-  "已部署助手": "Installed helper",
+  "已安装助手": "Installed helper",
   "版本未知": "Unknown version",
   "授权更新至 v{0}": "Authorize update to v{0}",
   "已是目标版本": "Matches target version",
