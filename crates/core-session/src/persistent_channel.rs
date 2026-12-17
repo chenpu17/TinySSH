@@ -1304,8 +1304,27 @@ impl ChannelHandle for PersistentChannelHandle {
             .await
     }
 
-    async fn upload_private_png(&self, path: &str, bytes: &[u8]) -> Result<()> {
-        self.require_ssh()?.upload_private_png(path, bytes).await
+    async fn upload_private_png(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<u32> {
+        self.require_ssh()?
+            .upload_private_png(path, bytes, valid)
+            .await
+    }
+    async fn remove_private_png(
+        &self,
+        path: &str,
+        uid: u32,
+        size: u64,
+        digest: [u8; 32],
+        valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<()> {
+        self.require_ssh()?
+            .remove_private_png(path, uid, size, digest, valid)
+            .await
     }
 
     async fn make_dir(&self, path: &str) -> Result<()> {

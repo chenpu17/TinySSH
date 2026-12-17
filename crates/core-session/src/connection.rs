@@ -600,6 +600,8 @@ impl SessionManager {
                 "仅 SSH 会话支持部署远端持久会话助手".into(),
             ));
         }
+        // 同一平台共享发布序号，串行部署以免两次授权安装交错后倒退。
+        let _install = self.helper_install.lock().await;
         let probe = crate::installer::probe_remote_daemon(h.channel.as_ref()).await?;
         if !probe.supported && bundle_dir.is_none() {
             return Err(Error::InvalidInput(probe.detail.unwrap_or_else(|| {
@@ -614,14 +616,15 @@ impl SessionManager {
             "v2.persistent.min_release_seq.{}.{}",
             probe.target_os, probe.target_arch
         );
-        let min_release_seq = self
-            .center
-            .vault
-            .get_setting(&seq_key)
-            .ok()
-            .flatten()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .unwrap_or(1);
+        let min_release_seq = match self.center.vault.get_setting(&seq_key)? {
+            None => 1,
+            Some(saved) => saved
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| Error::Storage("助手发布序号无效，已停止安装".into()))?,
+        };
 
         let verifier = crate::installer::default_verified_key_root()?;
         let bundle = crate::installer::acquire_daemon_bundle(
@@ -646,10 +649,14 @@ impl SessionManager {
 
         // 单调推进本地防降级水位（仅在远端校验并原子提交成功后更新）
         let next_seq = min_release_seq.max(bundle.release_seq);
-        let _ = self
-            .center
+        self.center
             .vault
-            .set_setting(&seq_key, &next_seq.to_string());
+            .set_setting(&seq_key, &next_seq.to_string())
+            .map_err(|e| {
+                Error::Storage(format!(
+                    "远端助手已安装，但本机保存发布序号失败，请重新检查版本。{e}"
+                ))
+            })?;
 
         Ok(report)
     }

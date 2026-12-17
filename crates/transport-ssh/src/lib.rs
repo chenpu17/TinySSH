@@ -1941,31 +1941,24 @@ impl ChannelHandle for SshChannel {
             .await
     }
 
-    async fn upload_private_png(&self, path: &str, bytes: &[u8]) -> Result<()> {
-        use russh_sftp::protocol::{FileAttributes, OpenFlags};
-        use tokio::io::AsyncWriteExt;
-        let sftp = self.sftp_channel().await?;
-        let mut attrs = FileAttributes::empty();
-        attrs.permissions = Some(0o600);
-        let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE;
-        let mut file = sftp_step(
-            sftp.open_with_flags_and_attributes(path, flags, attrs),
-            |e| Error::Io(format!("创建私有图片失败: {e}")),
-        )
-        .await?;
-        let result = async {
-            let meta = sftp_step(file.metadata(), |e| Error::Io(e.to_string())).await?;
-            if meta.permissions.map(|mode| mode & 0o777) != Some(0o600) {
-                return Err(Error::InvalidInput("远端不支持私有文件权限".into()));
-            }
-            sftp_step(file.write_all(bytes), |e| Error::Io(e.to_string())).await?;
-            sftp_step(file.shutdown(), |e| Error::Io(e.to_string())).await
-        }
-        .await;
-        if result.is_err() {
-            let _ = sftp_step(sftp.remove_file(path), |e| Error::Io(e.to_string())).await;
-        }
-        result
+    async fn upload_private_png(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<u32> {
+        clipboard::upload(self, path, bytes, valid).await
+    }
+
+    async fn remove_private_png(
+        &self,
+        path: &str,
+        uid: u32,
+        size: u64,
+        digest: [u8; 32],
+        valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<()> {
+        clipboard::remove(self, path, uid, size, digest, valid).await
     }
 
     /// C6/R34：远端文件删除（temp 清理；不存在=幂等 Ok）。
@@ -2698,6 +2691,7 @@ mod t44_tests {
     }
 }
 
+mod clipboard;
 mod text_file;
 
 use session_api::transport::TextSnapshot;

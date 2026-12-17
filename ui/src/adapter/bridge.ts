@@ -16,9 +16,17 @@ export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in
 /** Windows 隐藏窗口在前端主题状态就绪后显示；main 与 App 共用，防字符串漂移。 */
 export const APP_READY_EVENT = "tinyssh:app-ready";
 
+export interface ArchivePreview {
+  hosts: string[];
+  skipped: { host: string; reason: "host_id" | "credential" | "missing_key" | "name" | "endpoint" | "jump" }[];
+  credentials: string[];
+  keys: number;
+  token: string;
+}
+
 export interface BetaPreview {
   items: { id: string; label: string; current: string | null; action: "add" | "update" | "delete";
-    conflict: boolean; blocked: boolean; requires: string[] }[];
+    conflict: boolean; blocked: boolean; requires: string[]; password_for: string[]; credential_changed: boolean }[];
   token: string;
   backup: string | null;
 }
@@ -190,7 +198,7 @@ interface CmdArgs {
 interface CmdRet {
   note_terminal: void;
   remote_editor: { editable?: boolean; text?: string; local?: string; token?: string; kept?: boolean; saved?: boolean; pending?: boolean };
-  connection_archive: { hosts: string[]; skipped: string[]; credentials?: string[]; keys: number; token: string } | null;
+  connection_archive: ArchivePreview | null;
   list_hosts: wire.Host[];
   upsert_host: wire.HostId;
   delete_host: void;

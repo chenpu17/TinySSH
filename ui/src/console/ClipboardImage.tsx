@@ -3,9 +3,11 @@ import { readImage, readText } from "@tauri-apps/plugin-clipboard-manager";
 import type { Terminal } from "@xterm/xterm";
 import { inTauri, invoke } from "../adapter/bridge";
 import type { SessionInfo } from "../adapter/wire";
+import { errMsg } from "../adapter/errors";
 import { friendlyError } from "../app-data";
 import { t } from "../i18n";
 import { isMobilePlatform } from "../platform";
+import { isClipboardPath } from "./clipboardPath";
 import { isTurnRunning } from "./types";
 
 const limit = 8 * 1024 * 1024;
@@ -106,12 +108,12 @@ export function useClipboardImage(props: Props) {
       const upload = async () => {
         await check();
         const path = await invoke("upload_clipboard_png", { sid, png: image.png });
-        if (!/^\/tmp\/tinyssh-[0-9a-f]{32}\.png$/.test(path)) throw Error(t("图片路径无效"));
+        if (!isClipboardPath(path)) throw Error(t("图片路径无效"));
         const remove = async () => {
           try {
             await invoke("remove_clipboard_png", { sid, path });
             toast("ok", t("远端图片已删除"));
-          } catch { toast("err", t("请在原主机手动删除 {0}", path)); }
+          } catch { toast("err", t("清理未确认，请在原主机检查图片和所在目录 {0}", path), undefined, 0); }
         };
         try {
           await check();
@@ -162,7 +164,12 @@ export function useClipboardImage(props: Props) {
     if (!pending || busy) return;
     setBusy(true);
     try { await pending.upload(); }
-    catch (e) { props.toast("err", friendlyError(e)); }
+    catch (e) {
+      // 上传中断时保留原主机和清理路径，避免被通用超时提示覆盖。
+      const raw = errMsg(e);
+      if (raw.includes("/tmp/tinyssh-")) props.toast("err", pending.host + " · " + raw, undefined, 0);
+      else props.toast("err", friendlyError(e));
+    }
     finally { setBusy(false); close(); }
   };
   return { read, open: !!pending, view: pending && (
@@ -172,7 +179,7 @@ export function useClipboardImage(props: Props) {
       <bdi>{pending.host}</bdi>
       <img src={pending.url} alt={t("图片预览")} />
       <small className="mono dim">{pending.size}</small>
-      <p>{t("图片将保留在远端 /tmp，仅当前账号可读写。插入路径后不会自动回车。")}</p>
+      <p>{t("图片保存在远端 /tmp 下的私有目录。仅插入路径，不自动回车。上传后 12 秒内可撤回。")}</p>
       <footer>
         <button className="ghost" disabled={busy} onClick={close}>{t("取消")}</button>
         <button disabled={busy} data-testid="clip-upload" onClick={() => void submit()}>

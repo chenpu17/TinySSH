@@ -517,40 +517,56 @@ pub async fn install_verified_daemon(
     );
     run_checked_exec(channel, &mkdir_cmd, "创建 ~/.tinyssh/sessiond 目录").await?;
 
-    // 3. Upload binary via SFTP to exclusive temp path.
-    let cancel = CancellationToken::new();
-    let noop_progress = |_: u64, _: Option<u64>| {};
-    channel
-        .upload(local_binary_path, &remote_tmp, &cancel, &noop_progress)
-        .await?;
+    // 3. 只处理本次生成的随机路径。上传、校验、发布任一步失败都尝试清理。
+    let staged_link = format!("{base_dir}/{tmp_name}.link");
+    let publish = async {
+        let cancel = CancellationToken::new();
+        channel
+            .upload(local_binary_path, &remote_tmp, &cancel, &|_, _| {})
+            .await?;
+        let tmp = sh_quote(&remote_tmp);
+        let verify_cmd = format!(
+            "if command -v sha256sum >/dev/null 2>&1; then sha256sum < {tmp}; else shasum -a 256 < {tmp}; fi"
+        );
+        let verify_out = run_checked_exec(channel, &verify_cmd, "校验远端 SHA-256").await?;
+        if !verify_out.split_whitespace().next().is_some_and(|sha| sha.eq_ignore_ascii_case(&local_sha)) {
+            return Err(Error::Io("远端 SHA-256 校验不匹配，已取消安装".into()));
+        }
 
-    // 4. Verify remote SHA-256 BEFORE chmod +x and atomic publish.
-    let verify_cmd = format!(
-        "if command -v sha256sum >/dev/null 2>&1; then sha256sum {p}; elif command -v shasum >/dev/null 2>&1; then shasum -a 256 {p}; else echo NO_SHA256; fi",
-        p = sh_quote(&remote_tmp)
-    );
-    let verify_out = run_checked_exec(channel, &verify_cmd, "校验远端 SHA-256").await?;
-    let remote_hash = verify_out
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if remote_hash != local_sha {
-        let _ = channel.remove_file(&remote_tmp).await;
-        return Err(Error::Io(format!(
-            "远端 SHA-256 校验不匹配（期望 {local_sha}，实际 {remote_hash}），已自动清理临时文件"
-        )));
+        // 只有通过签名和两端摘要校验的文件才能试运行。即使签名包打错版本，
+        // 或目标文件系统 noexec，也不能替换正在使用的 current。
+        let check = format!("chmod 700 {tmp} && {tmp} version");
+        let version = run_checked_exec(channel, &check, "检查新助手能否启动").await?;
+        let line = version.trim();
+        if version_state(Some(line), &manifest.version) != VersionState::Current
+            || line.split_whitespace().nth(1) != Some(manifest.version.as_str())
+        {
+            return Err(Error::InvalidInput("助手实际版本或协议与清单不符，已取消安装".into()));
+        }
+
+        // ln -sfn 没有跨平台原子替换保证。先在同一目录准备链接，最后一步 rename。
+        let publish_cmd = format!(
+            "ln -s {vdir} {next} && mv -Tf {tmp} {fin} && mv -Tf {next} {cur}",
+            fin = sh_quote(&remote_final),
+            vdir = sh_quote(&version_dir),
+            next = sh_quote(&staged_link),
+            cur = sh_quote(&current_link),
+        );
+        run_checked_exec(channel, &publish_cmd, "原子发布 tinyssh-sessiond").await?;
+        Ok::<_, Error>(())
+    }.await;
+    if let Err(error) = publish {
+        let cleanup = format!("rm -f {} {}", sh_quote(&remote_tmp), sh_quote(&staged_link));
+        if run_checked_exec(channel, &cleanup, "清理助手暂存文件")
+            .await
+            .is_err()
+        {
+            return Err(Error::Io(format!(
+                "{error}，清理未确认，请检查 {remote_tmp} 和 {staged_link}"
+            )));
+        }
+        return Err(error);
     }
-
-    // 5. Atomic publish: chmod 0700 -> mv temp -> tinyssh-sessiond -> atomic current symlink swap.
-    let publish_cmd = format!(
-        "chmod 700 {tmp} && mv -f {tmp} {fin} && ln -sfn {vdir} {cur}",
-        tmp = sh_quote(&remote_tmp),
-        fin = sh_quote(&remote_final),
-        vdir = sh_quote(&version_dir),
-        cur = sh_quote(&current_link),
-    );
-    run_checked_exec(channel, &publish_cmd, "原子发布 tinyssh-sessiond").await?;
 
     Ok(RemoteDaemonInstallReport {
         version: manifest.version.clone(),
@@ -695,6 +711,12 @@ mod tests {
                         .clone()
                         .unwrap_or_default();
                     format!("{h}  /tmp/file\n").into_bytes()
+                } else if command.ends_with(" version") {
+                    format!(
+                        "tinyssh-sessiond {} protocol=2 range=2..=2",
+                        env!("CARGO_PKG_VERSION")
+                    )
+                    .into_bytes()
                 } else {
                     Vec::new()
                 };
@@ -848,6 +870,6 @@ mod tests {
         assert!(cmds.iter().any(|c| c.contains("sha256sum")));
         assert!(cmds
             .iter()
-            .any(|c| c.contains("chmod 700") && c.contains("ln -sfn")));
+            .any(|c| c.contains("ln -s ") && c.matches("mv -Tf").count() == 2));
     }
 }

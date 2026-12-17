@@ -257,6 +257,22 @@ impl TmuxPane {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ClipboardReceipt {
+    pub generation: u64,
+    pub uid: u32,
+    pub size: u64,
+    pub digest: [u8; 32],
+    pub issued: Instant,
+}
+
+impl ClipboardReceipt {
+    // UI 的撤回入口展示 12 秒，为上传后核对命令和 IPC 留出余量。
+    pub fn valid(&self) -> bool {
+        self.issued.elapsed() < Duration::from_secs(60)
+    }
+}
+
 pub struct SessionHandle {
     pub(crate) jump_chain: Vec<session_api::JumpIdentity>,
     pub id: SessionId,
@@ -287,7 +303,7 @@ pub struct SessionHandle {
     pub generation: AtomicU64,
     /// 连接关闭或重连后，旧的文件编辑及临时图片删除授权同时失效。
     pub(crate) transfer_epoch: AtomicU64,
-    pub(crate) clipboard_pngs: StdMutex<HashMap<String, u64>>,
+    pub(crate) clipboard_pngs: StdMutex<HashMap<String, ClipboardReceipt>>,
     pub transitions: AsyncMutex<Vec<(chrono::DateTime<chrono::Utc>, String)>>,
     pub last_human_input: AsyncMutex<Option<Instant>>,
     pub verification_hits: AtomicU64,

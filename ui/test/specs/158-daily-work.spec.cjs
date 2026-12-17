@@ -15,6 +15,9 @@ module.exports = {
           if (["upload_clipboard_png","remove_clipboard_png","send_keys"].includes(cmd)) {
             window.calls.push({cmd,...args});
             if (cmd==="send_keys") return;
+            if (window.lostUpload && cmd==="upload_clipboard_png")
+              throw {kind:"io", message:"timeout，临时目录清理未确认，请检查 /tmp/tinyssh-test"};
+            if (window.badPath && cmd==="upload_clipboard_png") return window.badPath;
             if (window.hold && cmd==="upload_clipboard_png") await new Promise(r => window.releaseUpload = r);
           }
           return original(cmd,args);
@@ -50,9 +53,40 @@ module.exports = {
     await confirm.click();
     await dialog.waitFor({state:"detached"});
     const sent = await calls("send_keys");
-    ck.check("经典终端只插入安全路径，不带回车",sent.length===1 && sent[0].sid===sid && /^\/tmp\/tinyssh-[a-f0-9]{32}\.png$/.test(sent[0].keys));
+    ck.check("经典终端只插入安全路径，不带回车",sent.length===1 && sent[0].sid===sid && /^\/tmp\/tinyssh-[a-f0-9]{32}\/[a-f0-9]{32}\.png$/.test(sent[0].keys));
+    const rejectRemoval = (sid,path) => page.evaluate(async args=>{
+      try { await window.__demoInvoke("remove_clipboard_png",args); return false; }
+      catch { return true; }
+    }, {sid,path});
+    ck.check("其他会话无权撤回",await rejectRemoval("s-demo-0002", sent[0].keys));
+    await tab("s-demo-0002").click();
+    const beforeUndo=(await calls("remove_clipboard_png")).length;
     await page.getByText("删除远端图片",{exact:true}).click();
-    ck.eq("可删除刚上传的同一文件",(await calls("remove_clipboard_png"))[0].path,sent[0].keys);
+    ck.eq("切换主机后撤回仍绑定原会话",(await calls("remove_clipboard_png"))[beforeUndo].sid,sid);
+    await tab(sid).click();
+    ck.eq("可删除刚上传的同一文件",(await calls("remove_clipboard_png"))[beforeUndo].path,sent[0].keys);
+    await page.locator(".toast.ok").filter({hasText:"远端图片已删除"}).waitFor();
+    ck.check("已撤回的路径不可重用",await rejectRemoval(sid,sent[0].keys));
+    await page.evaluate(path => window.badPath=path+"\n",sent[0].keys);
+    await page.evaluate(() => window.__t_terms.get("s-demo-0001").focus());
+    await paste();
+    await confirm.click();
+    await dialog.waitFor({state:"detached"});
+    ck.eq("路径带换行时阻止插入",(await calls("send_keys")).length,1);
+    await page.evaluate(()=>{
+      delete window.badPath;
+      window.lostUpload=true;
+      window.__t_terms.get("s-demo-0001").focus();
+    });
+    await paste();
+    await confirm.click();
+    await dialog.waitFor({state:"detached"});
+    const notice=page.locator(".toast").filter({hasText:"/tmp/tinyssh-test"});
+    await notice.waitFor();
+    ck.check("上传超时保留原主机和待检查目录",(await notice.innerText()).includes("prod-1"));
+    ck.eq("上传中断不投递路径",(await calls("send_keys")).length,1);
+    await notice.locator(".toast-x").click();
+    await page.evaluate(()=>delete window.lostUpload);
     await id("console-mode-toggle").click();
     const input = id("stream-composer-input");
     await input.fill("inspect OLD --test");
@@ -60,16 +94,17 @@ module.exports = {
     await paste();
     await confirm.click();
     await dialog.waitFor({state:"detached"});
-    ck.check("仅替换草稿选区",/^inspect \/tmp\/tinyssh-[a-f0-9]{32}\.png --test$/.test(await input.inputValue()));
+    ck.check("仅替换草稿选区",/^inspect \/tmp\/tinyssh-[a-f0-9]{32}\/[a-f0-9]{32}\.png --test$/.test(await input.inputValue()));
     ck.eq("未提交草稿",(await calls("send_keys")).length,1);
     await input.focus();
     await paste();
+    const beforeBlur=(await calls("remove_clipboard_png")).length;
     await page.evaluate(()=>window.hold=true);
     await confirm.click();
     await page.waitForFunction(()=>window.releaseUpload);
     await page.evaluate(()=>{window.dispatchEvent(new Event("blur"));window.releaseUpload();});
     await dialog.waitFor({state:"detached"});
-    ck.eq("上传时切走则清除未用文件",(await calls("remove_clipboard_png")).length,2);
+    ck.eq("上传时切走则清除未用文件",(await calls("remove_clipboard_png")).length,beforeBlur+1);
     ck.eq("无额外按键",(await calls("send_keys")).length,1);
     await page.evaluate(()=>{
       window.hold=false;
@@ -84,7 +119,7 @@ module.exports = {
     await confirm.click();
     await dialog.waitFor({state:"detached"});
     const liveSent=await calls("send_keys");
-    ck.check("运行中交互只向原进程粘贴路径",liveSent.length===2 && /^\/tmp\/tinyssh-[a-f0-9]{32}\.png$/.test(liveSent[1].keys));
+    ck.check("运行中交互只向原进程粘贴路径",liveSent.length===2 && /^\/tmp\/tinyssh-[a-f0-9]{32}\/[a-f0-9]{32}\.png$/.test(liveSent[1].keys));
     await live.focus();
     await paste();
     await dialog.waitFor();

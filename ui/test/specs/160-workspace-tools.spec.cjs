@@ -110,6 +110,9 @@ module.exports={
     await id("archive-preview").waitFor();
     ck.check("导入前同时显示新增和冲突",(await id("archive-preview").innerText()).includes("prod-1")&&
       (await calls("connection_archive"))[0][4]==null);
+    const archiveText=await id("archive-preview").innerText();
+    ck.check("跳过项能核对同名和跳板原因",archiveText.includes("主机名称重复") && archiveText.includes("跳板未导入"));
+    ck.check("IPv6 端口与跳板和主机指纹分明",archiveText.includes("dev@[2001:db8::8]:2222 · ↗ edge · SHA256:target"));
     ck.check("确认导入前可核对密钥类型与指纹",(await id("archive-preview").innerText()).includes("ed25519 · SHA256:demo"));
     await id("archive-run").click();
     await id("archive-preview").waitFor({state:"detached"});

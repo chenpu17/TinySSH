@@ -195,9 +195,26 @@ pub trait ChannelHandle: Send + Sync {
         Err(crate::Error::InvalidInput("不支持文本编辑".into()))
     }
 
-    /// 经人类确认的桌面截图。实现必须排他创建、先检查权限再写入。
-    async fn upload_private_png(&self, _path: &str, _bytes: &[u8]) -> Result<()> {
+    /// 经人类确认的桌面截图。排他创建私有目录和文件，检查权限后写入，返回属主。
+    async fn upload_private_png(
+        &self,
+        _path: &str,
+        _bytes: &[u8],
+        _valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<u32> {
         Err(crate::Error::InvalidInput("该通路不支持图片上传".into()))
+    }
+
+    /// 仅删除上传时登记的图片和它的空目录，不递归删除。
+    async fn remove_private_png(
+        &self,
+        _path: &str,
+        _uid: u32,
+        _size: u64,
+        _digest: [u8; 32],
+        _valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<()> {
+        Err(crate::Error::InvalidInput("该通路不支持图片删除".into()))
     }
 
     /// #29 文件管理：建目录。**不递归**——父目录不存在即失败（不借建目录隐式造出

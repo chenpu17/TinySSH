@@ -514,16 +514,13 @@ fn r44_migrate_on_latest_is_noop() {
 }
 
 /// 2.0 升级兼容验证：含旧 1.x `agents`/`approvals` 数据的老库在 2.0 打开后零报错、主机与凭据完好。
-#[test]
-fn v2_upgrade_opens_legacy_db_with_agents_cleanly() {
+fn legacy_fixture(p: &Path) -> String {
     use base64::Engine;
     use chacha20poly1305::aead::{Aead, KeyInit, Payload};
     use chacha20poly1305::XChaCha20Poly1305;
 
     set_key();
-    let dir = tempfile::tempdir().unwrap();
-    let p = dir.path().join("legacy-upgrade.db");
-    build_at(&p, 1);
+    build_at(p, 1);
 
     // 按 v1.1.4 的密文格式独立构造，不能用当前 seal 自证向后兼容。
     let nonce = [3u8; 24];
@@ -540,7 +537,7 @@ fn v2_upgrade_opens_legacy_db_with_agents_cleanly() {
     let blob =
         base64::engine::general_purpose::STANDARD.encode([nonce.as_slice(), &ciphertext].concat());
     {
-        let db = Connection::open(&p).unwrap();
+        let db = Connection::open(p).unwrap();
         db.execute(
             "UPDATE identities SET secret_blob=?1 WHERE id='i-1'",
             [&blob],
@@ -549,6 +546,14 @@ fn v2_upgrade_opens_legacy_db_with_agents_cleanly() {
         db.execute("UPDATE hosts SET identity_id='i-1' WHERE id='h-ssh'", [])
             .unwrap();
     }
+    blob
+}
+
+#[test]
+fn v2_upgrade_opens_legacy_db_with_agents_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("legacy-upgrade.db");
+    let blob = legacy_fixture(&p);
     for _ in 0..2 {
         let v = tinyssh_vault::Vault::open(&p).unwrap();
         let hosts = v.list_hosts().unwrap();
@@ -562,4 +567,77 @@ fn v2_upgrade_opens_legacy_db_with_agents_cleanly() {
         );
         assert_eq!(scalar_i64(&p, "SELECT COUNT(*) FROM approvals"), 1);
     }
+}
+
+#[cfg(not(feature = "mobile"))]
+#[test]
+fn legacy_password_round_trip_through_beta_and_restore() {
+    use session_api::{AuthDraft, HostDraft};
+    use tinyssh_vault::{restore_from, Vault};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    for d in [".tinyssh", ".tinyssh-beta"] {
+        std::fs::create_dir(home.join(d)).unwrap();
+    }
+    let path = home.join(".tinyssh/tinyssh.db");
+    let beta_path = home.join(".tinyssh-beta/tinyssh.db");
+    let original = legacy_fixture(&path);
+    // 此场景使用真实的旧版密码关联，而非同时被 local 用作密钥的占位行。
+    Connection::open(&path).unwrap().execute_batch(
+        "UPDATE hosts SET id='local',identity_id=NULL WHERE id='h-local';
+         UPDATE identities SET label='pwd:h-ssh',kind='password',public_key=NULL,fingerprint=NULL WHERE id='i-1';"
+    ).unwrap();
+    let stable = Vault::open(&path).unwrap();
+    let beta = Vault::open(&beta_path).unwrap();
+    beta.sync_stable(&path).unwrap();
+    let verify = |v: &Vault, expected: &str| {
+        let hosts = v.list_hosts().unwrap();
+        let old = hosts.iter().find(|h| h.id == "h-ssh").unwrap();
+        assert!(v.host_secret(old).unwrap().1.as_str() == expected);
+        assert!(!hosts.iter().any(|h| h.id == "h-del"));
+    };
+    verify(&beta, "migration-fixture");
+    let changed = uuid::Uuid::new_v4().to_string();
+    beta.upsert_host(&HostDraft {
+        id: Some("h-ssh".into()),
+        name: "prod-web".into(),
+        address: "10.0.0.1".into(),
+        port: Some(2222),
+        username: "ops".into(),
+        tags: vec!["prod".into(), "web".into()],
+        auth: AuthDraft::Password {
+            password: changed.clone(),
+        },
+        jump_host_id: None,
+        charset: Default::default(),
+        shell_integration: None,
+        startup_command: None,
+    })
+    .unwrap();
+    assert!(stable.reconcile_beta(home, None, &[]).is_err());
+    drop(beta);
+    let plan = stable.reconcile_beta(home, None, &[]).unwrap();
+    assert_eq!(plan.items.len(), 2);
+    let chosen = plan.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+    let result = stable
+        .reconcile_beta(home, Some(&plan.token), &chosen)
+        .unwrap();
+    assert!(stable
+        .reconcile_beta(home, Some(&plan.token), &chosen)
+        .is_err());
+    assert!(stable
+        .reconcile_beta(home, None, &[])
+        .unwrap()
+        .items
+        .is_empty());
+    verify(&stable, &changed);
+    drop(stable);
+    restore_from(&path, &result.backup.unwrap()).unwrap();
+    verify(&Vault::open(&path).unwrap(), "migration-fixture");
+    assert_eq!(
+        scalar_text(&path, "SELECT secret_blob FROM identities WHERE id='i-1'"),
+        Some(original)
+    );
+    assert_eq!(scalar_i64(&path, "SELECT COUNT(*) FROM approvals"), 1);
+    verify(&Vault::open(&beta_path).unwrap(), &changed);
 }
