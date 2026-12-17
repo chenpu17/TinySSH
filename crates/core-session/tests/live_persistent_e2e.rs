@@ -19,8 +19,12 @@
 //!   cargo test -p core-session --test live_persistent_e2e -- --ignored --nocapture
 //! ```
 
+#[path = "support/gbk.rs"]
+mod gbk;
 #[path = "support/typing.rs"]
 mod typing;
+#[path = "support/upgrade.rs"]
+mod upgrade;
 #[path = "support/weak_link.rs"]
 mod weak_link;
 use core_session::SessionManager;
@@ -29,6 +33,13 @@ use session_api::*;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+// 1 × 1 PNG
+const TEST_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4, 0,
+    0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0, 1, 5, 1, 1,
+    39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
 
 fn env_req(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
@@ -54,6 +65,69 @@ async fn exec_fresh_str(m: &SessionManager, sid: &str, cmd: &str) -> String {
         .await
         .expect("exec_fresh failed");
     res.stdout
+}
+
+// Exercise the actual SFTP queue, not just cancellation of a mock writer.
+async fn cancel_and_retry(m: &SessionManager, sid: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("payload.bin");
+    let bytes = vec![0x5au8; 16 * 1024 * 1024];
+    std::fs::write(&local, &bytes).unwrap();
+    let base = format!("/tmp/tinyssh-transfer-{}", uuid::Uuid::new_v4().simple());
+    let dest = format!("{base}/nested/payload.bin");
+    exec_fresh_str(m, sid, &format!("mkdir -p {base}/nested")).await;
+    let first = m
+        .upload(&human(), sid.into(), &local, &dest, None)
+        .await
+        .unwrap();
+    let wait = async |id: &str, progress: bool| {
+        tokio::time::timeout(Duration::from_secs(90), async {
+            loop {
+                let row = m
+                    .list_transfers(&human())
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .find(|x| x.id == id)
+                    .unwrap();
+                if row.status.is_terminal() || (progress && row.bytes_done > 0) {
+                    return row;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("transfer timeout")
+    };
+    let partial = wait(&first.id, true).await;
+    assert_eq!(partial.status, TransferStatus::Running);
+    assert!(partial.bytes_done < bytes.len() as u64);
+    m.cancel_transfer(&human(), first.id.clone()).await.unwrap();
+    assert_eq!(
+        wait(&first.id, false).await.status,
+        TransferStatus::Cancelled
+    );
+    assert_eq!(
+        exec_fresh_str(m, sid, &format!("test ! -e {dest} && echo absent"))
+            .await
+            .trim(),
+        "absent"
+    );
+    let retry = m.retry_transfer(&human(), first.id.clone()).await.unwrap();
+    let done = wait(&retry.id, false).await;
+    assert_eq!(done.status, TransferStatus::Succeeded, "{:?}", done.error);
+    assert_eq!(done.retry_of, Some(first.id));
+    assert_eq!(done.bytes_done, bytes.len() as u64);
+    let digest = exec_fresh_str(m, sid, &format!("sha256sum {dest}")).await;
+    assert_eq!(
+        digest.split_whitespace().next().unwrap(),
+        format!("{:x}", Sha256::digest(&bytes))
+    );
+    exec_fresh_str(m, sid, &format!("rm {dest} && rmdir {base}/nested {base}")).await;
+    eprintln!(
+        "[SFTP] cancelled at {} bytes, verified 16 MiB retry",
+        partial.bytes_done
+    );
 }
 
 // 回放中的输出可能先于 REPLAY_END 到达。客户端此时仍应拒绝键入。
@@ -272,16 +346,7 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
          if [ -f \"$f\" ]; then sha256sum \"$f\"; else echo \"ABSENT $f\"; fi; done";
     let rc_before = exec_fresh_str(&m, &direct_sid, rc_hash_cmd).await;
 
-    // Clean any leftover tinyssh-sessiond / yes from a prior aborted test run so Phase B
-    // always exercises the freshly compiled binary.
-    let _ = exec_fresh_str(
-        &m,
-        &direct_sid,
-        "pkill -f '[F]LOOD_LINE_0123456789' 2>/dev/null || true; \
-         pkill -f '[t]inyssh-sessiond daemon' 2>/dev/null || true",
-    )
-    .await;
-
+    // 不终止其他终端或守护进程。自动化安装测试使用一次性容器。
     let probe_before = m
         .probe_persistent_host(&direct_sid)
         .await
@@ -353,6 +418,19 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
     )
     .unwrap();
 
+    if let Some(previous) = env_req("TINYSSH_CONTAINER_PREVIOUS") {
+        upgrade::run(
+            &m,
+            &direct_sid,
+            &host_id,
+            &manifest,
+            &sk,
+            &bin_bytes,
+            std::path::Path::new(&previous),
+        )
+        .await;
+        return;
+    }
     let install_t0 = Instant::now();
     let install_report = m
         .install_persistent_daemon(&direct_sid, Some(bundle_dir.path()))
@@ -406,6 +484,14 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
         "=== [Phase C] Opened 2 multiplexed persistent sessions ===\ns1={rep1:?}\ns2={rep2:?}"
     );
     assert_ne!(rep1.session_id, rep2.session_id);
+    if env_req("TINYSSH_CONTAINER_GBK").as_deref() == Some("1") {
+        assert_eq!(
+            env_req("TINYSSH_LIVE_ADDRESS").as_deref(),
+            Some("127.0.0.1")
+        );
+        assert!(env_req("TINYSSH_LIVE_DB").is_none());
+        gbk::run(&m, &host_id).await;
+    }
 
     if env_req("TINYSSH_LIVE_ADDRESS").as_deref() == Some("127.0.0.1")
         && env_req("TINYSSH_CONTAINER_SOAK_SECONDS").is_some()
@@ -435,6 +521,107 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
                 .unwrap();
             m.close_session(&human(), bench).await.unwrap();
         }
+        // Container-only fake CLI. Exercise real SSH, PTY, writer fencing and detached output.
+        {
+            use remote_protocol::messages::AgentStatus::*;
+            let (sid, report) = m
+                .open_persistent_session(&human(), &host_id, None, Some("alerts"))
+                .await
+                .unwrap();
+            let id = &report.session_id;
+            let epoch = &report.session_epoch;
+            let wait_phase = async |want| {
+                let mut last = None;
+                for _ in 0..60 {
+                    last = m
+                        .persistent_agents(&sid1)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .into_iter()
+                        .find(|r| &r.0 == id && &r.1 == epoch)
+                        .and_then(|r| r.3);
+                    if last == Some(want) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                panic!("expected {want:?}, saw {last:?}");
+            };
+            wait_phase(Ready).await;
+            let dir = exec_fresh_str(
+                &m,
+                &direct_sid,
+                r#"d=$(mktemp -d) && mkdir "$d/bin" && cp /bin/bash "$d/bin/codex" && cat >"$d/codex" <<'EOF'
+#!/bin/bash
+exec "${0%/*}/bin/codex" --norc "${0%/*}/fixture"
+EOF
+cat >"$d/fixture" <<'EOF'
+[ "$(tty)" = "$TINYSSH_HOOK_TTY" ] || exit 2
+printf '\033]777;TinySSH;1;codex;working\007'
+sleep 2
+printf '\033]777;TinySSH;1;codex;waiting\007'
+read -r answer
+[ "$answer" = ok ] || exit 3
+printf '\033]777;TinySSH;1;codex;done\007'
+read -r answer
+EOF
+chmod +x "$d/codex" && echo "$d""#,
+            )
+            .await;
+            let dir = dir.trim();
+            assert!(
+                dir.starts_with("/tmp/")
+                    && dir
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+            );
+            m.send_keys(&human(), sid.clone(), "export PATH=")
+                .await
+                .unwrap();
+            assert!(m
+                .launch_persistent_agent(&sid, id, epoch, "codex")
+                .await
+                .is_err());
+            m.send_keys(&human(), sid.clone(), &format!("{dir}:$PATH\r"))
+                .await
+                .unwrap();
+            wait_phase(Ready).await;
+            assert!(m
+                .launch_persistent_agent(&sid, id, "stale", "codex")
+                .await
+                .is_err());
+            assert!(m
+                .launch_persistent_agent(&sid, id, epoch, "other")
+                .await
+                .is_err());
+            m.launch_persistent_agent(&sid, id, epoch, "codex")
+                .await
+                .unwrap();
+            wait_phase(Working).await;
+            assert!(m
+                .launch_persistent_agent(&sid, id, epoch, "claude")
+                .await
+                .is_err());
+            m.close_session(&human(), sid).await.unwrap();
+            wait_phase(Waiting).await;
+            let (sid, _) = m
+                .open_persistent_session(&human(), &host_id, Some((id, epoch)), None)
+                .await
+                .unwrap();
+            wait_phase(Waiting).await;
+            m.send_keys(&human(), sid.clone(), "ok\r").await.unwrap();
+            wait_phase(Done).await;
+            m.send_keys(&human(), sid.clone(), "\r").await.unwrap();
+            wait_phase(Ready).await;
+            m.confirmed_termination(&sid, id, epoch, false)
+                .await
+                .unwrap();
+            m.close_session(&human(), sid).await.unwrap();
+            eprintln!(
+                "[agent] protected input, working, detached waiting, reattached, done, cleared"
+            );
+        }
         // 用真实前台进程模拟交互式工具。开关和接回均不能替换它的 PID 或内存。
         let (mut live, report) = m
             .open_persistent_session(&human(), &host_id, None, Some("retention"))
@@ -463,9 +650,15 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
         for tool in ["codex", "claude", "agy"] {
             let command = format!("d=$(mktemp -d) || exit; cp /bin/bash \"$d/{tool}\" && \"$d/{tool}\" --norc -c 'read -r v'; rm -f \"$d/{tool}\"; rmdir \"$d\"\r");
             m.send_keys(&human(), live.clone(), &command).await.unwrap();
-            let seen = |rows: Vec<(String, String, remote_protocol::messages::ForegroundAgent)>| {
-                rows.into_iter()
-                    .any(|(i, e, a)| &i == id && &e == epoch && a.as_str() == tool)
+            let seen = |rows: Vec<(
+                String,
+                String,
+                Option<remote_protocol::messages::ForegroundAgent>,
+                Option<remote_protocol::messages::AgentStatus>,
+            )>| {
+                rows.into_iter().any(|(i, e, a, _)| {
+                    &i == id && &e == epoch && a.is_some_and(|a| a.as_str() == tool)
+                })
             };
             for phase in ["start", "reattach", "exit"] {
                 if phase == "reattach" {
@@ -537,12 +730,6 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
         eprintln!(
             "[retention] same foreground PID and state after reattach, explicit end accepted"
         );
-        // 1 × 1 PNG
-        let png = [
-            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
-            8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15,
-            0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
-        ];
         for sid in [&direct_sid, &sid1] {
             assert!(m.upload_clipboard_png(sid, b"invalid").await.is_err());
             let txt = format!("/tmp/tinyssh-{}.txt", uuid::Uuid::new_v4());
@@ -594,11 +781,11 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
                 "640"
             );
             eprintln!("SFTP text edit and conflict OK");
-            let path = m.upload_clipboard_png(sid, &png).await.unwrap();
+            let path = m.upload_clipboard_png(sid, TEST_PNG).await.unwrap();
             assert!(m.remote_text(sid, &path, None).await.is_err());
             assert!(m.remove_clipboard_png(&sid2, &path).await.is_err());
             let meta = exec_fresh_str(&m, &direct_sid, &format!("stat -c '%a %s' {path}")).await;
-            assert_eq!(meta.trim(), format!("600 {}", png.len()));
+            assert_eq!(meta.trim(), format!("600 {}", TEST_PNG.len()));
             let dir = path.rsplit_once('/').unwrap().0;
             assert_eq!(
                 exec_fresh_str(&m, &direct_sid, &format!("stat -c %a {dir}"))
@@ -639,6 +826,18 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
                 &format!("test -f {path} && mv {path}.orig {path}"),
             )
             .await;
+            let changed = exec_fresh_str(&m, &direct_sid, &format!(
+                "mv {path} {path}.orig && cp -p {path}.orig {path} && printf X | dd of={path} bs=1 conv=notrunc 2>/dev/null && echo changed"
+            )).await;
+            assert_eq!(changed.trim(), "changed");
+            assert!(m.remove_clipboard_png(sid, &path).await.is_err());
+            let retained = exec_fresh_str(
+                &m,
+                &direct_sid,
+                &format!("test -f {path} && mv {path}.orig {path} && echo retained"),
+            )
+            .await;
+            assert_eq!(retained.trim(), "retained");
             m.remove_clipboard_png(sid, &path).await.unwrap();
             assert!(m.remove_clipboard_png(sid, &path).await.is_err());
             assert_eq!(
@@ -649,6 +848,9 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
             );
         }
         eprintln!("clipboard PNG direct + persistent permissions and ownership OK");
+        if weak {
+            cancel_and_retry(&m, &direct_sid).await;
+        }
     }
 
     // Wait for non-invasive OSC 133 shell prompt ready in sid1
@@ -891,13 +1093,99 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
     // 在清理前切断临时容器的所有 TCP 流。两个 PTY 都要保留原来的 shell，
     // 且必须收到断线期间的输出。分段拼接标记，防止把命令回显当结果。
     if weak {
+        // Only the isolated weak-link fixture runs this block. Hold a live
+        // edit revision and clipboard receipt across a real TCP disconnect.
+        let file = exec_fresh_str(&m, &direct_sid, "mktemp -d").await;
+        let file = file.trim();
+        assert!(
+            file.starts_with("/tmp/")
+                && file
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+        );
+        let edit_dir = file;
+        let filename = format!("{edit_dir}/original.txt");
+        let file = filename.as_str();
+        exec_fresh_str(&m, &direct_sid, &format!("printf baseline > {file}")).await;
+        let original = m.remote_text(&sid2, file, None).await.unwrap();
+        let png_path = m.upload_clipboard_png(&sid2, &TEST_PNG).await.unwrap();
         let sessions = [&sid1_gap, &sid2];
+        // 断网与半开连接共享时间轴。只记录测试角色和状态，避免记录用户数据。
+        let trace_start = Instant::now();
+        let roles = [sid1_gap.clone(), sid2.clone(), direct_sid.clone()];
+        let mut events = m.center.state_tx.subscribe();
+        let trace = tokio::spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                match events.recv().await {
+                    Ok(event) => {
+                        if let Some(i) = roles.iter().position(|id| id == &event.session_id) {
+                            eprintln!(
+                                "[link +{}ms] {} {:?} attempt={:?}",
+                                trace_start.elapsed().as_millis(),
+                                ["PTY0", "PTY1", "direct"][i],
+                                event.state,
+                                event.attempt,
+                            );
+                        }
+                    }
+                    Err(RecvError::Lagged(n)) => eprintln!("[link] missed {n} state events"),
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        });
         for (i, sid) in sessions.iter().enumerate() {
-            let cmd = format!("saved={i}; turns=$((turns+1)); printf 'ARMED_%s\\n' \"$saved\"; sleep 2; printf 'OFFLINE_%s\\n' \"$saved\"\r");
+            // Shell-local state and PID must both survive. The first marker is
+            // emitted before the cut, the numbered records entirely offline.
+            let cmd = format!("saved={i}; before=$$; turns=$((turns+1)); printf 'ARMED_%s\\n' \"$saved\"; sleep 2; for seq in 1 2 3 4; do printf 'TICK_%s_%s_END\\n' \"$saved\" \"$seq\"; done; printf 'OFFLINE_%s\\n' \"$saved\"\r");
             m.send_keys(&human(), (*sid).clone(), &cmd).await.unwrap();
             wait_screen_contains(&m, sid, &format!("ARMED_{i}"), Duration::from_secs(5)).await;
         }
-        cut.send(true).unwrap();
+        // Stop the TCP link only after a separate SSH channel has observed
+        // a partial SFTP staging file. Elapsed time alone is not evidence.
+        active.store(false, std::sync::atomic::Ordering::Release);
+        rtt.store(25, std::sync::atomic::Ordering::Release);
+        let local = tempfile::NamedTempFile::new().unwrap();
+        let body = "modified".repeat(65536);
+        std::fs::write(local.path(), &body).unwrap();
+        let watcher = format!(
+            r#"for i in $(seq 1 300); do
+            for f in {edit_dir}/.tinyssh-*; do
+                test -s "$f" || continue
+                stat -c %s "$f"; exit
+            done
+            sleep 0.02
+        done"#
+        );
+        let interrupt = async {
+            let progress = exec_fresh_str(&m, &direct_sid, &watcher).await;
+            let bytes = progress
+                .trim()
+                .parse::<usize>()
+                .expect("staging file not observed");
+            assert!((1..body.len()).contains(&bytes));
+            cut.send(true).unwrap();
+            eprintln!("[link +{}ms] cut", trace_start.elapsed().as_millis());
+            eprintln!(
+                "[CUT] interrupted SFTP write at {bytes} of {} bytes",
+                body.len()
+            );
+        };
+        let (outcome, ()) = tokio::join!(
+            m.remote_text(&sid2, file, Some((&original.revision, &body))),
+            interrupt
+        );
+        let error = outcome
+            .err()
+            .expect("interrupted staging must fail")
+            .to_string();
+        assert!(
+            error.contains(&format!("{edit_dir}/.tinyssh-")),
+            "missing staging path after network loss: {error}"
+        );
+        assert_eq!(std::fs::read_to_string(local.path()).unwrap(), body);
+        rtt.store(0, std::sync::atomic::Ordering::Release);
+        active.store(true, std::sync::atomic::Ordering::Release);
         tokio::time::sleep(Duration::from_millis(2300)).await;
         for (i, sid) in sessions.iter().enumerate() {
             let screen = m.read_screen(&human(), (*sid).clone()).await.unwrap();
@@ -915,11 +1203,24 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
         .is_err());
         let start = Instant::now();
         cut.send(false).unwrap();
+        eprintln!("[link +{}ms] restored", trace_start.elapsed().as_millis());
         for (i, sid) in sessions.iter().enumerate() {
-            wait_screen_contains(&m, sid, &format!("OFFLINE_{i}"), Duration::from_secs(20)).await;
+            let replay =
+                wait_screen_contains(&m, sid, &format!("OFFLINE_{i}"), Duration::from_secs(20))
+                    .await;
+            let mut offset = 0;
+            for seq in 1..=4 {
+                let marker = format!("TICK_{i}_{seq}_END");
+                assert_eq!(replay.text.matches(&marker).count(), 1);
+                offset += replay.text[offset..]
+                    .find(&marker)
+                    .expect("out of order replay")
+                    + marker.len();
+                assert!(!replay.text.contains(&format!("TICK_{}_{seq}_END", 1 - i)));
+            }
             wait_persistent_connected(&m, sid, start + Duration::from_secs(20)).await;
             let cmd =
-                "printf 'RECONNECTED_%s_%s_STALE_%s\\n' \"$saved\" \"$turns\" \"${stale:-0}\"\r";
+                "[ \"$before\" = \"$$\" ] && printf 'RECONNECTED_%s_%s_STALE_%s\\n' \"$saved\" \"$turns\" \"${stale:-0}\"\r";
             m.send_keys(&human(), (*sid).clone(), cmd).await.unwrap();
             wait_screen_contains(
                 &m,
@@ -935,11 +1236,52 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
         }
 
         confirm_direct_reconnect(&m, &direct_sid, "CUT").await;
+        assert!(m
+            .remote_text(&sid2, file, Some((&original.revision, "stale edit")))
+            .await
+            .is_err());
+        let refreshed = m.remote_text(&sid2, file, None).await.unwrap();
+        assert_eq!(refreshed.text, "baseline");
+        m.remote_text(&sid2, file, Some((&refreshed.revision, "fresh edit")))
+            .await
+            .unwrap();
+        assert_eq!(
+            m.remote_text(&sid2, file, None).await.unwrap().text,
+            "fresh edit"
+        );
+        assert!(m.remove_clipboard_png(&sid2, &png_path).await.is_err());
+        let directory = png_path.rsplit_once('/').unwrap().0;
+        assert_eq!(
+            exec_fresh_str(
+                &m,
+                &direct_sid,
+                &format!(
+                    "test -f {png_path} && echo retained; rm {file} {png_path}; rm -f {edit_dir}/.tinyssh-*; rmdir {directory} {edit_dir}"
+                )
+            )
+            .await
+            .trim(),
+            "retained"
+        );
+        eprintln!("[CUT] stale edit and image undo rejected; fresh revision accepted");
+
+        weak_link::repeated_cuts(
+            &m,
+            sessions.map(String::as_str),
+            &direct_sid,
+            &cut,
+            trace_start,
+        )
+        .await;
 
         // 单向静默故障：远端已执行命令，但客户端收不到 INPUT_RESULT。
         // 不主动断开 TCP，不手动接回，等待 SSH 保活自行检测故障。
         let start = Instant::now();
         lose_replies.store(true, std::sync::atomic::Ordering::Release);
+        eprintln!(
+            "[link +{}ms] drop replies",
+            trace_start.elapsed().as_millis()
+        );
         let unknown = tokio::time::timeout(
             Duration::from_secs(25),
             m.send_keys(
@@ -976,6 +1318,7 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
             start.elapsed().as_millis()
         );
         confirm_direct_reconnect(&m, &direct_sid, "SILENT").await;
+        trace.abort();
     }
 
     // Phase G: 优雅收尾清理远端测试会话 + 核对 ~/.bashrc / ~/.zshrc 零侵入
@@ -1092,6 +1435,12 @@ async fn g2_live_maxsessions_multiplex_and_real_tui_vim_htop() {
         t0.elapsed()
     );
 
+    if env_req("TINYSSH_LIVE_ADDRESS").as_deref() == Some("127.0.0.1")
+        && env_req("TINYSSH_CONTAINER_SOAK_SECONDS").is_some()
+    {
+        verify_parallel_reattach(&mgr, &host_id, &mut opened).await;
+    }
+
     // 2. Real `vim` TUI detach + Route B/A0 reattach test on session #0
     let (vim_sid, vim_rep) = opened[0].clone();
     let other = opened[1].0.clone();
@@ -1128,6 +1477,23 @@ async fn g2_live_maxsessions_multiplex_and_real_tui_vim_htop() {
         assert_eq!(&session_id, owner);
         start.push((id, port));
     }
+    // Same listener, different owner and destination. A failed bind must not
+    // remove either of the already running forwards.
+    let collision = mgr
+        .start_forward(
+            &human(),
+            other.clone(),
+            ForwardSpec::Local {
+                listen_addr: "127.0.0.1".into(),
+                listen_port: start[0].1,
+                target_host: "127.0.0.1".into(),
+                target_port: 443,
+            },
+        )
+        .await;
+    assert!(
+        matches!(collision,Err(Error::ForwardListenFailed{reason,..}) if reason.contains(&start[0].1.to_string()))
+    );
     assert!(mgr
         .stop_forward(&human(), other.clone(), start[0].0.clone())
         .await
@@ -1320,6 +1686,100 @@ async fn g2_live_maxsessions_multiplex_and_real_tui_vim_htop() {
     for (sid, _) in opened {
         let _ = mgr.close_session(&human(), sid).await;
     }
+}
+
+/// Each shell holds a unique in-memory marker. Construct the output from separate
+/// tokens so the PTY's echo of a command can never satisfy a screen assertion.
+async fn verify_parallel_reattach(
+    mgr: &SessionManager,
+    host: &str,
+    opened: &mut [(String, PersistentResumeReport)],
+) {
+    use futures::future::join_all;
+    let timeout = Duration::from_secs(8);
+    join_all(opened.iter().enumerate().map(|(i, (sid, _))| async move {
+        mgr.send_keys(
+            &human(),
+            sid.clone(),
+            &format!("slot={i}; printf 'BEFORE_%s_END\\n' \"$slot\"\r"),
+        )
+        .await
+        .unwrap();
+        wait_screen_contains(mgr, sid, &format!("BEFORE_{i}_END"), timeout).await;
+        mgr.close_session(&human(), sid.clone()).await.unwrap();
+    }))
+    .await;
+
+    let start = Instant::now();
+    join_all(
+        opened
+            .iter_mut()
+            .enumerate()
+            .map(|(i, (sid, report))| async move {
+                let (new_sid, resumed) = mgr
+                    .open_persistent_session(
+                        &human(),
+                        host,
+                        Some((&report.session_id, &report.session_epoch)),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resumed.session_id, report.session_id);
+                assert_eq!(resumed.session_epoch, report.session_epoch);
+                assert_eq!(resumed.quality, PersistentResumeQuality::ExactWarm);
+                assert!(mgr
+                    .send_keys(&human(), sid.clone(), "false\r")
+                    .await
+                    .is_err());
+                mgr.send_keys(
+                    &human(),
+                    new_sid.clone(),
+                    &format!("printf 'AFTER_%s_%s_END\\n' \"$slot\" {i}\r"),
+                )
+                .await
+                .unwrap();
+                wait_screen_contains(mgr, &new_sid, &format!("AFTER_{i}_{i}_END"), timeout).await;
+                *sid = new_sid;
+                *report = resumed;
+            }),
+    )
+    .await;
+    assert_eq!(mgr.ssh_pool.len(), 1);
+    eprintln!(
+        "[Mux] 12 isolated warm reattaches including writes in {:?}",
+        start.elapsed()
+    );
+
+    // Interrupt only the last PTY. All eleven other streams must still accept input.
+    let last = &opened.last().unwrap().0;
+    mgr.send_keys(
+        &human(),
+        last.clone(),
+        "printf 'WAIT_%s_END\\n' \"$slot\"; sleep 30\r",
+    )
+    .await
+    .unwrap();
+    wait_screen_contains(mgr, last, "WAIT_11_END", timeout).await;
+    mgr.send_keys(&human(), last.clone(), "\x03").await.unwrap();
+    join_all(opened.iter().enumerate().map(|(i, (sid, _))| async move {
+        mgr.send_keys(
+            &human(),
+            sid.clone(),
+            "printf 'ALIVE_%s_END\\n' \"$slot\"\r",
+        )
+        .await
+        .unwrap();
+        let screen = wait_screen_contains(mgr, sid, &format!("ALIVE_{i}_END"), timeout).await;
+        assert_eq!(screen.text.matches(&format!("ALIVE_{i}_END")).count(), 1);
+        for j in 0..12 {
+            if j != i {
+                assert!(!screen.text.contains(&format!("ALIVE_{j}_END")));
+            }
+        }
+    }))
+    .await;
+    eprintln!("[Mux] one interrupt, all 12 shells writable");
 }
 
 /// T20 只在一次性 Linux 容器中启用。保留另外 11 路，周期性验证同一 PTY 的接回。

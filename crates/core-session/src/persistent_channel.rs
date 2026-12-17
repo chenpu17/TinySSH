@@ -994,7 +994,7 @@ impl PersistentChannelHandle {
         let leader = ticket;
         let (combined, waiters) = leader.take()?;
         let result = self
-            .write_locked(&mut st, combined.as_deref().unwrap_or(bytes))
+            .write_locked(&mut st, combined.as_deref().unwrap_or(bytes), false)
             .await;
         if result.is_ok() {
             leader.success();
@@ -1007,7 +1007,7 @@ impl PersistentChannelHandle {
         result
     }
 
-    async fn write_locked(&self, st: &mut ActiveStream, data: &[u8]) -> Result<()> {
+    async fn write_locked(&self, st: &mut ActiveStream, data: &[u8], agent: bool) -> Result<()> {
         if st.control_epoch == 0 {
             // Try once to acquire writer lease before sending any input.
             let lease = self
@@ -1040,9 +1040,10 @@ impl PersistentChannelHandle {
         let max = PTY_CHUNK
             .min(limits.max_frame_payload as usize)
             .min(limits.max_input_inflight_bytes as usize);
-        if max == 0 || limits.max_input_inflight_frames == 0 {
+        if max == 0 || limits.max_input_inflight_frames == 0 || (agent && data.len() > max) {
             return Err(Error::Io("远端输入窗口不可用".into()));
         }
+        let before_launch = agent.then(|| st.inputs.clone());
         for (index, chunk) in data.chunks(max).enumerate() {
             // 大段粘贴已经写入前缀时，即使后续帧被明确拒绝，也不能建议重发整段。
             let failure = |reason: String| {
@@ -1068,12 +1069,15 @@ impl PersistentChannelHandle {
                 let gen_before = self.gap_resync_gen.load(Ordering::SeqCst);
                 match st
                     .client
-                    .send_input(
+                    .send_input_frame(
                         st.stream_id,
-                        st.attachment_id,
-                        st.control_epoch,
-                        input_id,
-                        chunk.to_vec(),
+                        remote_protocol::frame::InputPayload {
+                            attachment_id: st.attachment_id,
+                            control_epoch: st.control_epoch,
+                            input_id,
+                            data: chunk.to_vec(),
+                        },
+                        agent,
                     )
                     .await
                 {
@@ -1086,6 +1090,20 @@ impl PersistentChannelHandle {
                         }
                         st.inputs.on_result(&ok);
                         break ok;
+                    }
+                    Err(ClientError::Remote(ref e))
+                        if agent
+                            && (e.code == ErrorCode::StateBaselineRequired
+                                || (e.code == ErrorCode::OperationConflict
+                                    && e.detail == "agent prompt unavailable")) =>
+                    {
+                        // Both checks precede the remote input ledger. Never retry a launch.
+                        if let Some(previous) = before_launch {
+                            st.inputs = previous;
+                        }
+                        return Err(Error::InvalidInput(
+                            "请先回到空闲的 Bash 或 Zsh 提示符".into(),
+                        ));
                     }
                     Err(ClientError::Remote(ref e))
                         if e.code == ErrorCode::StateBaselineRequired
@@ -1370,10 +1388,11 @@ impl ChannelHandle for PersistentChannelHandle {
         path: &str,
         uid: u32,
         size: u64,
+        digest: [u8; 32],
         valid: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<()> {
         self.require_ssh()?
-            .remove_private_png(path, uid, size, valid)
+            .remove_private_png(path, uid, size, digest, valid)
             .await
     }
 
@@ -1404,6 +1423,28 @@ impl ChannelHandle for PersistentChannelHandle {
                     .as_ref()
                     .is_some_and(|task| task.is_finished())
         })
+    }
+
+    async fn launch_persistent_agent(&self, data: &[u8]) -> Result<()> {
+        let mut st = self
+            .stream
+            .try_lock()
+            .map_err(|_| Error::InvalidInput("终端正忙，请稍后再试".into()))?;
+        if st.control_epoch == 0 || !self.alive.load(Ordering::SeqCst) {
+            return Err(Error::InvalidInput("请先接回可写会话".into()));
+        }
+        if !st
+            .client
+            .hello_ok()
+            .caps
+            .iter()
+            .any(|c| c == remote_protocol::messages::CAP_AGENT_STATUS_V1)
+        {
+            return Err(Error::Unsupported(
+                "请先更新远端助手并在任务结束后重启助手".into(),
+            ));
+        }
+        self.write_locked(&mut st, data, true).await
     }
 
     async fn verify_persistent_writer(&self) -> Result<()> {

@@ -37,8 +37,12 @@ export function BetaMigration({ refresh }: { refresh: () => void }) {
     } finally { setBusy(false); }
   }
   const items = preview?.items ?? [];
-  const missing = (id: string) => !selected.includes(id);
-  const incomplete = items.some(i => selected.includes(i.id) && i.requires.some(missing));
+  const byId = new Map(items.map(item => [item.id, item]));
+  const chosen = new Set(selected);
+  const missing = (id: string) => !chosen.has(id);
+  const needsHost = (item: BetaPreview["items"][number]) =>
+    item.password_for.length > 0 && item.password_for.every(missing);
+  const incomplete = items.some(i => chosen.has(i.id) && (i.requires.some(missing) || needsHost(i)));
   const deletes = items.filter(i => selected.includes(i.id) && i.action === "delete").length;
   return <section className="set-card beta-migration" data-testid="beta-migration">
     <h4>{t("从 Beta 导入")}</h4>
@@ -46,18 +50,22 @@ export function BetaMigration({ refresh }: { refresh: () => void }) {
     {preview && <div className="bm-list">
       {items.map(i => <label key={i.id} className="bm-row">
         <input type="checkbox" data-testid={"beta-" + i.id} disabled={busy || i.blocked}
-          checked={selected.includes(i.id)} onChange={e => setSelected(e.target.checked ?
+          checked={chosen.has(i.id)} onChange={e => setSelected(e.target.checked ?
             [...selected, i.id] : selected.filter(id => id !== i.id))}/>
         <span>
           <strong className={i.action === "delete" ? "err" : ""}>
             {i.action === "delete" ? t("删除") : i.action === "update" ? t("更新") : t("新增")}
+            {i.credential_changed && !i.blocked ? t(" · 登录凭据有变更") : ""}
             {i.conflict && !i.blocked ? t(" · 冲突，请核对") : ""}
           </strong>
           <bdi>Beta · {i.label}</bdi>
           {i.current && <bdi className="dim">{t("正式版")} · {i.current}</bdi>}
+          {!i.blocked && needsHost(i) && <span className="dim">
+            {t("密码需随关联主机导入，请至少勾选一台")}
+          </span>}
           {i.blocked ? <span className="err">{t("指纹、凭据或依赖不兼容，保留正式版")}</span>
             : i.requires.filter(missing).map(id =>
-              <span className="dim" key={id}>{t("需同时勾选 {0}", items.find(x => x.id === id)?.label ?? id)}</span>)}
+              <span className="dim" key={id}>{t("需同时勾选 {0}", byId.get(id)?.label ?? id)}</span>)}
         </span>
       </label>)}
     </div>}

@@ -37,3 +37,25 @@ test("missing data, gaps, duplicate samples and unexpected restore counters fail
     assert.throws(()=>report(log.replace(from,to),0));
   }
 });
+
+import { interrupts } from "./interrupt-report.mjs";
+test("T22 separates bounded bursts and rejects incomplete or mixed batches", () => {
+  const batch = [log, '    sha256: "' + 'b'.repeat(64) + '",',
+    "[T22] 1 Mbps per direction, added RTT 100 ms",
+    ...Array.from({length:13}, (_,i) =>
+      (i === 12 ? "[T22] bounded burst: 320 KiB before PTY newline conversion\n" : "") +
+      "=== [Phase F] round=" + i + " ctrl_ack_ms=150 next_ack_ms=250 visible_ms=" + (300+i) + " ===")
+  ].join("\n");
+  const run = log => ({ log, status: 0 });
+  const stats = interrupts([run(batch)]);
+  assert.equal(stats.continuousMs.n, 12);
+  assert.equal(stats.continuousMs.p99, 311);
+  assert.equal(stats.burstMs.max, 312);
+  assert.throws(() => interrupts([{ log: batch, status: 101 }]));
+  for (const invalid of [batch, batch.replace("320 KiB", "32 KiB"),
+    batch.replace("1 Mbps", "10 Mbps"), batch + '\n    sha256: "' + 'a'.repeat(64) + '",',
+    batch.replace("round=6","round=7"), batch.replace("visible_ms=305", "visible_ms=2000"),
+    batch.replace("aarch64","x86_64"), batch.replace('b'.repeat(64),'c'.repeat(64)), batch.slice(0,-1)]) {
+    assert.throws(() => interrupts([run(batch),run(invalid)]));
+  }
+});

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Optional upgrade matrix: bash scripts/ci/linux-ssh-smoke.sh aarch64 "" /path/to/trusted-older-helper
 # Disposable local SSH target. No host mounts, saved hosts or existing credentials.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -18,6 +19,19 @@ case "${2:-}" in
   *) echo 'Expected probe, 10m, 40m, 24h or 168h' >&2; exit 2 ;;
 esac
 export TINYSSH_CONTAINER_SOAK_SECONDS="$seconds"
+unset TINYSSH_CONTAINER_PREVIOUS
+if [[ -n ${3:-} ]]; then
+  [[ $seconds == 0 && -f $3 ]] || { echo "Expected empty duration and a trusted previous helper" >&2; exit 2; }
+  export TINYSSH_CONTAINER_PREVIOUS=$3
+fi
+# Repeated TCP cuts require the disposable weak-link fixture, after the SFTP cut.
+if [[ -n ${TINYSSH_CONTAINER_EXTRA_CUTS:-} ]]; then
+  if [[ ${TINYSSH_CONTAINER_WEAK_LINK:-} != 1 || -n ${TINYSSH_CONTAINER_PREVIOUS:-} ||
+        ! $TINYSSH_CONTAINER_EXTRA_CUTS =~ ^([1-9]|1[0-9]|20)$ ]]; then
+    echo "Expected TINYSSH_CONTAINER_WEAK_LINK=1 and 1–20 extra cuts, without an upgrade fixture" >&2
+    exit 2
+  fi
+fi
 if ((seconds > 0)); then
   echo "[T20] sha=$(git rev-parse HEAD) target=$target seconds=$seconds"
   if [[ -n $(git status --porcelain) ]]; then
@@ -53,7 +67,10 @@ cargo test --locked -j 4 -p core-session --test live_persistent_e2e --no-run
 ssh-keygen -q -t ed25519 -N '' -C smoke -f "$tmp/id"
 container=$(docker run -d --init --platform "linux/$platform" -p 127.0.0.1::22 \
   -e "TEST_KEY=$(<"$tmp/id.pub")" "$image" timeout "$((seconds + 900))" sh -ec '
-    apk add --no-cache openssh-server bash vim htop procps coreutils
+    # 允许预装完整工具的离线镜像，避免每轮都依赖软件源在线。
+    if ! apk info -e openssh-server bash vim htop procps coreutils >/dev/null; then
+      apk add --no-cache openssh-server bash vim htop procps coreutils
+    fi
     adduser -D -s /bin/bash tester
     passwd -d tester
     mkdir -p /run/sshd /home/tester/.ssh
@@ -77,9 +94,29 @@ for ((i=0;i<240;i++)); do
 done
 if ((i == 240)); then docker logs "$container"; exit 1; fi
 [[ $(docker exec "$container" uname -m) == "$1" ]]
+if [[ -n ${TINYSSH_CONTAINER_PREVIOUS:-} ]]; then
+  # The old binary must come from a trusted local build, never a remote download.
+  docker cp "$TINYSSH_CONTAINER_PREVIOUS" "$container:/tmp/previous-sessiond"
+  docker exec "$container" sh -ec '
+    cd /home/tester
+    mkdir -p .tinyssh/sessiond/previous
+    mv /tmp/previous-sessiond .tinyssh/sessiond/previous/tinyssh-sessiond
+    chmod 700 .tinyssh/sessiond/previous/tinyssh-sessiond
+    ln -s previous .tinyssh/sessiond/current
+    chown -R tester:tester .tinyssh
+  '
+fi
 # The second case depends on the helper installed by the first.
 for test in g2_live_linux_server_persistent_session_full_matrix g2_live_maxsessions_multiplex_and_real_tui_vim_htop; do
   cargo test --locked -j 4 -p core-session --test live_persistent_e2e -- "$test" --exact --ignored --nocapture 2>&1 | tee "$tmp/test.log"
   grep -q '1 passed; 0 failed' "$tmp/test.log"
   if grep -q '^skip:' "$tmp/test.log"; then exit 1; fi
+  if [[ $test == g2_live_linux_server_persistent_session_full_matrix && -n ${TINYSSH_CONTAINER_EXTRA_CUTS:-} ]]; then
+    grep -Fq "[repeat] cycle=$TINYSSH_CONTAINER_EXTRA_CUTS both_ptys_ms=" "$tmp/test.log"
+    grep -Fq "[CUT_$TINYSSH_CONTAINER_EXTRA_CUTS] direct SSH reconfirmed" "$tmp/test.log"
+  fi
+  if [[ -n ${TINYSSH_CONTAINER_PREVIOUS:-} ]]; then
+    grep -Fq '[G13] valid daemon=' "$tmp/test.log"
+    break
+  fi
 done

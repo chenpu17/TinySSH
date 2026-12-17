@@ -119,6 +119,7 @@ pub(super) async fn remove(
     path: &str,
     uid: u32,
     size: u64,
+    digest: [u8; 32],
     valid: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<()> {
     let dir = parent(path)?;
@@ -129,6 +130,51 @@ pub(super) async fn remove(
     }
     let f = sftp_step(s.lstat(path), io).await?.attrs;
     if private_owner(&f, false)? != uid || f.size != Some(size) || !valid() {
+        return Err(unsafe_path());
+    }
+    // 文件名、属主、权限和大小相同也可能是后来替换的文件。
+    // 仅显式撤回时流式核对，不缓存远端内容，不跟随异常长度。
+    let handle = sftp_step(s.open(path, OpenFlags::READ, FileAttributes::empty()), io)
+        .await?
+        .handle;
+    let verify = async {
+        use sha2::{Digest, Sha256};
+        let before = sftp_step(s.fstat(&handle), io).await?.attrs;
+        if private_owner(&before, false)? != uid
+            || before.size != Some(size)
+            || size > 8 * 1024 * 1024
+        {
+            return Err(unsafe_path());
+        }
+        let mut hash = Sha256::new();
+        let mut offset = 0;
+        while offset < size {
+            if !valid() {
+                return Err(unsafe_path());
+            }
+            let len = (size - offset).min(32768) as u32;
+            let bytes = sftp_step(s.read(&handle, offset, len), io).await?.data;
+            if bytes.is_empty() || bytes.len() > len as usize {
+                return Err(unsafe_path());
+            }
+            offset += bytes.len() as u64;
+            hash.update(&bytes);
+        }
+        if <[u8; 32]>::from(hash.finalize()) != digest {
+            return Err(unsafe_path());
+        }
+        Ok(())
+    }
+    .await;
+    sftp_step(s.close(handle), io).await?;
+    verify?;
+    let final_dir = sftp_step(s.lstat(dir), io).await?.attrs;
+    let final_file = sftp_step(s.lstat(path), io).await?.attrs;
+    if private_owner(&final_dir, true)? != uid
+        || private_owner(&final_file, false)? != uid
+        || final_file.size != Some(size)
+        || !valid()
+    {
         return Err(unsafe_path());
     }
     sftp_step(s.remove(path), io).await?;

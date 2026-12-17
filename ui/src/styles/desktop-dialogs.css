@@ -109,8 +109,17 @@ body:has(.pi-overlay) .toast-stack .toast.ok:not(:has(.toast-act)) { visibility:
 @media (max-height: 680px) and (min-width: 760px) {
   .desktop-workspace .pi-card .pi-retention { padding: 8px 10px; margin-bottom: 8px; }
   .desktop-workspace .pi-card .pi-policy { margin-bottom: 6px; }
+  .desktop-workspace .pi-card .pi-agent { margin-bottom: 8px; gap: 3px; }
+  .desktop-workspace .pi-card .pi-note:last-child { margin-bottom: 0; }
+  .desktop-workspace .pi-card .pi-row { padding-block: 5px; }
   .desktop-workspace .pi-card .pi-create {
     display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 12px;
   }
   .desktop-workspace .pi-card .pi-note { margin-block: 5px 8px; }
 }
+
+/* Keep the selected tool by the confirmation action when the directory scrolls. */
+.desktop-workspace .pi-card .pi-new { flex:none; margin-top:8px; }
+.desktop-workspace .pi-card .pi-new .pi-create { margin:0; }
+.desktop-workspace .pi-card .pi-agent-hint { margin-top:6px; }
+.desktop-workspace .pi-new select { min-height:36px; }

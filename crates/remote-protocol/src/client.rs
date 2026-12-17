@@ -206,6 +206,7 @@ impl BridgeClient {
         let mut caps: Vec<String> = REQUIRED_CAPS.iter().map(|s| s.to_string()).collect();
         caps.push(CAP_REMOTE_SCREEN_V1.to_string());
         caps.push(CAP_FOREGROUND_AGENT_V1.to_string());
+        caps.push(CAP_AGENT_STATUS_V1.to_string());
         caps.push(CAP_DAEMON_VERSION_V1.to_string());
 
         client.hello_ok = match tokio::time::timeout_at(
@@ -462,18 +463,30 @@ impl BridgeClient {
         input_id: u64,
         data: Vec<u8>,
     ) -> Result<InputResult, ClientError> {
-        match self
-            .request(
-                stream_id,
-                Message::Input(InputPayload {
-                    attachment_id,
-                    control_epoch,
-                    input_id,
-                    data,
-                }),
-            )
-            .await?
-        {
+        self.send_input_frame(
+            stream_id,
+            InputPayload {
+                attachment_id,
+                control_epoch,
+                input_id,
+                data,
+            },
+            false,
+        )
+        .await
+    }
+    pub async fn send_input_frame(
+        &self,
+        stream_id: u32,
+        input: InputPayload,
+        agent: bool,
+    ) -> Result<InputResult, ClientError> {
+        let msg = if agent {
+            Message::AgentInput(input)
+        } else {
+            Message::Input(input)
+        };
+        match self.request(stream_id, msg).await? {
             Message::InputResult(r) => Ok(r),
             other => Err(ClientError::UnexpectedResponse(other.kind().as_str())),
         }

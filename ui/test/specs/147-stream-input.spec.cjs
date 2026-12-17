@@ -64,6 +64,17 @@ module.exports = {
     await cdp.send("Input.imeSetComposition", { text:"", selectionStart:0, selectionEnd:0 });
     ck.eq("取消组字不发送", (await take()).length, 0);
     await cdp.detach();
+    // 模拟失焦后才收到旧输入法提交回调，不能让内容进入当前提示符。
+    const live = bar.locator("textarea");
+    await live.evaluate(el => {
+      el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles:true }));
+      el.value = "uncommitted";
+      el.blur();
+      el.focus();
+      el.dispatchEvent(new CompositionEvent("compositionend", { bubbles:true, data:"失效候选" }));
+    });
+    ck.eq("重新聚焦后丢弃旧候选词", (await take()).length, 0);
+    ck.eq("失焦不保留组字明文", await live.inputValue(), "");
     await page.keyboard.insertText("🌍");
     ck.eq("非键盘文本输入不丢失", JSON.stringify(await take()), JSON.stringify([[sid,"🌍"]]));
     ck.check("运行条不保留输入内容", await bar.evaluate(el => !el.querySelector("textarea")?.value &&

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { AlertTool, PromptState } from "../workspace/foreground-agents";
 import { useDialogFocus, friendlyError } from "../app-data";
 import { invoke } from "../adapter/bridge";
 import type { DaemonUsage, RemoteDaemonProbe, RemoteSessionRef, SessionInfo } from "../adapter/wire";
@@ -32,7 +33,9 @@ export interface PersistentInstallCardProps {
   retentionBusy: boolean;
   onRetention: (target: SessionInfo, keep: boolean) => void;
   onManage: (enabled: boolean) => void;
-  onAuthorize: (name: string, manageNew: boolean) => void;
+  promptState?: PromptState;
+  onLaunch: (target: SessionInfo, tool: AlertTool) => void;
+  onAuthorize: (name: string, manageNew: boolean, tool?: AlertTool) => void;
   hostId: string;
   preferPersistent: boolean;
   setPreferred: (checked: boolean) => void;
@@ -61,11 +64,16 @@ export function PersistentInstallCard({
   onBundleDirChange,
   onPickBundleDir,
   busy = false,
-  target, managed, retentionBusy, onRetention, onManage, onAuthorize, hostId, preferPersistent, setPreferred, sessions, onAttach, onTerminate,
+  target, promptState, onLaunch, managed, retentionBusy, onRetention, onManage, onAuthorize, hostId, preferPersistent, setPreferred, sessions, onAttach, onTerminate,
   onDecline, activeSid, onDetach,
 }: PersistentInstallCardProps) {
   const ref = useRef<HTMLDivElement>(null);
   useDialogFocus(true, ref);
+  const [tool, setTool] = useState<AlertTool | "">("");
+  const [supportsAlerts, setSupportsAlerts] = useState<boolean>();
+  const legacy = promptState === "legacy" || supportsAlerts === false;
+  const canLaunch = target?.state === "Connected" && activeSid === target.id && !target.persistent_read_only && promptState === "ready";
+  const alertHint = t("仅本次启动启用状态提醒，不改配置文件。请在工具内核对信任提示。");
   const [name, setName] = useState("");
   const [manageOnInstall, setManageOnInstall] = useState(true);
   const [revision, setRevision] = useState(0);
@@ -90,8 +98,9 @@ export function PersistentInstallCard({
     setFailure("");
     setUsage(undefined);
     setRunning(undefined);
-    invoke("list_remote_sessions", { hostId }).then(([version, rows]) => {
+    invoke("list_remote_sessions", { hostId }).then(([version, rows, alerts]) => {
       if (!active) return;
+      setSupportsAlerts(alerts);
       setRunning(version);
       setRemote(rows);
       // Listing can start an idle daemon. Sample only after it returns, once per refresh.
@@ -128,6 +137,20 @@ export function PersistentInstallCard({
           </div> : <p className="pi-note" data-testid="direct-retention-info">
             {t("当前是普通 SSH。新建会话不会接管这里正在运行的程序，请保留原标签。")}
           </p>}
+          {target?.persistent && <div className="pi-agent" data-testid="persistent-launch">
+            {legacy ? <small>{t("带提醒启动需要新版助手，请在任务结束后更新并重启助手")}</small> :
+              <>
+                <div className="pi-agent-row">
+                  <strong>{t("在当前标签带提醒启动")}</strong>
+                  {(["codex","claude"] as const).map(id => <button type="button" key={id} className="ghost"
+                    data-testid={"launch-" + id} disabled={busy || !canLaunch} onClick={() => onLaunch(target,id)}>
+                    <SessionSymbol name={agentLabel(id)!} />{agentLabel(id)}
+                  </button>)}
+                </div>
+                <small>{target.persistent_read_only ? t("请先接回可写会话") : canLaunch ? alertHint : t("请先回到空闲的 Bash 或 Zsh 提示符")}</small>
+              </>}
+          </div>}
+          {legacy && !target?.persistent && <p className="pi-note">{t("带提醒启动需要新版助手，请在任务结束后更新并重启助手")}</p>}
           {installed && <div className="pi-policy" role="radiogroup" aria-label={t("新标签默认方式")}>
             <span>{t("新标签默认方式")}</span>
             <div>
@@ -263,11 +286,6 @@ export function PersistentInstallCard({
               )}
             </div>
           )}
-          <label className="pi-create">
-            {t("新建持久会话")}
-            <input value={name} disabled={busy} placeholder={hostName} maxLength={64} data-testid="persistent-name"
-              onChange={e => setName(e.currentTarget.value)} />
-          </label>
           {!installed && <label className="pi-default">
             <input type="checkbox" data-testid="managed-default" disabled={busy} checked={manageOnInstall}
               onChange={e=>setManageOnInstall(e.target.checked)}/>
@@ -279,6 +297,22 @@ export function PersistentInstallCard({
             </div>
           )}
         </div>
+        <div className="pi-new">
+          <label className="pi-create">
+            {t("新建持久会话")}
+            <input value={name} disabled={busy} placeholder={hostName} maxLength={64} data-testid="persistent-name"
+              onChange={e => setName(e.currentTarget.value)} />
+          </label>
+          {!legacy && <label className="pi-create">{t("启动方式")}
+            <select data-testid="persistent-tool" value={tool} disabled={busy}
+              onChange={e => setTool(e.target.value as AlertTool | "")}>
+              <option value="">{t("仅打开终端")}</option>
+              <option value="codex">Codex · {t("带提醒启动")}</option>
+              <option value="claude">Claude Code · {t("带提醒启动")}</option>
+            </select>
+          </label>}
+        </div>
+        {!legacy && tool && <small className="pi-agent-hint">{alertHint}</small>}
         <div className="pi-actions">
           <button type="button" className="ghost" disabled={busy} onClick={onDecline}>
             {installed ? t("关闭") : t("暂不安装（继续普通 SSH）")}
@@ -287,7 +321,7 @@ export function PersistentInstallCard({
             type="button"
             className="sc-send-btn"
             disabled={busy || !canProceed}
-            onClick={() => onAuthorize(name.trim() || hostName, installed ? managed : manageOnInstall)}
+            onClick={() => onAuthorize(name.trim() || hostName, installed ? managed : manageOnInstall, legacy ? undefined : tool || undefined)}
           >
             {busy
               ? (statusMessage || t("正在校验并启用…"))

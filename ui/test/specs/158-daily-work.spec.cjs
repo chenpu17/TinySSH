@@ -15,6 +15,8 @@ module.exports = {
           if (["upload_clipboard_png","remove_clipboard_png","send_keys"].includes(cmd)) {
             window.calls.push({cmd,...args});
             if (cmd==="send_keys") return;
+            if (window.lostUpload && cmd==="upload_clipboard_png")
+              throw {kind:"io", message:"timeout，临时目录清理未确认，请检查 /tmp/tinyssh-test"};
             if (window.badPath && cmd==="upload_clipboard_png") return window.badPath;
             if (window.hold && cmd==="upload_clipboard_png") await new Promise(r => window.releaseUpload = r);
           }
@@ -57,8 +59,11 @@ module.exports = {
       catch { return true; }
     }, {sid,path});
     ck.check("其他会话无权撤回",await rejectRemoval("s-demo-0002", sent[0].keys));
+    await tab("s-demo-0002").click();
     const beforeUndo=(await calls("remove_clipboard_png")).length;
     await page.getByText("删除远端图片",{exact:true}).click();
+    ck.eq("切换主机后撤回仍绑定原会话",(await calls("remove_clipboard_png"))[beforeUndo].sid,sid);
+    await tab(sid).click();
     ck.eq("可删除刚上传的同一文件",(await calls("remove_clipboard_png"))[beforeUndo].path,sent[0].keys);
     await page.locator(".toast.ok").filter({hasText:"远端图片已删除"}).waitFor();
     ck.check("已撤回的路径不可重用",await rejectRemoval(sid,sent[0].keys));
@@ -68,7 +73,20 @@ module.exports = {
     await confirm.click();
     await dialog.waitFor({state:"detached"});
     ck.eq("路径带换行时阻止插入",(await calls("send_keys")).length,1);
-    await page.evaluate(()=>delete window.badPath);
+    await page.evaluate(()=>{
+      delete window.badPath;
+      window.lostUpload=true;
+      window.__t_terms.get("s-demo-0001").focus();
+    });
+    await paste();
+    await confirm.click();
+    await dialog.waitFor({state:"detached"});
+    const notice=page.locator(".toast").filter({hasText:"/tmp/tinyssh-test"});
+    await notice.waitFor();
+    ck.check("上传超时保留原主机和待检查目录",(await notice.innerText()).includes("prod-1"));
+    ck.eq("上传中断不投递路径",(await calls("send_keys")).length,1);
+    await notice.locator(".toast-x").click();
+    await page.evaluate(()=>delete window.lostUpload);
     await id("console-mode-toggle").click();
     const input = id("stream-composer-input");
     await input.fill("inspect OLD --test");

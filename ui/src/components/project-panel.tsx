@@ -79,6 +79,8 @@ export function ProjectPanel({host, git, projects, selected, folder, scope, cwd,
   const rebind = !!edit?.links?.length && (edit.scope !== scope || edit.path !== path);
   const action: ProjectAction = resume && choice?.tool === "claude" ? "claude_resume" :
     resume && choice?.tool === "codex" ? "codex_resume" : choice?.tool;
+  const withStatus = choice?.tool === "claude" ? (resume ? "claude_resume_status" : "claude_status")
+    : choice?.tool === "codex" ? (resume ? "codex_resume_status" : "codex_status") : undefined;
   const visible = projects.filter(p => (p.name + " " + p.path).toLowerCase().includes(filter.toLowerCase()));
   const review = !!gitTarget && gitTarget === git?.sid && sameHost;
   const selection = useRef<Project | undefined>(undefined);
@@ -185,6 +187,9 @@ export function ProjectPanel({host, git, projects, selected, folder, scope, cwd,
               {git && sameHost && <button className="ghost" data-testid="project-git-open"
                 title={t("仅在信任的仓库中打开。通过当前连接运行 Git。")}
                 onClick={()=>setGitTarget(git.sid)}>{t("Git 变更")}</button>}
+              {withStatus && <button className="ghost" data-testid="project-launch-status" disabled={blocked}
+                title={t("仅本次启动启用状态提醒，不改配置文件。请在工具内核对信任提示。")}
+                onClick={() => launch(choice,withStatus)}>{t("带提醒启动")}</button>}
               <button className="sc-send-btn" data-testid="project-launch" disabled={blocked}
               onClick={() => launch(choice,action)}>{existing.length || tasks.length ? t("另开终端") : t("在新终端打开")}</button></footer>
           </>}

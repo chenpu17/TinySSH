@@ -370,7 +370,16 @@ impl SessionManager {
     pub async fn persistent_agents(
         &self,
         sid: &str,
-    ) -> Result<Option<Vec<(String, String, remote_protocol::messages::ForegroundAgent)>>> {
+    ) -> Result<
+        Option<
+            Vec<(
+                String,
+                String,
+                Option<remote_protocol::messages::ForegroundAgent>,
+                Option<remote_protocol::messages::AgentStatus>,
+            )>,
+        >,
+    > {
         let h = self.get(sid)?;
         if !h.channel.is_persistent() {
             return Ok(None);
@@ -393,12 +402,13 @@ impl SessionManager {
         Ok(Some(
             list.entries
                 .into_iter()
-                .filter_map(|entry| {
-                    Some((
+                .map(|entry| {
+                    (
                         entry.session_id.to_hex(),
                         entry.session_epoch.to_hex(),
-                        entry.foreground_agent?,
-                    ))
+                        entry.foreground_agent,
+                        entry.agent_status,
+                    )
                 })
                 .collect(),
         ))
@@ -420,6 +430,15 @@ impl SessionManager {
         ctx: &Actor,
         host_id: &str,
     ) -> Result<(Option<String>, Vec<RemoteSessionRef>)> {
+        let (version, rows, _) = self.remote_directory_capabilities(ctx, host_id).await?;
+        Ok((version, rows))
+    }
+
+    pub async fn remote_directory_capabilities(
+        &self,
+        ctx: &Actor,
+        host_id: &str,
+    ) -> Result<(Option<String>, Vec<RemoteSessionRef>, bool)> {
         let (host, key, ssh, _) = self.persistent_transport(ctx, host_id).await?;
         let client = self
             .persistent
@@ -464,7 +483,11 @@ impl SessionManager {
                 last_cursor_byte: 0,
             })
             .collect();
-        Ok((version, rows))
+        let alerts = hello
+            .caps
+            .iter()
+            .any(|c| c == remote_protocol::messages::CAP_AGENT_STATUS_V1);
+        Ok((version, rows, alerts))
     }
 
     fn attached_session(
@@ -485,6 +508,34 @@ impl SessionManager {
             return Err(Error::SessionNotFound);
         }
         Ok(handle)
+    }
+
+    pub async fn launch_persistent_agent(
+        &self,
+        sid: &str,
+        remote_id: &str,
+        epoch: &str,
+        tool: &str,
+    ) -> Result<()> {
+        let claude = match tool {
+            "codex" => false,
+            "claude" => true,
+            _ => return Err(Error::InvalidInput("不支持此工具".into())),
+        };
+        let h = self.attached_session(sid, remote_id, epoch)?;
+        let mut last = h.last_human_input.lock().await;
+        if *h.state.lock().await != SessionState::Connected
+            || h.channel.persistent_read_only()
+            || h.transfer_epoch.load(std::sync::atomic::Ordering::SeqCst) != 0
+        {
+            return Err(Error::InvalidInput("请先接回可写会话".into()));
+        }
+        let command = remote_protocol::agent::persistent_command(claude);
+        h.channel
+            .launch_persistent_agent(command.as_bytes())
+            .await?;
+        *last = Some(std::time::Instant::now());
+        Ok(())
     }
 
     /// 保留方式仅决定本客户端如何处理下一次显式关闭。绝不向 PTY 写入控制字符。
@@ -738,6 +789,8 @@ impl SessionManager {
                 "仅 SSH 会话支持部署远端持久会话助手".into(),
             ));
         }
+        // 同一平台共享发布序号，串行部署以免两次授权安装交错后倒退。
+        let _install = self.helper_install.lock().await;
         let probe = crate::installer::probe_remote_daemon(h.channel.as_ref()).await?;
         if !probe.supported && bundle_dir.is_none() {
             return Err(Error::InvalidInput(probe.detail.unwrap_or_else(|| {
@@ -752,14 +805,15 @@ impl SessionManager {
             "v2.persistent.min_release_seq.{}.{}",
             probe.target_os, probe.target_arch
         );
-        let min_release_seq = self
-            .center
-            .vault
-            .get_setting(&seq_key)
-            .ok()
-            .flatten()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .unwrap_or(1);
+        let min_release_seq = match self.center.vault.get_setting(&seq_key)? {
+            None => 1,
+            Some(saved) => saved
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| Error::Storage("助手发布序号无效，已停止安装".into()))?,
+        };
 
         let verifier = crate::installer::default_verified_key_root()?;
         let bundle = crate::installer::acquire_daemon_bundle(
@@ -784,10 +838,14 @@ impl SessionManager {
 
         // 单调推进本地防降级水位（仅在远端校验并原子提交成功后更新）
         let next_seq = min_release_seq.max(bundle.release_seq);
-        let _ = self
-            .center
+        self.center
             .vault
-            .set_setting(&seq_key, &next_seq.to_string());
+            .set_setting(&seq_key, &next_seq.to_string())
+            .map_err(|e| {
+                Error::Storage(format!(
+                    "远端助手已安装，但本机保存发布序号失败，请重新检查版本。{e}"
+                ))
+            })?;
 
         Ok(report)
     }

@@ -37,7 +37,9 @@ export function safeProjectPath(path: string) {
 
 export function projectCommand(action: ProjectAction) {
   return { shell: "", codex: "codex", claude: "claude", agy: "agy",
-    codex_resume: "codex resume", claude_resume: "claude --resume" }[action];
+    codex_resume: "codex resume", claude_resume: "claude --resume",
+    codex_status: "codex", claude_status: "claude",
+    codex_resume_status: "codex resume", claude_resume_status: "claude --resume" }[action];
 }
 
 function identity(h: Route[number]) {

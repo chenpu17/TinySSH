@@ -123,6 +123,7 @@ pub struct SessionManager {
     target_locks: StdMutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
     /// 十轮：重启恢复登记的远端 temp（上传任务恢复期无通道可清）——(任务, 连续失败次数)。
     pending_remote_temps: StdMutex<HashMap<SessionId, Vec<(TransferTask, u8)>>>,
+    helper_install: tokio::sync::Mutex<()>,
     persistent_opening: StdMutex<std::collections::HashSet<(String, String, String)>>,
     persistent_refs_lock: StdMutex<()>,
     /// tmux 视图认领临界区。
@@ -207,6 +208,7 @@ impl SessionManager {
             transfers: StdMutex::new(HashMap::new()),
             target_locks: StdMutex::new(HashMap::new()),
             pending_remote_temps: StdMutex::new(HashMap::new()),
+            helper_install: tokio::sync::Mutex::new(()),
             persistent_opening: StdMutex::new(std::collections::HashSet::new()),
             persistent_refs_lock: StdMutex::new(()),
             tmux_claims: StdMutex::new(()),

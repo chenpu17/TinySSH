@@ -1960,9 +1960,10 @@ impl ChannelHandle for SshChannel {
         path: &str,
         uid: u32,
         size: u64,
+        digest: [u8; 32],
         valid: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<()> {
-        clipboard::remove(self, path, uid, size, valid).await
+        clipboard::remove(self, path, uid, size, digest, valid).await
     }
 
     /// C6/R34：远端文件删除（temp 清理；不存在=幂等 Ok）。

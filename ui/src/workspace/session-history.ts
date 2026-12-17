@@ -19,7 +19,7 @@ export function agentLabel(tool?: string) {
   return tool && Object.hasOwn(agents, tool) ? agents[tool as Agent] : undefined;
 }
 
-type Running = { name: string; project?: string; start?: string; hooks?: boolean };
+type Running = { name: string; project?: string; start?: string; hooks?: boolean; phase?: HookStatus | "working" };
 type HookStatus = "waiting" | "done";
 type Command = { started: number; timer?: number; agent?: Running; tool?: Agent; notified?: boolean; hook?: HookStatus; events?: number[] };
 export type ActiveAgents = ReadonlyMap<string, Running>;
@@ -97,6 +97,18 @@ export function useSessionHistory(current?: SessionInfo) {
   }, [currentKey, update]);
   // 运行状态只属于本次连接。每次启动用独立标记，丢弃退出或重连后才返回的旧块。
   const [activeAgents, setAgents] = useState<ActiveAgents>(new Map());
+  // 只有用户在项目启动页明确选择本次提醒，才允许自动开启。远端回显不能授权。
+  const pendingHooks = useRef(new Map<string, { prefix: string; tool: "claude" | "codex" }>());
+  const armProjectHooks = useCallback((sid: string, path: string, tool: "claude" | "codex") => {
+    const prefix = "builtin cd -- '" + path + String.raw`' && builtin printf '\033]7;file://localhost%s\007' "$PWD"`;
+    const token = {prefix, tool};
+    pendingHooks.current.set(sid, token);
+    const cancel = () => {
+      if (pendingHooks.current.get(sid) === token) pendingHooks.current.delete(sid);
+    };
+    window.setTimeout(cancel, 15000);
+    return cancel;
+  }, []);
   const commands = useRef(new Map<string, Command>());
   const [notices, setNotices] = useState<ReadonlyMap<string, AgentNotice>>(new Map());
   const [completed, setCompleted] = useState<ReadonlySet<string>>(new Set());
@@ -140,13 +152,15 @@ export function useSessionHistory(current?: SessionInfo) {
   const toggleHooks = useCallback((sid: string, start: string) => {
     const command = commands.current.get(sid);
     if (!command?.agent || command.agent.start !== start) return;
-    const next = { ...command.agent, hooks: !command.agent.hooks };
+    const next = { ...command.agent, hooks: !command.agent.hooks, phase: undefined };
+    if (command.agent.phase) clearNotice(sid);
+    command.notified = false;
     command.agent = next;
     command.hook = undefined;
     command.events = [];
     setAgents(prev => new Map(prev).set(sid, next));
-  }, []);
-  const hookNotice = useCallback((sid: string, data: string): AgentNotice | undefined => {
+  }, [clearNotice]);
+  const hookNotice = useCallback((sid: string, data: string, background: boolean): AgentNotice | undefined => {
     // OSC 是不可信提示，不接收远端标题、标识、正文或命令。只接受固定协议。
     if (data.length > 48) return;
     const command = commands.current.get(sid);
@@ -154,20 +168,33 @@ export function useSessionHistory(current?: SessionInfo) {
     const prefix = "TinySSH;1;" + command.tool + ";";
     if (!data.startsWith(prefix)) return;
     const kind = data.slice(prefix.length);
-    if ((kind !== "waiting" && kind !== "done") || kind === command.hook) return;
-    const now = performance.now();
-    const recent = (command.events ?? []).filter(time => now - time < 10000);
-    if (recent.length >= 4) return;
-    command.events = [...recent, now];
+    if (kind !== "waiting" && kind !== "done" && kind !== "working") return;
+    // 未读提醒和工具的实际报告分开。看过标签不表示用户已回答。
+    if (command.agent.phase !== kind) {
+      const now = performance.now();
+      const recent = (command.events ?? []).filter(time => now - time < 10000);
+      if (recent.length >= 4) return;
+      command.events = [...recent, now];
+      const next = { ...command.agent, phase: kind } satisfies Running;
+      command.agent = next;
+      command.hook = undefined;
+      command.notified = false;
+      setAgents(prev => new Map(prev).set(sid, next));
+      if (!background || kind === "working") clearNotice(sid);
+    }
+    if (!background || kind === "working" || kind === command.hook) return;
     command.hook = kind;
     command.notified = true;
     const notice: AgentNotice = { ...command.agent, kind };
     setNotices(prev => new Map(prev).set(sid, notice));
     return notice;
-  }, []);
+  }, [clearNotice]);
   const endCommand = useCallback((sid: string, reason: "reset" | "prompt" | number = "reset") => {
     // D 之后通常紧跟 A，不能让提示符把刚到的后台退出提醒抹掉。
-    if (reason === "reset") clearNotice(sid);
+    if (reason === "reset") {
+      pendingHooks.current.delete(sid);
+      clearNotice(sid);
+    }
     const command = commands.current.get(sid);
     if (!command) return;
     commands.current.delete(sid);
@@ -192,6 +219,7 @@ export function useSessionHistory(current?: SessionInfo) {
   }, [clearNotice]);
   const beginCommand = useCallback((session: SessionInfo, valid: () => boolean) => {
     const sid = session.id;
+    const armed = pendingHooks.current.get(sid);
     endCommand(sid);
     const token: Command = { started: performance.now() };
     commands.current.set(sid, token);
@@ -203,7 +231,9 @@ export function useSessionHistory(current?: SessionInfo) {
       try {
         const block = (await invoke("read_blocks", { sid, limit: 1 })).at(-1);
         if (!current() || block?.source !== "human" || !block.start || block.end || block.exit_code != null) return;
-        const tool = commandTool(block.command);
+        const hooks = !!armed && block.command.trim().startsWith(armed.prefix) &&
+          block.command.includes(' && TINYSSH_HOOK_TTY="$(command tty)" command ' + armed.tool + ' ');
+        const tool = hooks ? armed.tool : commandTool(block.command);
         if (!tool) return;
         const key = keyOf(session);
         if (key) update(key, { tool });
@@ -211,8 +241,9 @@ export function useSessionHistory(current?: SessionInfo) {
           const name = agents[tool as Agent];
           const start = block.start;
           token.tool = tool as Agent;
-          token.agent = { name, start };
-          setAgents(prev => new Map(prev).set(sid, { name, start }));
+          const agent = { name, start, hooks };
+          token.agent = agent;
+          setAgents(prev => new Map(prev).set(sid, agent));
           const project = projectName(await invoke("session_cwd", { sid }));
           if (!project || !current()) return;
           const next = { ...token.agent, project };
@@ -224,7 +255,7 @@ export function useSessionHistory(current?: SessionInfo) {
   }, [endCommand, update]);
   const forget = useCallback((row: RemoteSessionRef) => update(remoteKey(row), null), [update]);
   return {
-    history, activeAgents, notices, completed, signalAgent, toggleHooks, hookNotice, beginCommand, endCommand, forget,
+    history, activeAgents, notices, completed, armProjectHooks, signalAgent, toggleHooks, hookNotice, beginCommand, endCommand, forget,
     rename(session: SessionInfo | undefined, alias: string) {
       const key = keyOf(session);
       if (key) update(key, { alias: alias || undefined });

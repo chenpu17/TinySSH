@@ -1,11 +1,19 @@
 import { useState } from "react";
-import { invoke, inTauri } from "../adapter/bridge";
+import { invoke, inTauri, type ArchivePreview } from "../adapter/bridge";
 import { friendlyError } from "../app-data";
 import { t } from "../i18n";
 import { isMobilePlatform } from "../platform";
 
 type Mode = "backup" | "import" | "config";
-type Plan = { path: string; token: string; hosts: string[]; skipped: string[]; credentials?: string[]; keys: number };
+type Plan = ArchivePreview & { path: string };
+const skipReason = {
+  host_id: "同一主机已存在或已删除",
+  credential: "凭据有冲突或未包含在备份中",
+  missing_key: "未关联私钥",
+  name: "主机名称重复",
+  endpoint: "地址、端口和用户名重复",
+  jump: "跳板未导入或跳板链无效",
+} as const satisfies Record<ArchivePreview["skipped"][number]["reason"], string>;
 
 export function ConnectionArchive({ refresh }: { refresh: () => void }) {
   const [mode, setMode] = useState<Mode>("backup");
@@ -54,7 +62,9 @@ export function ConnectionArchive({ refresh }: { refresh: () => void }) {
         {plan.credentials?.map((key,i) => <div key={"cred-"+i} className="mono"><bdi>{key}</bdi></div>)}
         {plan.hosts.map((h,i) => <div key={"host-"+i}><bdi>{h}</bdi></div>)}
         <strong>{t("跳过冲突或依赖缺失的主机（{0}）", plan.skipped.length)}</strong>
-        {plan.skipped.map((h,i) => <div key={"skip-"+i} className="dim"><bdi>{h}</bdi></div>)}
+        {plan.skipped.map(({host, reason},i) => <div key={"skip-"+i}>
+          <bdi>{host}</bdi> <span className="dim">· {t(skipReason[reason])}</span>
+        </div>)}
       </div>}
       <div className="row">
         <button data-testid="archive-run" disabled={busy || (mode !== "config" && pass.trim().length < 12) ||

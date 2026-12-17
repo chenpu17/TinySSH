@@ -153,6 +153,7 @@ fn golden_all_35_message_kinds_roundtrip_and_stream_fragmentation() {
             Message::Sessions(Sessions {
                 entries: vec![SessionEntry {
                     foreground_agent: None,
+                    agent_status: None,
                     session_id: id1,
                     session_epoch: id2,
                     name: "prod-shell".into(),

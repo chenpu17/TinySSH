@@ -34,10 +34,12 @@ if (workspace && process.env.TINYSSH_LIVE_BUNDLE_DIR) {
   if (!process.env.TINYSSH_SESSIOND_TRUSTED_KEYS) throw Error("Missing test bundle public key");
 }
 let lastCheck = "initialization";
+let launchedAt;
 const server = createServer((req, res) => {
   const path = req.url;
   if (path.startsWith("/step/" + token + "/")) {
     lastCheck = decodeURIComponent(path.split("/").at(-1)).slice(0,80);
+    if (process.env.TINYSSH_SMOKE_TRACE) console.log(Date.now()-launchedAt,lastCheck);
     return res.end("ok");
   }
   if (path === "/tick") {
@@ -166,6 +168,7 @@ case "$2" in "$TMPDIR"/tinyssh-edit-*/document.txt) ;; *) exit 2 ;; esac
 `, {mode:0o700});
   }
   const exe = platform === "win32" ? "tinyssh-app.exe" : "tinyssh-app";
+  launchedAt = Date.now();
   child = spawn(join(env.CARGO_TARGET_DIR || join(root, "target"), "debug", exe), [], {
     cwd: root, env, stdio: "inherit",
   });
@@ -409,9 +412,23 @@ async function probe(token, platform, fixture, probeWorkspace, localStream, offl
       });
       // 后台窗口不抢焦点，同目录新会话仍可能保留在后台。明确切到测试标签。
       const second = (await invoke("list_sessions")).find(s=>s.id!==sid).id;
+      const restoreTestWindow = async () => {
+        for (const action of ["unminimize", "show", "set_focus"]) {
+          await window.__TAURI_INTERNALS__.invoke("plugin:window|" + action, {label:"main"});
+        }
+      };
+      await restoreTestWindow();
+      await check("local tab rendered", () => find('.tab[data-sid="' + second + '"]'));
       find('.tab[data-sid="' + second + '"]').click();
-      await window.__TAURI_INTERNALS__.invoke("plugin:window|set_focus", {label:"main"});
-      await check("test window foreground", () => document.hasFocus() && find(".tab-active")?.dataset.sid===second);
+      await check("test window foreground", () => {
+        report.foreground = { visible: !document.hidden, focused: document.hasFocus(),
+          selected: find(".tab-active")?.dataset.sid===second };
+        if (!report.foregroundReported) {
+          report.foregroundReported = true;
+          void fetch("/step/" + token + "/" + encodeURIComponent(JSON.stringify(report.foreground)), {cache:"no-store"});
+        }
+        return Object.values(report.foreground).every(Boolean);
+      });
       await check("new tab cwd", () => find(".st-path-label")?.textContent.includes("demo-project"));
       find(".session-toolbar .st-more").click();
       await check("project entry", () => test("tools-projects"));

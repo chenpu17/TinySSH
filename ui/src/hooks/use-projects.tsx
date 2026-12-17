@@ -12,6 +12,7 @@ import { sameLink, type ProjectLink } from "../workspace/projects";
 import type { PushToast } from "./use-forwards";
 
 interface Options {
+  armProjectHooks: (sid: string, path: string, tool: "claude" | "codex") => () => void;
   host?: Host;
   refs: RemoteSessionRef[];
   resume: (ref: RemoteSessionRef) => void;
@@ -157,9 +158,11 @@ export function useProjects(props: Options) {
           const cap = await invoke("shell_capability", { sid: target }).catch(() => null);
           if (!foreground()) return stopped();
           if (cap?.integration_present && cap.prompt_ready) {
+            const cancel = action.endsWith("_status") && (project.tool === "claude" || project.tool === "codex")
+              ? props.armProjectHooks(target, project.path, project.tool) : undefined;
             try {
               await invoke("launch_workspace_project", { sid: target, project: { path: project.path, action, route } });
-            } catch (e) { toast("err", friendlyError(e)); }
+            } catch (e) { cancel?.(); toast("err", friendlyError(e)); }
             return;
           }
           await new Promise(resolve => setTimeout(resolve, 250));

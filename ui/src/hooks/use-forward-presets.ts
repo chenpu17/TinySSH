@@ -51,8 +51,9 @@ export function useForwardPresets(sid:string|null, sessions:SessionInfo[],hosts:
   toast:PushToast, refresh:()=>Promise<unknown>){
   const [list,setList]=useState<Preset[]>();
   const [busy,setBusy]=useState(false);
-  const seen=useRef(new Set<string>());
-  const active=useRef(new Set<string>());
+  // 同一标签重连会沿用 sid。区分连接，防止旧的异步检查替新连接启动监听。
+  const seen=useRef(new Map<string,symbol>());
+  const active=useRef(new Map<string,Promise<void>>());
   const saved=useRef(list);saved.current=list;
   const scope=(s:SessionInfo)=>{
     const h=hosts.find(h=>h.id===s.host_id), e=endpoints.get(s.id);
@@ -82,12 +83,22 @@ export function useForwardPresets(sid:string|null, sessions:SessionInfo[],hosts:
   };
   const start=async(s:SessionInfo,p:Preset,auto=false)=>{
     const id=signature(p);
-    if(active.current.has(id))return;
-    active.current.add(id);
+    const connection=seen.current.get(s.id);
+    if(!connection)return;
+    const stillCurrent=()=>seen.current.get(s.id)===connection;
+    // 同一预设串行检查，前一个请求可能已经在后端创建了监听。
+    while(active.current.has(id)){
+      if(!auto)return;
+      await active.current.get(id);
+      if(!stillCurrent())return;
+    }
+    let finish!:()=>void;
+    active.current.set(id,new Promise<void>(resolve=>{finish=resolve;}));
     try {
       const same=currentSessions.current.filter(other=>scopeRef.current(other)===p.host);
       for(const other of same){
         const rows=await invoke("list_forwards",{sid:other.id});
+        if(!stillCurrent())return;
         if(rows.some(r=>r.state!=="Failed"&&describe(r.spec)===describe(p.spec))){
           if(!auto)toast("info",t("此预设已在同一主机运行"));return;
         }
@@ -97,18 +108,19 @@ export function useForwardPresets(sid:string|null, sessions:SessionInfo[],hosts:
       const fid=await invoke("start_forward",{sid:s.id,spec:p.spec});
       const started=(await invoke("list_forwards",{sid:s.id})).find(r=>r.id===fid);
       if(!started||started.state==="Failed")throw Error(started?.error||t("监听失败"));
-      toast("ok",s.host_name+" · "+describe(p.spec));
-    }catch(e){toast("err",s.host_name+" · "+describe(p.spec)+" · "+friendlyError(e)+" · "+t("请检查端口占用或更换监听端口"));}
-    finally{active.current.delete(id);void refresh();}
+      if(stillCurrent())toast("ok",s.host_name+" · "+describe(p.spec));
+    }catch(e){if(stillCurrent())toast("err",s.host_name+" · "+describe(p.spec)+" · "+friendlyError(e)+" · "+t("请检查端口占用或更换监听端口"));}
+    finally{active.current.delete(id);finish();void refresh();}
   };
   useEffect(()=>{
     if(!list)return;
-    const live=new Set(sessions.map(s=>s.id));
-    for(const id of seen.current)if(!live.has(id))seen.current.delete(id);
+    // Degraded 可能只是链路抖动，不能借此重新打开用户手动停止的转发。
+    const live=new Set(sessions.filter(s=>s.state==="Connected" || s.state==="Degraded").map(s=>s.id));
+    for(const id of seen.current.keys())if(!live.has(id))seen.current.delete(id);
     for(const s of sessions){
       const k=scope(s);
       if(!k || seen.current.has(s.id))continue;
-      seen.current.add(s.id);
+      seen.current.set(s.id,Symbol());
       for(const p of list)if(p.auto && p.host===k)void start(s,p,true);
     }
   },[sessions,hosts,endpoints,list]);

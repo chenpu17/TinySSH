@@ -262,6 +262,7 @@ pub(crate) struct ClipboardReceipt {
     pub generation: u64,
     pub uid: u32,
     pub size: u64,
+    pub digest: [u8; 32],
     pub issued: Instant,
 }
 

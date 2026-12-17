@@ -136,6 +136,7 @@ impl Editor {
         )
         .await?
         .handle;
+        let mut rename_sent = false;
         let result = async {
             let info = sftp_step(s.fstat(&h), io).await?.attrs;
             if info.uid != before.uid
@@ -185,6 +186,7 @@ impl Editor {
             if !valid() {
                 return Err(recover());
             }
+            rename_sent = true;
             let packet = sftp_step(s.extended(RENAME, payload), io)
                 .await
                 .map_err(|_| recover())?;
@@ -202,8 +204,14 @@ impl Editor {
             Ok(staged)
         }
         .await;
-        if result.is_err() {
-            let _ = sftp_step(s.remove(&temp), io).await;
+        // 发起替换后暂存路径可能已被复用，保留原件核对提示，不再按路径清理。
+        if let Err(error) = result {
+            if !rename_sent && sftp_step(s.remove(&temp), io).await.is_err() {
+                return Err(Error::Io(format!(
+                    "{error}，无法确认远端暂存文件已清理，请检查 {temp}"
+                )));
+            }
+            return Err(error);
         }
         result
     }

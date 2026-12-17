@@ -38,7 +38,7 @@
   user-select: text; -webkit-user-select: text;
 }
 .project-panel p { margin: 0; }
-.project-panel footer { justify-content: flex-end; margin-top: auto; }
+.project-panel footer { justify-content: flex-end; margin-top: auto; flex-wrap: wrap; }
 .project-panel footer button, .project-panel .project-switch { min-height: 34px; }
 .project-panel .project-switch { justify-content: space-between; }
 .project-panel .project-switch span { color: var(--accent-text); white-space: nowrap; }

@@ -40,15 +40,21 @@ pub fn render_text<T: EventListener>(term: &Term<T>) -> String {
         let mut row = String::with_capacity(cols);
         for col in 0..cols {
             let cell = &grid[line][Column(col)];
-            if cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+            if cell
+                .flags
+                .intersects(Flags::LEADING_WIDE_CHAR_SPACER | Flags::WIDE_CHAR_SPACER)
+            {
                 continue;
             }
             row.push(cell.c);
+            if let Some(marks) = cell.zerowidth() {
+                row.extend(marks.iter().copied());
+            }
         }
         // WRAPLINE：该行尾列有此 flag 表示逻辑行未结束
         let wrapped = grid[line][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
-        let trimmed = row.trim_end();
-        out.push_str(trimmed);
+        // 折行中间的空格可能是真实输入，只裁剪逻辑行末的网格填充。
+        out.push_str(if wrapped { &row } else { row.trim_end() });
         if !wrapped {
             out.push('\n');
         }
@@ -74,10 +80,16 @@ pub fn render_screen_only<T: EventListener>(term: &Term<T>) -> String {
         let mut row = String::with_capacity(cols);
         for col in 0..cols {
             let cell = &grid[line][Column(col)];
-            if cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+            if cell
+                .flags
+                .intersects(Flags::LEADING_WIDE_CHAR_SPACER | Flags::WIDE_CHAR_SPACER)
+            {
                 continue;
             }
             row.push(cell.c);
+            if let Some(marks) = cell.zerowidth() {
+                row.extend(marks.iter().copied());
+            }
         }
         out.push_str(row.trim_end());
         out.push('\n');
@@ -93,4 +105,25 @@ pub fn cursor_pos<T: EventListener>(term: &Term<T>) -> (u16, u16) {
     let row = (p.line.0).clamp(0, term.grid().screen_lines() as i32 - 1) as u16;
     let col = p.column.0 as u16;
     (row, col)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Screen, ScreenConfig};
+    #[test]
+    fn plain_snapshots_preserve_cluster_text_and_real_spaces() {
+        let mut screen = Screen::new(ScreenConfig {
+            cols: 10,
+            rows: 5,
+            scrollback: 10,
+            lossless_cap: 4096,
+        });
+        screen.feed("中文 文e\u{301}!\r\n".as_bytes());
+        assert!(screen.snapshot_text().starts_with("中文 文e\u{301}!\n"));
+        assert!(screen.screen_only_text().starts_with("中文 文e\u{301}!\n"));
+        screen.feed("123456789 中文\r\n123456789中文".as_bytes());
+        assert!(screen
+            .snapshot_text()
+            .contains("123456789 中文\n123456789中文"));
+    }
 }

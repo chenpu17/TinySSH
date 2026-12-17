@@ -16,9 +16,17 @@ export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in
 /** Windows 隐藏窗口在前端主题状态就绪后显示；main 与 App 共用，防字符串漂移。 */
 export const APP_READY_EVENT = "tinyssh:app-ready";
 
+export interface ArchivePreview {
+  hosts: string[];
+  skipped: { host: string; reason: "host_id" | "credential" | "missing_key" | "name" | "endpoint" | "jump" }[];
+  credentials: string[];
+  keys: number;
+  token: string;
+}
+
 export interface BetaPreview {
   items: { id: string; label: string; current: string | null; action: "add" | "update" | "delete";
-    conflict: boolean; blocked: boolean; requires: string[] }[];
+    conflict: boolean; blocked: boolean; requires: string[]; password_for: string[]; credential_changed: boolean }[];
   token: string;
   backup: string | null;
 }
@@ -170,6 +178,7 @@ interface CmdArgs {
   answer_auth_prompt: { id: string; answer: string };
   persistent_daemon_usage: { sid: wire.SessionId };
   persistent_agents: { sid: string };
+  launch_persistent_agent: { sid: string; remoteId: string; epoch: string; tool: "codex" | "claude" };
   list_remote_sessions: { hostId: wire.HostId };
   set_session_retention: { sid: wire.SessionId; remoteId: string; epoch: string; keepRunning: boolean };
   terminate_attached_session: { sid: wire.SessionId; remoteId: string; epoch: string; onlyTemporary?: boolean };
@@ -195,7 +204,7 @@ interface CmdArgs {
 interface CmdRet {
   note_terminal: void;
   remote_editor: { editable?: boolean; text?: string; local?: string; token?: string; kept?: boolean; saved?: boolean; pending?: boolean };
-  connection_archive: { hosts: string[]; skipped: string[]; credentials?: string[]; keys: number; token: string } | null;
+  connection_archive: ArchivePreview | null;
   list_hosts: wire.Host[];
   upsert_host: wire.HostId;
   delete_host: void;
@@ -309,8 +318,9 @@ interface CmdRet {
   pending_auth_prompts: wire.PendingAuthPrompt[];
   answer_auth_prompt: void;
   persistent_daemon_usage: wire.DaemonUsage | null;
-  persistent_agents: [string,string,string][] | null;
-  list_remote_sessions: [runningVersion: string | null, sessions: wire.RemoteSessionRef[]];
+  persistent_agents: [string, string, string | null, ("ready" | "busy" | "working" | "waiting" | "done" | null)?][] | null;
+  launch_persistent_agent: void;
+  list_remote_sessions: [runningVersion: string | null, sessions: wire.RemoteSessionRef[], alerts?: boolean];
   set_session_retention: void;
   terminate_attached_session: void;
   list_persistent_refs: wire.RemoteSessionRef[];

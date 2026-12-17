@@ -1,6 +1,7 @@
 //! Remote persistent-session daemon (`tinyssh-sessiond`), PTY holder, secure Unix IPC,
 //! multiplexed bridge server, and reusable async `BridgeClient`.
 
+mod agent;
 pub mod bridge;
 pub use remote_protocol::client;
 pub mod env;

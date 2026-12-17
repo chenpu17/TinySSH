@@ -159,6 +159,7 @@ where
     let mut highest_stream_id: u32 = 0;
     let mut hello_completed = false;
     let mut foreground_agent = false;
+    let mut agent_status = false;
     let mut remote_screen_negotiated = false;
     let mut inflight_reqs: HashSet<u64> = HashSet::new();
 
@@ -293,13 +294,14 @@ where
                                     REQUIRED_CAPS.iter().map(|s| s.to_string()).collect();
                                 server_caps.push(CAP_DAEMON_VERSION_V1.to_string());
                                 #[cfg(target_os = "linux")]
-                                server_caps.push(CAP_FOREGROUND_AGENT_V1.to_string());
+                                server_caps.extend([CAP_FOREGROUND_AGENT_V1.to_string(), CAP_AGENT_STATUS_V1.to_string()]);
                                 #[cfg(feature = "remote-screen")]
                                 server_caps.push(CAP_REMOTE_SCREEN_V1.to_string());
                                 match negotiate_capabilities(&h.caps, &server_caps) {
                                     Ok(caps) => {
                                         hello_completed = true;
                                         foreground_agent = caps.iter().any(|c| c == CAP_FOREGROUND_AGENT_V1);
+                                        agent_status = foreground_agent && caps.iter().any(|c| c == CAP_AGENT_STATUS_V1);
                                         remote_screen_negotiated =
                                             caps.iter().any(|c| c == CAP_REMOTE_SCREEN_V1);
                                         let ok = Message::HelloOk(HelloOk {
@@ -364,7 +366,7 @@ where
                         &mut highest_stream_id,
                         &mut credit,
                         &mut scheduler,
-                        foreground_agent,
+                        foreground_agent, agent_status,
                         remote_screen_negotiated,
                         stream_id,
                         req_id,
@@ -431,11 +433,27 @@ async fn handle_message(
     credit: &mut CreditTracker,
     scheduler: &mut DrrScheduler,
     foreground_agent: bool,
+    agent_status: bool,
     remote_screen_negotiated: bool,
     stream_id: u32,
     req_id: u64,
     msg: Message,
 ) -> Result<(), remote_protocol::ProtocolError> {
+    let launch = matches!(msg, Message::AgentInput(_));
+    if launch && !agent_status {
+        push_err(
+            scheduler,
+            stream_id,
+            req_id,
+            ErrorPayload::new(
+                ErrorCode::MissingCapability,
+                ErrorScope::Request,
+                false,
+                "agent_status_v1 required",
+            ),
+        )?;
+        return Ok(());
+    }
     match msg {
         Message::Ping(p) => {
             let f = Message::Pong(Pong { nonce: p.nonce })
@@ -444,7 +462,9 @@ async fn handle_message(
             scheduler.push_control(f)?;
         }
         Message::List(_) => {
-            let sessions = daemon.list_with_agents(foreground_agent).await;
+            let sessions = daemon
+                .list_with_agents(foreground_agent, agent_status)
+                .await;
             let f = Message::Sessions(sessions).to_raw_frame(0, req_id).unwrap();
             scheduler.push_control(f)?;
         }
@@ -813,7 +833,7 @@ async fn handle_message(
                 }
             }
         }
-        Message::Input(inp) => {
+        Message::Input(inp) | Message::AgentInput(inp) => {
             let Some(st) = streams.get_mut(&stream_id) else {
                 push_err(
                     scheduler,
@@ -854,6 +874,7 @@ async fn handle_message(
                     inp.control_epoch,
                     inp.input_id,
                     inp.data,
+                    launch,
                 )
                 .await
             {
@@ -1328,6 +1349,7 @@ async fn control_overflow_propagates_for_replies_and_stream_errors() {
             &mut 0,
             &mut CreditTracker::default(),
             &mut scheduler,
+            false,
             false,
             false,
             sid,

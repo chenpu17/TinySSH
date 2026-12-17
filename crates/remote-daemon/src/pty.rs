@@ -26,6 +26,9 @@ pub enum PtyError {
     Resize(String),
 }
 
+/// Bound each event even when many small writes are coalesced.
+pub(crate) const PTY_READ_BYTES: usize = 4 * 1024;
+
 /// Async events emitted by a running PTY holder task to the session manager.
 #[derive(Debug)]
 pub enum PtyEvent {
@@ -40,6 +43,7 @@ pub enum PtyEvent {
 pub struct PtyHandle {
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
+    integrated_shell: bool,
     child_pid: Option<u32>,
     exited: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -109,6 +113,16 @@ pub(crate) fn foreground_agent(group: i32) -> Option<remote_protocol::messages::
 }
 
 impl PtyHandle {
+    pub(crate) fn shell_in_foreground(&self) -> bool {
+        self.integrated_shell
+            && self
+                .master
+                .try_lock()
+                .ok()
+                .and_then(|m| m.process_group_leader())
+                .is_some_and(|pid| pid > 0 && Some(pid as u32) == self.child_pid)
+    }
+
     pub(crate) fn foreground_group(&self) -> Option<i32> {
         let pid = self.master.try_lock().ok()?.process_group_leader()?;
         (pid > 0 && Some(pid as u32) != self.child_pid).then_some(pid)
@@ -168,6 +182,7 @@ impl PtyHandle {
             build_integrated_shell_command(&shell, &account.home, &mut env_map)
         };
 
+        let integrated_shell = init_dir.is_some();
         cmd.env_clear();
         for (k, v) in env_map {
             cmd.env(k, v);
@@ -196,7 +211,7 @@ impl PtyHandle {
         thread::Builder::new()
             .name(format!("pty-read-{}", child_pid.unwrap_or(0)))
             .spawn(move || {
-                let mut buf = [0u8; 16 * 1024];
+                let mut buf = [0u8; PTY_READ_BYTES];
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
@@ -291,6 +306,7 @@ impl PtyHandle {
         Ok(Self {
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
+            integrated_shell,
             child_pid,
             exited,
         })

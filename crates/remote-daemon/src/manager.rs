@@ -102,6 +102,7 @@ pub(crate) struct InputReceipt {
 enum DaemonCmd {
     List {
         agents: bool,
+        status: bool,
         reply: oneshot::Sender<(Sessions, Vec<(usize, i32)>)>,
     },
     Create {
@@ -146,6 +147,7 @@ enum DaemonCmd {
         reply: oneshot::Sender<Result<Revoked, ManagerError>>,
     },
     Input {
+        launch: bool,
         session_id: Id128,
         session_epoch: Id128,
         attachment_id: Id128,
@@ -208,12 +210,16 @@ impl DaemonHandle {
     }
 
     pub async fn list(&self) -> Sessions {
-        self.list_with_agents(false).await
+        self.list_with_agents(false, false).await
     }
 
-    pub(crate) async fn list_with_agents(&self, agents: bool) -> Sessions {
+    pub(crate) async fn list_with_agents(&self, agents: bool, status: bool) -> Sessions {
         let (tx, rx) = oneshot::channel();
-        let _ = self.cmd_tx.send(DaemonCmd::List { agents, reply: tx });
+        let _ = self.cmd_tx.send(DaemonCmd::List {
+            agents,
+            status,
+            reply: tx,
+        });
         let Ok((mut sessions, groups)) = rx.await else {
             return Sessions { entries: vec![] };
         };
@@ -228,7 +234,11 @@ impl DaemonHandle {
             .await
             .unwrap_or_default();
             for (i, hint) in hints {
-                sessions.entries[i].foreground_agent = hint;
+                let entry = &mut sessions.entries[i];
+                if entry.foreground_agent.is_some() && entry.foreground_agent != hint {
+                    entry.agent_status = Some(AgentStatus::Busy);
+                }
+                entry.foreground_agent = hint;
             }
         }
         sessions
@@ -390,11 +400,13 @@ impl DaemonHandle {
             control_epoch,
             input_id,
             data,
+            false,
         )
         .await
         .map(|receipt| receipt.result)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn submit_input_with_cursor(
         &self,
         session_id: Id128,
@@ -403,9 +415,11 @@ impl DaemonHandle {
         control_epoch: u64,
         input_id: u64,
         data: Vec<u8>,
+        launch: bool,
     ) -> Result<InputReceipt, ManagerError> {
         let (tx, rx) = oneshot::channel();
         let _ = self.cmd_tx.send(DaemonCmd::Input {
+            launch,
             session_id,
             session_epoch,
             attachment_id,
@@ -502,6 +516,7 @@ impl DaemonHandle {
 }
 
 struct ManagedSession {
+    agent: crate::agent::AgentTracker,
     session_id: Id128,
     session_epoch: Id128,
     name: String,
@@ -519,6 +534,7 @@ impl ManagedSession {
     fn to_entry(&self) -> SessionEntry {
         SessionEntry {
             foreground_agent: None,
+            agent_status: None,
             session_id: self.session_id,
             session_epoch: self.session_epoch,
             name: self.name.clone(),
@@ -575,16 +591,28 @@ pub fn spawn_session_manager(config: DaemonConfig) -> DaemonHandle {
                     let Some(cmd) = maybe_cmd else { break };
                     let t = now_ms(started_at);
                     match cmd {
-                        DaemonCmd::List { agents, reply } => {
+                        DaemonCmd::List { agents, status, reply } => {
                             let mut entries = Vec::new();
                             let mut groups = Vec::new();
-                            for s in sessions.values().filter(|s| s.lifecycle==SessionLifecycle::Running) {
+                            for s in sessions.values().filter(|s| s.lifecycle == SessionLifecycle::Running) {
+                                let mut entry = s.to_entry();
+                                if status {
+                                    entry.agent_status = Some(if s.pty.as_ref().is_some_and(|p| s.agent.ready(p)) {
+                                        AgentStatus::Ready
+                                    } else {
+                                        AgentStatus::Busy
+                                    });
+                                }
                                 if agents {
                                     if let Some(pid) = s.pty.as_ref().and_then(PtyHandle::foreground_group) {
-                                        groups.push((entries.len(),pid));
+                                        groups.push((entries.len(), pid));
+                                        if status && s.agent.phase.is_some() {
+                                            entry.agent_status = s.agent.phase;
+                                            entry.foreground_agent = s.agent.tool;
+                                        }
                                     }
                                 }
-                                entries.push(s.to_entry());
+                                entries.push(entry);
                             }
                             entries.extend(exited_summaries.iter().cloned());
                             let _ = reply.send((Sessions { entries },groups));
@@ -734,6 +762,7 @@ pub fn spawn_session_manager(config: DaemonConfig) -> DaemonHandle {
                             let _ = reply.send(res);
                         }
                         DaemonCmd::Input {
+                            launch,
                             session_id,
                             session_epoch,
                             attachment_id,
@@ -743,6 +772,12 @@ pub fn spawn_session_manager(config: DaemonConfig) -> DaemonHandle {
                             reply,
                         } => {
                             let res = match get_session_mut(&mut sessions, session_id, session_epoch) {
+                                // Reject a stale prompt before consuming an input id. A declined
+                                // launch must leave normal typing usable on this attachment.
+                                Ok(sess) if launch && !sess.pty.as_ref().is_some_and(|p| sess.agent.ready(p)) =>
+                                    Err(ManagerError::Wire(ErrorPayload::new(
+                                        ErrorCode::OperationConflict, ErrorScope::Request, false, "agent prompt unavailable"
+                                    ))),
                                 Ok(sess) => {
                                     let pty_ref = sess.pty.as_ref();
                                     match sess.writer.submit_input(
@@ -752,7 +787,7 @@ pub fn spawn_session_manager(config: DaemonConfig) -> DaemonHandle {
                                         &data,
                                         t,
                                         |bytes| match pty_ref {
-                                            Some(pty) => pty.write_input(bytes),
+                                            Some(pty) => sess.agent.write(pty, bytes, launch),
                                             None => remote_protocol::PtyWriteOutcome::Rejected,
                                         },
                                     ) {
@@ -855,6 +890,7 @@ pub fn spawn_session_manager(config: DaemonConfig) -> DaemonHandle {
                                 match event {
                                     PtyEvent::Output(bytes) => {
                                         if !bytes.is_empty() {
+                                            sess.agent.feed(&bytes);
                                             sess.ring.push_data(&bytes, PREFERRED_DATA_CHUNK_LEN);
                                             #[cfg(feature = "remote-screen")]
                                             sess.screen.feed(&bytes);
@@ -1008,9 +1044,14 @@ fn handle_create(
     let session_epoch = Id128::random();
     let geometry = Geometry::new(req.cols, req.rows);
 
-    // Backpressure must reach the blocking PTY reader. Bound both queues so a flood
-    // cannot bury input, snapshots or other sessions under pending 16 KiB reads.
-    const OUTPUT_SLOTS: usize = 8;
+    // The interrupt receipt only covers bytes already consumed by the actor.
+    // Bound both queues plus one read and one event waiting for a permit to
+    // one initial credit window. At 1 Mbps, 256 KiB alone would take >2 s.
+    const OUTPUT_SLOTS: usize = 7;
+    const _: () = assert!(
+        (2 * OUTPUT_SLOTS + 2) * crate::pty::PTY_READ_BYTES
+            <= remote_protocol::DEFAULT_SINGLE_STREAM_CREDIT_INITIAL
+    );
     let (pty_tx, mut pty_rx) = mpsc::channel::<PtyEvent>(OUTPUT_SLOTS);
     let pty = match PtyHandle::spawn(
         geometry,
@@ -1062,6 +1103,7 @@ fn handle_create(
     sessions.insert(
         session_id,
         ManagedSession {
+            agent: Default::default(),
             session_id,
             session_epoch,
             name: req.name,

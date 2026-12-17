@@ -948,7 +948,7 @@ button.wr-row:not(:disabled):hover { border-color: var(--accent-line); backgroun
 .edit-status { position: fixed; bottom: 36px; right: 16px; max-width: min(90vw,420px); display: grid; gap: 4px;
   background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px;
   overflow-wrap: anywhere; z-index: 48; font-size: calc(12px * var(--ui-font-scale)); box-shadow: 0 8px 32px #0002; }
-.edit-status small { -webkit-user-select: text; user-select: text; }
+.edit-status small, .edit-status .err { -webkit-user-select: text; user-select: text; }
 .edit-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .fwd-preset { overflow-wrap: anywhere; font-size: calc(12px * var(--ui-font-scale)); }
 .fwd-preset .row { flex-wrap: wrap; align-items: center; margin-top: 6px; }

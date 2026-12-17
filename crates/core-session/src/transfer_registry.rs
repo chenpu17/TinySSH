@@ -40,6 +40,8 @@ impl SessionManager {
                 "连接已变更，未插入。请在原主机检查 {path}"
             )));
         }
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(bytes).into();
         let mut receipts = h.clipboard_pngs.lock().unwrap();
         receipts.retain(|_, receipt| receipt.valid());
         receipts.insert(
@@ -48,6 +50,7 @@ impl SessionManager {
                 generation,
                 uid,
                 size: bytes.len() as u64,
+                digest,
                 issued: std::time::Instant::now(),
             },
         );
@@ -70,7 +73,7 @@ impl SessionManager {
             return Err(Error::InvalidInput("图片路径无效".into()));
         }
         h.channel
-            .remove_private_png(path, receipt.uid, receipt.size, &current)
+            .remove_private_png(path, receipt.uid, receipt.size, receipt.digest, &current)
             .await?;
         h.clipboard_pngs.lock().unwrap().remove(path);
         Ok(())

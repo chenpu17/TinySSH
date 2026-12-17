@@ -949,7 +949,9 @@
 .session-symbol[data-kind="deploy"] { --symbol-color: var(--warn-text); }
 .host-persistent button.hp-session .session-symbol .ico { color: inherit; }
 .host-persistent button.hp-session { min-width: 0; padding: 6px; gap: 8px; }
-.host-persistent .hp-info { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.host-persistent .hp-info { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.hp-heading { display: flex; align-items: center; gap: 6px; }
+.hp-state { overflow: hidden; text-overflow: ellipsis; }
 .host-persistent .hp-info bdi { display: block; font-weight: var(--weight-label); color: var(--text); }
 .hp-meta {
   display: flex;
@@ -1021,3 +1023,15 @@
 .pi-policy label:hover span { color:var(--text); }
 .pi-policy input:checked + span { background:var(--panel); border-color:var(--border); color:var(--accent-text); font-weight:600; }
 .pi-policy input:focus-visible + span { outline:2px solid var(--accent-text); }
+
+.pi-agent { display:grid; gap:5px; margin: 0 0 16px; }
+.pi-agent-row { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.pi-agent-row strong { margin-inline-end:auto; }
+.pi-agent-row button.ghost {
+  display:inline-flex; align-items:center; gap:6px; padding:5px 9px; border:1px solid var(--border);
+  border-radius:8px; font-size:inherit;
+}
+.pi-agent small, .pi-agent-hint { color:var(--text-sub); line-height:1.5; }
+.pi-new { display:flex; gap:12px; flex-wrap:wrap; }
+.pi-new .pi-create { flex:1 1 175px; min-width:0; }
+.pi-new select { width:100%; min-width:0; padding:6px 8px; font:inherit; color:inherit; background:var(--quiet); border:1px solid var(--border); border-radius:8px; }

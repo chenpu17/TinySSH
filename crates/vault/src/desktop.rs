@@ -529,9 +529,11 @@ mod tests {
         h.startup_command = Some("echo ignored".into());
         a.upsert_host(&h).unwrap();
         let mut h2 = host("h2", "jumped");
-        h2.address = "192.0.2.8".into();
+        h2.address = "2001:db8::8".into();
+        h2.port = Some(2222);
         h2.jump_host_id = Some("h1".into());
         a.upsert_host(&h2).unwrap();
+        a.set_host_fingerprint("h2", "SHA256:target").unwrap();
         let config = dir.path().join("config");
         a.export_ssh_config(&config).unwrap();
         let text = std::fs::read_to_string(&config).unwrap();
@@ -545,12 +547,24 @@ mod tests {
         assert!(b.import_connections(&path, "wrong", None).is_err());
         let preview = b.import_connections(&path, pass, None).unwrap();
         assert_eq!(preview.hosts.len(), 2);
+        assert!(preview
+            .hosts
+            .iter()
+            .any(|s| s.contains("ops@[2001:db8::8]:2222 · ↗ edge · SHA256:target")));
         assert!(b.list_hosts().unwrap().is_empty());
         assert!(b.import_connections(&path, pass, Some("stale")).is_err());
         assert!(b.list_hosts().unwrap().is_empty());
         b.import_connections(&path, pass, Some(&preview.token))
             .unwrap();
         let list = b.list_hosts().unwrap();
+        let target = list.iter().find(|h| h.id == "h2").unwrap();
+        assert_eq!(target.jump_host_id.as_deref(), Some("h1"));
+        assert_eq!(target.port, 2222);
+        assert_eq!(target.address, "2001:db8::8");
+        assert_eq!(
+            b.host_fingerprint("h2").unwrap().as_deref(),
+            Some("SHA256:target")
+        );
         let h = list.iter().find(|h| h.id == "h1").unwrap();
         assert!(h.startup_command.is_none());
         assert!(*b.host_secret(h).unwrap().1 == *a.host_secret(h).unwrap().1);
@@ -777,5 +791,41 @@ mod tests {
             .unwrap();
         assert!(beta.sync_stable(&path).is_err());
         assert_eq!(beta.list_hosts().unwrap()[0].id, "mine");
+    }
+
+    #[test]
+    fn backup_preview_distinguishes_name_endpoint_and_missing_jump() {
+        use portable::SkipReason;
+        let dir = tempfile::tempdir().unwrap();
+        let source = vault(&dir.path().join("source.db"));
+        let dest = vault(&dir.path().join("dest.db"));
+        let path = dir.path().join("backup.tssh");
+        let pass = uuid::Uuid::new_v4().to_string();
+        dest.upsert_host(&host("local-copy", "gateway")).unwrap();
+        let mut gateway = host("g", "gateway");
+        gateway.port = Some(2202);
+        source.upsert_host(&gateway).unwrap();
+        source.upsert_host(&host("dup", "alias")).unwrap();
+        let mut target = host("app", "internal");
+        target.jump_host_id = Some("g".into());
+        target.address = "192.0.2.17".into();
+        source.upsert_host(&target).unwrap();
+        source.export_connections(&path, &pass).unwrap();
+        let plan = dest.import_connections(&path, &pass, None).unwrap();
+        assert!(plan.hosts.is_empty());
+        assert_eq!(plan.skipped.len(), 3);
+        assert!(plan
+            .skipped
+            .iter()
+            .any(|s| s.host.contains(":2202") && matches!(s.reason, SkipReason::Name)));
+        assert!(plan
+            .skipped
+            .iter()
+            .any(|s| s.host.contains("alias") && matches!(s.reason, SkipReason::Endpoint)));
+        assert!(plan
+            .skipped
+            .iter()
+            .any(|s| s.host.contains("↗ gateway") && matches!(s.reason, SkipReason::Jump)));
+        assert_eq!(dest.list_hosts().unwrap().len(), 1);
     }
 }

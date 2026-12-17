@@ -3,6 +3,7 @@ import { readImage, readText } from "@tauri-apps/plugin-clipboard-manager";
 import type { Terminal } from "@xterm/xterm";
 import { inTauri, invoke } from "../adapter/bridge";
 import type { SessionInfo } from "../adapter/wire";
+import { errMsg } from "../adapter/errors";
 import { friendlyError } from "../app-data";
 import { t } from "../i18n";
 import { isMobilePlatform } from "../platform";
@@ -163,7 +164,12 @@ export function useClipboardImage(props: Props) {
     if (!pending || busy) return;
     setBusy(true);
     try { await pending.upload(); }
-    catch (e) { props.toast("err", friendlyError(e)); }
+    catch (e) {
+      // 上传中断时保留原主机和清理路径，避免被通用超时提示覆盖。
+      const raw = errMsg(e);
+      if (raw.includes("/tmp/tinyssh-")) props.toast("err", pending.host + " · " + raw, undefined, 0);
+      else props.toast("err", friendlyError(e));
+    }
     finally { setBusy(false); close(); }
   };
   return { read, open: !!pending, view: pending && (

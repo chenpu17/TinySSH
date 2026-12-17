@@ -14,10 +14,27 @@ struct Archive {
 #[derive(Default, serde::Serialize)]
 pub struct Preview {
     pub hosts: Vec<String>,
-    pub skipped: Vec<String>,
+    pub skipped: Vec<SkippedHost>,
     pub keys: usize,
     pub credentials: Vec<String>,
     pub token: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct SkippedHost {
+    pub host: String,
+    pub reason: SkipReason,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    HostId,
+    Credential,
+    MissingKey,
+    Name,
+    Endpoint,
+    Jump,
 }
 
 fn save_new(path: &Path, data: &[u8]) -> Result<()> {
@@ -166,6 +183,11 @@ impl Vault {
         let mut ids = HashSet::new();
         let mut ready = HashSet::new();
         let mut pending = vec![];
+        let names = archive
+            .hosts
+            .iter()
+            .map(|row| Ok((field(row, 0)?.to_owned(), field(row, 1)?.to_owned())))
+            .collect::<Result<HashMap<_, _>>>()?;
         for mut row in archive.hosts {
             let id = field(&row, 0)?.to_owned();
             if row.len() != 16 || id == "local" || !ids.insert(id.clone()) {
@@ -184,12 +206,31 @@ impl Vault {
             {
                 return Err(conflict());
             }
-            let label = format!("{name} · {user}@{address}:{port}");
+            let address = if address.parse::<std::net::Ipv6Addr>().is_ok() {
+                format!("[{address}]")
+            } else {
+                address.to_owned()
+            };
+            let mut label = format!("{name} · {user}@{address}:{port}");
+            if let Some(jump) = row[8].as_str().and_then(|id| names.get(id)) {
+                label.push_str(&format!(" · ↗ {jump}"));
+            }
+            if let Some(pin) = row[12].as_str() {
+                label.push_str(&format!(" · {pin}"));
+            }
             // 任何同 ID（含墓碑）、同名、同端点或已有凭据冲突均跳过，不借用本机凭据。
-            if read_row(&tx, "hosts", HOST, &id)?.is_some()
-                || (!row[7].is_null() && !available.contains_key(field(&row, 7)?))
-            {
-                plan.skipped.push(label);
+            if read_row(&tx, "hosts", HOST, &id)?.is_some() {
+                plan.skipped.push(SkippedHost {
+                    host: label,
+                    reason: SkipReason::HostId,
+                });
+                continue;
+            }
+            if !row[7].is_null() && !available.contains_key(field(&row, 7)?) {
+                plan.skipped.push(SkippedHost {
+                    host: label,
+                    reason: SkipReason::Credential,
+                });
                 continue;
             }
             let credential = row[7]
@@ -201,7 +242,10 @@ impl Vault {
                 | ("key", Some("ed25519" | "rsa" | "ecdsa"))
                 | ("password", Some("password") | None) => {}
                 ("key", None) => {
-                    plan.skipped.push(label);
+                    plan.skipped.push(SkippedHost {
+                        host: label,
+                        reason: SkipReason::MissingKey,
+                    });
                     continue;
                 }
                 _ => return Err(conflict()),
@@ -218,10 +262,30 @@ impl Vault {
                     deferred.push((id, label, row));
                     continue;
                 }
-                let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM hosts WHERE name=?1 OR (address=?2 AND port=?3 AND username=?4))",
-                    params![field(&row,1)?,field(&row,3)?,row[4].as_i64(),field(&row,5)?],|r|r.get(0)).map_err(db_err)?;
-                if exists {
-                    plan.skipped.push(label);
+                let collision = tx
+                    .query_row(
+                        "SELECT name=?1 AS same_name FROM hosts
+                     WHERE name=?1 OR (address=?2 AND port=?3 AND username=?4)
+                     ORDER BY same_name DESC LIMIT 1",
+                        params![
+                            field(&row, 1)?,
+                            field(&row, 3)?,
+                            row[4].as_i64(),
+                            field(&row, 5)?
+                        ],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .optional()
+                    .map_err(db_err)?;
+                if let Some(same_name) = collision {
+                    plan.skipped.push(SkippedHost {
+                        host: label,
+                        reason: if same_name {
+                            SkipReason::Name
+                        } else {
+                            SkipReason::Endpoint
+                        },
+                    });
                     continue;
                 }
                 write_row(
@@ -239,7 +303,10 @@ impl Vault {
             }
         }
         plan.skipped
-            .extend(pending.into_iter().map(|(_, label, _)| label));
+            .extend(pending.into_iter().map(|(_, host, _)| SkippedHost {
+                host,
+                reason: SkipReason::Jump,
+            }));
         for (id, (kind, summary)) in available {
             let removed=tx.execute("DELETE FROM identities WHERE id=?1 AND kind='password' AND NOT EXISTS(SELECT 1 FROM hosts WHERE identity_id=?1)",[&id]).map_err(db_err)?;
             if removed == 0 {

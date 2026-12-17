@@ -26,7 +26,7 @@ module.exports={
             return {text:"read only",token:"snapshot",editable:false};
           if(cmd==="remote_editor" && args.op==="sync"){
             if(!window.pending){window.pending=true;return {pending:true};}
-            throw new Error("conflict");
+            throw {kind:"io", message:"conflict: timeout，请核对 /srv/project/.tinyssh-test.orig"};
           }
           if(cmd==="remote_editor" && args.op==="stop")return {kept:true};
           if(cmd==="reveal_path"){window.revealed=args.path;return;}
@@ -56,6 +56,7 @@ module.exports={
     await id("edit-status").getByText(/等待回写/).waitFor();
     ck.check("待回写时不显示成功",!(await id("edit-status").innerText()).includes("已回写远端"));
     await id("edit-status").getByText(/回写已暂停/).waitFor();
+    ck.check("超时也能核对原件路径",(await id("edit-status").innerText()).includes("/srv/project/.tinyssh-test.orig"));
     await page.waitForTimeout(1300);
     ck.eq("失败只尝试一次",(await calls("remote_editor")).length,5);
     ck.check("冲突后可定位本机副本",await id("edit-reveal").isVisible());
@@ -110,6 +111,9 @@ module.exports={
     await id("archive-preview").waitFor();
     ck.check("导入前同时显示新增和冲突",(await id("archive-preview").innerText()).includes("prod-1")&&
       (await calls("connection_archive"))[0][4]==null);
+    const archiveText=await id("archive-preview").innerText();
+    ck.check("跳过项能核对同名和跳板原因",archiveText.includes("主机名称重复") && archiveText.includes("跳板未导入"));
+    ck.check("IPv6 端口与跳板和主机指纹分明",archiveText.includes("dev@[2001:db8::8]:2222 · ↗ edge · SHA256:target"));
     ck.check("确认导入前可核对密钥类型与指纹",(await id("archive-preview").innerText()).includes("ed25519 · SHA256:demo"));
     await id("archive-run").click();
     await id("archive-preview").waitFor({state:"detached"});

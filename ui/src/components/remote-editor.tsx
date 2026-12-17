@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "../adapter/bridge";
+import { errMsg } from "../adapter/errors";
 import { friendlyError } from "../app-data";
 import { t } from "../i18n";
 import type { ToastItem } from "./app-overlays";
@@ -54,7 +55,13 @@ export function useRemoteEditor(sid: string | null, toast: (kind:"err"|"info", m
         setPending(!!result.pending);
         if(result.saved)setStatus(t("已回写远端") + " · " + new Date().toLocaleTimeString());
         timer=window.setTimeout(sync,1200);
-      }catch(e){if(!stopped){setStatus(friendlyError(e));setPaused(true);}}
+      }catch(e){
+        if(stopped)return;
+        // 超时等通用错误映射会吞掉需要用户核对的远端暂存或原件路径。
+        const raw=errMsg(e);
+        setStatus(raw.includes("/.tinyssh-") ? raw : friendlyError(e));
+        setPaused(true);
+      }
     };
     timer=window.setTimeout(sync,1200);
     return ()=>{stopped=true;clearTimeout(timer);};

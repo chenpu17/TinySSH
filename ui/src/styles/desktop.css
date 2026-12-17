@@ -859,3 +859,27 @@ body:not(.split-dragging) .desktop-workspace .pane-div:not(:hover,:focus-visible
   display: inline-flex; position: static; transform: none; width: 20px; height: 20px; border-radius: 5px;
 }
 :root:not([data-density="compact"]) .desktop-workspace .host-card[data-expanded] .host-sub { display: flex; }
+
+/* Agent 状态复用标签的连接点位置，侧栏沿右边缘对齐。 */
+.agent-activity {
+  display: inline-grid; place-items: center; flex: none; width: 16px; height: 16px;
+  color: var(--accent-text); pointer-events: none;
+}
+.desktop-workspace .tab > .agent-activity { order: 1; }
+.desktop-workspace .tab:has(> .agent-activity) .tab-x { order: 2; }
+.desktop-workspace .tab:has(> .session-symbol) > .tab-dot.ok { margin-inline: 5px; }
+.agent-activity[data-agent-phase=waiting] { color: var(--warn-text); }
+.hp-session:has([data-agent-phase=waiting]) .hp-state { color: var(--warn-text); }
+.tab[data-notice=waiting]:has([data-agent-phase=waiting]) .tab-label::before { content: none; }
+@keyframes agent-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-theme="eink"]) .agent-activity:not([data-agent-phase=waiting]) svg {
+    animation: agent-spin 1.05s linear infinite;
+  }
+}
+.host-waiting {
+  flex:none; display:inline-flex; align-items:center; gap:2px; color:var(--warn-text);
+  font-size:12px; font-variant-numeric:tabular-nums;
+}
+.desktop-workspace .host-card:has(.host-waiting) .live-tag { display:none; }
+.desktop-workspace .host-card[data-expanded]:is(:hover,:focus-within) .host-line:has(.host-waiting) .host-symbol { display:none; }

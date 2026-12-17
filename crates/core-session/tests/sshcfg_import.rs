@@ -428,3 +428,49 @@ async fn imported_agent_host_connects_via_ssh_agent() {
     assert!(sid.starts_with("s-"));
     m.close_session(&Actor::Human, sid).await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn moving_config_does_not_silently_change_authentication_or_jump_route() {
+    test_master_key();
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config");
+    let missing = dir.path().join("unavailable_key");
+    std::fs::write(
+        &cfg,
+        format!(
+            "Host missing\n  HostName 192.0.2.9\n  User ops\n  IdentityFile \"{}\"\n\
+         Host behind\n  HostName 192.0.2.10\n  User ops\n  ProxyJump gateway\n\
+         Host ipv6\n  HostName 2001:db8::9\n  User dev\n  Port 2222\n",
+            missing.display()
+        ),
+    )
+    .unwrap();
+    let manager = SessionManager::open(&dir.path().join("new.db")).unwrap();
+    let rows = manager.ssh_config_preview(Some(&cfg)).await.unwrap();
+    assert!(rows.iter().any(|r| r.name == "missing" && r.has_identity));
+    assert!(rows
+        .iter()
+        .any(|r| r.name == "behind" && !r.directly_importable));
+    let results = manager
+        .ssh_config_import(
+            &Actor::Human,
+            Some(&cfg),
+            &["missing".into(), "behind".into(), "ipv6".into()],
+            false,
+        )
+        .await;
+    assert!(results
+        .iter()
+        .any(|r| r.name == "missing" && r.error.is_some() && r.host_id.is_none()));
+    assert!(results
+        .iter()
+        .any(|r| r.name == "behind" && matches!(r.skipped_reason, Some(SshSkipReason::Blocked))));
+    let hosts = manager.list_hosts(&Actor::Human).await.unwrap();
+    assert!(!hosts
+        .iter()
+        .any(|h| matches!(h.name.as_str(), "missing" | "behind")));
+    assert!(hosts.iter().any(|h| h.name == "ipv6"
+        && h.username == "dev"
+        && h.port == 2222
+        && h.address == "2001:db8::9"));
+}

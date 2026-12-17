@@ -195,6 +195,7 @@ function demoTmuxUserTakesOver(s: DemoSession) {
 }
 
 // Keep the simulated daemon independent from the UI's recent-session cache across reloads.
+const demoAgents = new Map<string, string>();
 const demoRemoteSessions = new Map<string, import("./adapter/wire").RemoteSessionRef>();
 try {
   const entries = JSON.parse(sessionStorage.getItem("demo.sessiond") || "[]");
@@ -204,6 +205,7 @@ function saveDemoRemoteSessions() {
   try { sessionStorage.setItem("demo.sessiond", JSON.stringify([...demoRemoteSessions.values()])); } catch { /* memory only */ }
 }
 type DemoSession = {
+  persistent_read_only?: boolean;
   end_on_close?: boolean;
   persistent?: [string, string];
   id: string; host_id: string; host_name: string; kind: string;
@@ -805,7 +807,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     // React 靠引用变化感知更新——shim 返回同一可变数组会让 setSessions 失效
     // （接管后 chip 不翻转的根因）。
     case "remote_editor": return args?.op === "preview" ? {text:"Demo text",token:"hash",editable:true} : args?.op === "start" ? {local:"/demo/document.txt",token:"edit"} : {saved:false};
-    case "connection_archive": return args?.mode === "import" ? {hosts:["demo · dev@demo:22"], skipped:["prod-1"], credentials:["demo · ed25519 · SHA256:demo"], keys:1, token:"demo"} : null;
+    case "connection_archive": return args?.mode === "import" ? {hosts:["demo · dev@[2001:db8::8]:2222 · ↗ edge · SHA256:target"], skipped:[{host:"prod-1",reason:"name"},{host:"internal",reason:"jump"}], credentials:["demo · ed25519 · SHA256:demo"], keys:1, token:"demo"} : null;
     case "list_hosts":
       if (demoState.failHostsCalls > 0) {
         demoState.failHostsCalls--;
@@ -2726,11 +2728,16 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         { id:"host:h", label:"build · dev@build:22", action:"add", requires:["key:k"] },
         { id:"host:c", label:"test · dev@test:22", current:"staging · dev@test:22", action:"update", conflict:true },
         { id:"host:d", label:"old · ops@old:22", action:"delete" },
+        { id:"key:pw", label:"Password · worker", action:"add", password_for:["host:worker"] },
+        { id:"host:worker", label:"worker · ops@worker:22", current:"worker · ops@worker:22", action:"update", requires:["key:pw"], credential_changed:true },
+        { id:"host:edge", label:"edge · ops@edge:2223", current:"edge · ops@edge:2222", action:"update", conflict:true },
+        { id:"host:app", label:"app · ops@app:22 · ↗ inner", action:"add", requires:["host:edge"] },
         { id:"host:p", label:"prod · SHA256:changed", current:"prod · SHA256:trusted", action:"update", blocked:true, conflict:true },
-      ].map(item => ({requires:[], blocked:false, conflict:false, current:null, ...item}));
+      ].map(item => ({requires:[], password_for:[], credential_changed:false, blocked:false, conflict:false, current:null, ...item}));
       const selected = Array.isArray(args?.selected) ? args.selected : [];
       if (args?.token != null && (args.token !== "preview" || !selected.length ||
-        selected.some((id:string) => !items.some(i => i.id === id && !i.blocked && i.requires.every(k => selected.includes(k))))))
+        selected.some((id:string) => !items.some(i => i.id === id && !i.blocked && i.requires.every(k => selected.includes(k))
+          && (!i.password_for.length || i.password_for.some(k => selected.includes(k)))))))
         throw new Error("请选择有效的变更及其依赖项");
       return {items, token:"preview", backup: null};
     }
@@ -2898,9 +2905,22 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         size_bytes: 2_041_416,
       };
     }
-    case "persistent_agents": return null;
+    case "persistent_agents": {
+      const owner = demoState.sessions.find(s => s.id === args?.sid);
+      if (!owner?.persistent) return null;
+      return [...demoRemoteSessions.values()].filter(x => x.host_id === owner.host_id).map(x =>
+        [x.session_id, x.session_epoch, demoAgents.get(x.session_epoch) ?? null, demoAgents.has(x.session_epoch) ? "working" : "ready"]);
+    }
+    case "launch_persistent_agent": {
+      const s = demoState.sessions.find(x => x.id === args?.sid);
+      if (!s?.persistent || s.state !== "Connected" || s.persistent_read_only || s.persistent[0] !== args?.remoteId ||
+          s.persistent[1] !== args?.epoch || demoAgents.has(s.persistent[1]))
+        throw apiError("invalid_input", "请先回到空闲的 Bash 或 Zsh 提示符");
+      demoAgents.set(s.persistent[1], String(args?.tool));
+      return;
+    }
     case "list_remote_sessions":
-      return [null, [...demoRemoteSessions.values()].filter(x => x.host_id === args?.hostId)];
+      return [null, [...demoRemoteSessions.values()].filter(x => x.host_id === args?.hostId), true];
     case "set_session_retention":
     case "terminate_attached_session": {
       const s = demoState.sessions.find(x => x.id === args?.sid);

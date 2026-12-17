@@ -35,7 +35,16 @@ pub(crate) async fn persistent_daemon_usage(
 pub(crate) async fn persistent_agents(
     state: ApiState<'_>,
     sid: SessionId,
-) -> CmdResult<Option<Vec<(String, String, remote_protocol::messages::ForegroundAgent)>>> {
+) -> CmdResult<
+    Option<
+        Vec<(
+            String,
+            String,
+            Option<remote_protocol::messages::ForegroundAgent>,
+            Option<remote_protocol::messages::AgentStatus>,
+        )>,
+    >,
+> {
     state
         .api
         .persistent_agents(&sid)
@@ -47,10 +56,25 @@ pub(crate) async fn persistent_agents(
 pub(crate) async fn list_remote_sessions(
     state: ApiState<'_>,
     host_id: HostId,
-) -> CmdResult<(Option<String>, Vec<RemoteSessionRef>)> {
+) -> CmdResult<(Option<String>, Vec<RemoteSessionRef>, bool)> {
     state
         .api
-        .remote_session_directory(&Actor::Human, &host_id)
+        .remote_directory_capabilities(&Actor::Human, &host_id)
+        .await
+        .map_err(WireError::from)
+}
+
+#[tauri::command]
+pub(crate) async fn launch_persistent_agent(
+    state: ApiState<'_>,
+    sid: SessionId,
+    remote_id: String,
+    epoch: String,
+    tool: String,
+) -> CmdResult<()> {
+    state
+        .api
+        .launch_persistent_agent(&sid, &remote_id, &epoch, &tool)
         .await
         .map_err(WireError::from)
 }

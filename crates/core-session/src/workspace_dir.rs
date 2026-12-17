@@ -88,6 +88,10 @@ pub enum ProjectAction {
     Agy,
     ClaudeResume,
     CodexResume,
+    CodexStatus,
+    ClaudeStatus,
+    CodexResumeStatus,
+    ClaudeResumeStatus,
 }
 
 #[derive(serde::Deserialize)]
@@ -99,12 +103,31 @@ pub struct ProjectLaunch {
     pub route: Vec<JumpIdentity>,
 }
 
+use remote_protocol::agent::status_launch;
+
 impl ProjectLaunch {
     fn command(&self) -> Result<String> {
         if !safe_dir(&self.path) {
             return Err(Error::InvalidInput("目录格式不支持，请手动进入".into()));
         }
+        let generated;
         let suffix = match self.action {
+            ProjectAction::ClaudeStatus
+            | ProjectAction::ClaudeResumeStatus
+            | ProjectAction::CodexStatus
+            | ProjectAction::CodexResumeStatus => {
+                generated = status_launch(
+                    matches!(
+                        self.action,
+                        ProjectAction::ClaudeStatus | ProjectAction::ClaudeResumeStatus
+                    ),
+                    matches!(
+                        self.action,
+                        ProjectAction::ClaudeResumeStatus | ProjectAction::CodexResumeStatus
+                    ),
+                );
+                generated.as_str()
+            }
             ProjectAction::Shell => "",
             ProjectAction::Claude => " && command claude",
             ProjectAction::Codex => " && command codex",
@@ -324,4 +347,28 @@ fn project_rejects_changed_route_and_unverified_identity() {
         false
     ));
     assert!(!p.matches(&host, &[], true));
+}
+
+#[test]
+fn status_launch_is_ephemeral_and_closed() {
+    for (action, tool, last) in [
+        (ProjectAction::ClaudeStatus, "claude", "'"),
+        (ProjectAction::ClaudeResumeStatus, "claude", " --resume"),
+        (ProjectAction::CodexStatus, "codex", "'"),
+        (ProjectAction::CodexResumeStatus, "codex", " resume"),
+    ] {
+        let mut req = ProjectLaunch {
+            action,
+            path: "/srv/项目 (v2)".into(),
+            route: vec![],
+        };
+        let line = req.command().unwrap();
+        assert!(line.ends_with(&format!("{last}\r")));
+        assert_eq!(line.matches("TINYSSH_HOOK_TTY=").count(), 1);
+        assert_eq!(line.matches(&format!("TinySSH;1;{tool};")).count(), 5);
+        assert!(!line.contains("bypass") && !line.contains("hooks.json"));
+        assert!(!line.contains('\n') && !line.contains('\x1b'));
+        req.path = "/tmp/'; exit".into();
+        assert!(req.command().is_err());
+    }
 }

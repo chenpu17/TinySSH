@@ -890,7 +890,8 @@ export interface UpdaterInfo {
   channel: string;
 }
 
-export type ProjectAction = "shell" | "codex" | "claude" | "agy" | "codex_resume" | "claude_resume";
+export type ProjectAction = "shell" | "codex" | "claude" | "agy" | "codex_resume" | "claude_resume"
+  | "codex_status" | "claude_status" | "codex_resume_status" | "claude_resume_status";
 export interface ProjectLaunch {
   action: ProjectAction;
   path: string;

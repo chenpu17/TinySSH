@@ -15,7 +15,9 @@ async fn shell(id: &str, cmd: &str) -> String {
         .unwrap();
     assert!(
         out.status.success(),
-        "{:?}",
+        "status={} stdout={:?} stderr={:?}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap()
@@ -138,8 +140,22 @@ async fn helper_matrix() {
             bridges=$(pgrep -f '^/tmp/.*tinyssh-sessiond bridge' | wc -l)
             test "$bridges" -ge 2
             sleep 1
-            rss=$(awk '/VmRSS:/{print $2}' /proc/$pid/status)
-            out=$(sh /tmp/usage.sh)
+            # RSS may change during the 500 ms CPU interval. Compare the exact
+            # status snapshot read by the probe, independently checking its PID.
+            snapshot=$(mktemp)
+            trap 'rm -f "$snapshot"' EXIT
+            expected="/proc/$pid/status"
+            awk() {
+                if [ "$#" -eq 2 ] && [ "$2" = "$expected" ]; then
+                    cat "$expected" > "$snapshot" || return 1
+                    command awk "$1" "$snapshot"
+                else
+                    command awk "$@"
+                fi
+            }
+            out=$(. /tmp/usage.sh)
+            rss=$(sed -n 's/^VmRSS:[[:space:]]*\([0-9]*\) kB/\1/p' "$snapshot")
+            test -n "$rss"
             echo "pid=$pid bridges=$bridges rss=$rss $out"
             test "${out##* }" = "$rss"
             if sh /tmp/restricted.sh; then exit 1; fi"#,

@@ -171,8 +171,9 @@ import { Welcome } from "./components/welcome";
 import { CtxMenus } from "./components/ctx-menus";
 import { ConnDetail } from "./components/conn-detail";
 import { Hostbar } from "./components/hostbar";
-import { useForegroundAgents } from "./workspace/foreground-agents";
+import { useForegroundAgents, launchWithAlerts, type AlertTool } from "./workspace/foreground-agents";
 import { noticeText, resumeOrder, sessionSummary, useSessionHistory } from "./workspace/session-history";
+import { AgentActivity, agentPhase, phaseText as agentPhaseText } from "./components/agent-activity";
 import { SessionSymbol } from "./components/session-symbol";
 import { HostStart } from "./components/host-start";
 import { HostPersistent } from "./components/host-persistent";
@@ -293,8 +294,8 @@ export default function App() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [hosts, setHosts] = useState<Host[]>([]);
   const current = sessions.find((x) => x.id === sid);
-  const { history: sessionHistory, rename: renameHistory, activeAgents: commandAgents, notices, completed, signalAgent, toggleHooks, hookNotice, beginCommand, endCommand, forget: forgetHistory } = useSessionHistory(current);
-  const activeAgents = useForegroundAgents(sessions, commandAgents);
+  const { history: sessionHistory, rename: renameHistory, activeAgents: commandAgents, notices, completed, armProjectHooks, signalAgent, toggleHooks, hookNotice, beginCommand, endCommand, forget: forgetHistory } = useSessionHistory(current);
+  const {activeAgents, remoteAgents, prompts, refreshAgents} = useForegroundAgents(sessions, commandAgents);
   const sessionOnline = !current || current.state === "Connected" || current.state === "Reconfirming";
   const sessionsRef = useRef<SessionInfo[]>([]);
   // 多台主机同时离线时，各会话独立推进重试次数。
@@ -1540,9 +1541,11 @@ export default function App() {
   // 捕获层 effect 与 xterm 键处理器都经它走同一条路。modal/主机栏开合同步 ref。
   const dispatchRef = useRef<(a: AppAction) => boolean>(() => false);
   const modalRef = useRef(false);
-  const notificationTarget = useNotificationTarget(id => {
-    if (!modalRef.current && sessionsRef.current.some(s => s.id === id))
-      void attachSessionRef.current(id).catch(() => {});
+  const notificationTarget = useNotificationTarget(sessions, id => {
+    const expired = () => pushToast("info", t("原会话已关闭或连接已变化，未切换标签"));
+    if (!id) return expired();
+    if (modalRef.current) return pushToast("info", t("请先完成当前操作，再从等待关注查看会话"));
+    void attachSessionRef.current(id).catch(expired);
   });
   const commandEpoch = useRef(new WeakMap<Terminal, number>());
   // 排除「视图型覆盖层」（监控大屏 / tmux 墙）后的对话框模态：这两者是可被设置
@@ -1918,7 +1921,28 @@ export default function App() {
       pushToast("err", friendlyError(e));
     }
   };
-  const confirmPersistentSession = useCallback(async (name: string, manageNew: boolean) => {
+  const runPersistentTool = useCallback(async (id: string, remoteId: string, epoch: string, tool: AlertTool, fresh: boolean) => {
+    const nav = focusGenRef.current;
+    await launchWithAlerts({sid:id, remoteId, epoch}, tool, fresh, () =>
+      nav === focusGenRef.current && sidRef.current === id && !groupOf(id) && !broadcastRef.current.length &&
+      !hostKeyQueueRef.current.length && !authPromptQueueRef.current.length &&
+      sessionsRef.current.some(s => s.id === id && s.state === "Connected" && !s.persistent_read_only &&
+        s.persistent?.[0] === remoteId && s.persistent[1] === epoch));
+    refreshAgents(id);
+  }, [groupOf, refreshAgents]);
+  const launchInCurrent = async (target: SessionInfo, tool: AlertTool) => {
+    if (!target.persistent || !persistentModal || persistentModal.busy || target.id !== persistentModal.sid) return;
+    setPersistentModal({...persistentModal,busy:true,statusMessage:t("正在核对当前终端…")});
+    try {
+      await runPersistentTool(target.id, ...target.persistent, tool, false);
+      setPersistentModal(null);
+    } catch (error) {
+      setPersistentModal(cur => cur?.sid === target.id ? {...cur,busy:false,statusMessage:null} : cur);
+      refreshAgents(target.id);
+      pushToast("err", error instanceof Error ? error.message : friendlyError(error));
+    }
+  };
+  const confirmPersistentSession = useCallback(async (name: string, manageNew: boolean, tool?: AlertTool) => {
     if (!persistentModal || persistentModal.busy) return;
     const navigation = ++focusGenRef.current;
     setPersistentModal((cur) => cur ? {
@@ -1947,14 +1971,23 @@ export default function App() {
       retention.configure(persistentModal.hostId, manageNew);
       commitTabRename(res.session_id, name, false);
       void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
-      await finishPersistentOpen(res.session_id, navigation);
+      const foreground = await finishPersistentOpen(res.session_id, navigation);
+      if (tool) {
+        if (!foreground) { pushToast("err", t("当前标签或输入目标已改变，未启动工具")); return; }
+        try {
+          await runPersistentTool(res.session_id, res.report.session_id, res.report.session_epoch, tool, true);
+        } catch (error) {
+          pushToast("err", error instanceof Error ? error.message : friendlyError(error));
+        }
+        return;
+      }
       const status = resumeStatus(res.report.quality);
       pushToast(status.ok ? "ok" : "err", name + " · " + status.text);
     } catch (e) {
       setPersistentModal((cur) => cur ? { ...cur, busy: false, statusMessage: null } : cur);
       pushToast("err", friendlyError(e));
     }
-  }, [persistentModal, pushToast, finishPersistentOpen, retention.configure]);
+  }, [persistentModal, pushToast, finishPersistentOpen, retention.configure, runPersistentTool]);
   const attachingRef = useRef(new Set<string>());
   const [attaching, setAttaching] = useState<ReadonlySet<string>>(new Set());
   const reattachPersistentRef = useCallback(async (ref: RemoteSessionRef) => {
@@ -3028,11 +3061,13 @@ export default function App() {
       if (now - (lastBellNotifRef.current.get(sessionSid) ?? 0) < 10_000) return;
       lastBellNotifRef.current.set(sessionSid, now);
       void (async () => {
-        const host = sessionsRef.current.find((x) => x.id === sessionSid)?.host_name ?? t("该会话");
+        const source = sessionsRef.current.find(x => x.id === sessionSid);
+        if (!source) return;
+        const host = source.host_name;
         try {
           let granted = await isPermissionGranted();
           if (!granted) granted = (await requestPermission()) === "granted";
-          if (granted) sendNotification({ id: notificationTarget(sessionSid), title: `🔔 ${host}${suffix}`, body });
+          if (granted) sendNotification({ id: notificationTarget(source), title: `🔔 ${host}${suffix}`, body });
         } catch { /* 通知失败静默——标签闪烁仍在 */ }
       })();
     };
@@ -3050,9 +3085,10 @@ export default function App() {
     });
     term.parser.registerOscHandler(777, (data) => {
       if (data.startsWith("TinySSH;")) {
-        if (background() && termsRef.current.get(sessionSid)?.term === term &&
+        if (termsRef.current.get(sessionSid)?.term === term &&
             sessionsRef.current.some(s => s.id === sessionSid && s.state === "Connected")) {
-          const notice = hookNotice(sessionSid, data);
+          refreshAgents(sessionSid);
+          const notice = hookNotice(sessionSid, data, background());
           if (notice) flashAndNotify(notice.name + " · " + noticeText(notice));
         }
         return true;
@@ -3427,11 +3463,13 @@ export default function App() {
       if (now - (lastBellNotifRef.current.get(key) ?? 0) < 10_000) return;
       lastBellNotifRef.current.set(key, now);
       void (async () => {
-        const host = sessionsRef.current.find((x) => x.id === sid)?.host_name ?? t("该会话");
+        const source = sessionsRef.current.find(x => x.id === sid);
+        if (!source) return;
+        const host = source.host_name;
         try {
           let granted = await isPermissionGranted();
           if (!granted) granted = (await requestPermission()) === "granted";
-          if (granted) sendNotification({ id: notificationTarget(sid), title: `🔔 ${host} · ${name}`, body });
+          if (granted) sendNotification({ id: notificationTarget(source), title: `🔔 ${host} · ${name}`, body });
         } catch { /* 通知失败静默——格子标题闪烁仍在 */ }
       })();
     };
@@ -7384,6 +7422,7 @@ export default function App() {
     identity: JSON.stringify(current && endpoints.get(current.id)) ?? "",
   });
   const projects = useProjects({
+    armProjectHooks,
     refs: persistentRefs, attaching, history: sessionHistory,
     resume: ref => void reattachPersistentRef(ref),
     host: current ? hosts.find(h => h.id === current.host_id) : workspaceHost,
@@ -10191,7 +10230,28 @@ export default function App() {
     if (!enabled) setSelectedHost(null);
     try { localStorage.setItem("ui.hostTabs", enabled ? "1" : "0"); } catch { /* 仅当前窗口 */ }
   };
-  const attentionSessions = sessions.filter(s => notices.has(s.id) || completed.has(s.id));
+  const waitingHosts = new Map<string,number>();
+  const addWaiting = (host: string) => waitingHosts.set(host,(waitingHosts.get(host) ?? 0) + 1);
+  const attentionSessions = sessions.filter(s => {
+    const waiting = activeAgents.get(s.id)?.phase === "waiting";
+    if (waiting) addWaiting(s.host_id);
+    return waiting || notices.has(s.id) || completed.has(s.id);
+  });
+  const detachedWaiting = persistentRefs.flatMap(row => {
+    const key = remoteKey(row);
+    const agent = remoteAgents.get(key);
+    if (agent?.phase !== "waiting" || localForRemote(sessions,row)) return [];
+    addWaiting(row.host_id);
+    const host = hosts.find(h => h.id === row.host_id);
+    const label = [host?.name, sessionHistory[key]?.alias || row.name, agent.name, t("等待输入")].filter(Boolean).join(" · ");
+    return [{label, button: <div key={key} className="tm-row">
+      <button className="tm-main" role="menuitem" disabled={attaching.has(key)} title={label}
+        data-testid="waiting-reattach" onClick={() => { setTabsMenuOpen(false); void reattachPersistentRef(row); }}>
+        <SessionSymbol name={agent.name}/><span className="tab-label">{label}</span>
+        <AgentActivity phase="waiting"/><span className="tm-state">{t("接回")}</span>
+      </button>
+    </div>}];
+  });
   const sessionMenuRows = (visible = sessions, filtered = false) => (
     <>
       {sessions.length === 0 && <div className="dim" style={{ padding: "6px 10px" }}>{t("暂无会话")}</div>}
@@ -10207,7 +10267,8 @@ export default function App() {
         // 文字退一档；正在输出只做静态辉光（菜单是瞬时界面，光环节拍只服务标签条）。
         const idle = idleMin[s.id];
         const live = liveSids.has(s.id);
-        const status = notice ? noticeText(notice) : completed.has(s.id) ? t("长命令已完成") : idle !== undefined ? idleText(idle) : st.text;
+        const status = info?.phase === "waiting" ? t("等待输入") : info?.phase === "done" ? t("本轮已完成") :
+          notice ? noticeText(notice) : completed.has(s.id) ? t("长命令已完成") : idle !== undefined ? idleText(idle) : st.text;
         return (
           <div className={"tm-row" + (sid === s.id ? " tm-active" : "")
             + (idle !== undefined ? " tm-idle" : "") + (live ? " tm-live" : "")}
@@ -10415,16 +10476,17 @@ export default function App() {
              标签筛选、收藏分组卡片、导入面板挂载点、设置钮与宽度抓手 */
           <Hostbar
             onLayout={desktopLayout ? switchLayout : undefined}
-            attentionCount={desktopLayout ? attentionSessions.length : 0}
+            attentionCount={desktopLayout ? attentionSessions.length + detachedWaiting.length : 0}
             onAttention={() => { setAttentionOnly(true); setTabsMenuOpen(true); }}
             byHost={byHost} onOpenHost={openHost}
+            waitingHosts={waitingHosts}
             alerts={notices.size ? new Set([...bellSids, ...notices.keys()]) : bellSids}
             hints={hints}
             actions={dockActions ? workspaceActions : undefined}
             hostSessions={(h, expanded) => {
               const preferred = preferredHosts.has(h.id) || retention.managed.has(h.id);
               const rows = (!sid && byHost && h.id === scopeId ? resumeRows : persistentRefs).filter(r => r.host_id === h.id);
-              return <HostPersistent notices={notices} activeAgents={activeAgents} history={sessionHistory} host={h.name} rows={rows} names={tabNames} current={sid} sessions={sessions}
+              return <HostPersistent remoteAgents={remoteAgents} live={liveSids} notices={notices} activeAgents={activeAgents} history={sessionHistory} host={h.name} rows={rows} names={tabNames} current={sid} sessions={sessions}
                 selected={expanded || !byHost || h.id === scopeId} pending={attaching} onOpen={reattachPersistentRef}
                 onDirect={preferred ? () => void createSession(h, false, undefined, undefined, true, undefined, true) : undefined} />;
             }}
@@ -10646,7 +10708,9 @@ export default function App() {
               const memberState = group
                 ? members.map((m) => `${tabNames[m.id] ?? m.host_name} ${stateLabel(m.state).text}`).join(" · ")
                 : agent ? st.text + " · " + t("{0} 运行中", agent) : st.text;
-              const memberStatusText = [memberState, project, !agent && notice?.name, notice && noticeText(notice)].filter(Boolean).join(" · ");
+              const phases = members.map(m => agentPhase(m, activeAgents, liveSids, notices));
+              const phase = phases.includes("waiting") ? "waiting" : phases.find(Boolean);
+              const memberStatusText = [memberState, phase && agentPhaseText(phase), project, !agent && notice?.name, notice && noticeText(notice)].filter(Boolean).join(" · ");
               // 十四轮：标签自定名（复制标签页后同名标签的区分），无则回退主机名。
               // 收纳态只显示前两个字，完整名称在悬停提示与可访问名称里
               const peer = scopeId && members.find(m => m.host_id !== scopeId);
@@ -10855,7 +10919,9 @@ export default function App() {
                   )}
                   {/* 状态点内套一层光环载体（terminal/activity.ts）：平时不可见，输出到达时
                       由节拍定时器用 WAAPI 在它身上放一圈；不接收指针，点它等于点状态点 */}
-                  <span className={"tab-dot " + st.cls} aria-hidden="true"><span className="tab-ping" /></span>
+                  {desktopLayout && phase && !e.collapsed && st.cls === "ok"
+                    ? <AgentActivity phase={phase} />
+                    : <span className={"tab-dot " + st.cls} aria-hidden="true"><span className="tab-ping" /></span>}
                   {group && groupRenaming !== null && groupRenamingGid === group.id && groupRenameSource === "tab" ? (
                     // 组标签行内改名（与分割条胶囊同一状态机；source=tab 时胶囊不渲染输入框）
                     <input
@@ -11042,7 +11108,7 @@ export default function App() {
             <button className="ghost tab-all" title={byHost ? t("全部会话") : t("所有标签")} aria-haspopup={desktopLayout ? "dialog" : "menu"} aria-expanded={tabsMenuOpen}
               aria-label={byHost ? t("全部会话") : t("所有标签")} onClick={() => setTabsMenuOpen(!tabsMenuOpen)}><span>{t("标签列表")}</span><IconChevronDown size={12} /></button>
             {tabsMenuOpen && (desktopLayout ? (
-              <SessionPicker sessions={attentionOnly ? attentionSessions : sessions}
+              <SessionPicker detached={attentionOnly ? detachedWaiting : undefined} sessions={attentionOnly ? attentionSessions : sessions}
                 attentionOnly={attentionOnly} showAll={() => setAttentionOnly(false)}
                 rows={(rows, filtered) => sessionMenuRows(rows, attentionOnly || filtered)}
                 identity={s => {
@@ -11501,7 +11567,9 @@ export default function App() {
                   .catch(() => {});
               }}
               busy={persistentModal.busy}
-              onAuthorize={(name, manage) => void confirmPersistentSession(name, manage)}
+              promptState={prompts.get(persistentModal.sid)}
+              onLaunch={launchInCurrent}
+              onAuthorize={(name, manage, tool) => void confirmPersistentSession(name, manage, tool)}
               onDecline={() => setPersistentModal(null)}
             />
           )}

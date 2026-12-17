@@ -221,6 +221,7 @@ pub trait ChannelHandle: Send + Sync {
         _path: &str,
         _uid: u32,
         _size: u64,
+        _digest: [u8; 32],
         _valid: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<()> {
         Err(crate::Error::InvalidInput("该通路不支持图片删除".into()))
@@ -268,6 +269,10 @@ pub trait ChannelHandle: Send + Sync {
 
     fn persistent_read_only(&self) -> bool {
         false
+    }
+
+    async fn launch_persistent_agent(&self, _data: &[u8]) -> Result<()> {
+        Err(crate::Error::Unsupported("需要持久会话".into()))
     }
 
     async fn verify_persistent_writer(&self) -> Result<()> {

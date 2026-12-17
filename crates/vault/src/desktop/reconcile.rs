@@ -24,6 +24,9 @@ pub struct Item {
     pub conflict: bool,
     pub blocked: bool,
     pub requires: Vec<String>,
+    // 内部口令仅随使用它的主机导入。复用时任选一台，普通密钥可独立导入。
+    pub password_for: Vec<String>,
+    pub credential_changed: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -198,9 +201,12 @@ impl Vault {
             .collect();
         if chosen.is_empty()
             || items.len() != selected.len()
-            || items
-                .iter()
-                .any(|i| i.blocked || !i.requires.iter().all(|r| chosen.contains(r)))
+            || items.iter().any(|i| {
+                i.blocked
+                    || !i.requires.iter().all(|r| chosen.contains(r))
+                    || (!i.password_for.is_empty()
+                        && !i.password_for.iter().any(|r| chosen.contains(r)))
+            })
         {
             return Err(invalid("请选择有效的变更及其依赖项"));
         }
@@ -300,6 +306,14 @@ impl Vault {
         if let Some(row) = local.keys.values().find(|k| !deleted(k)) {
             decrypt(&self.master, field(row, 5)?)?;
         }
+        let mut consumers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (id, host) in &beta.hosts {
+            if !deleted(host) && host[6] == "password" {
+                if let Some(key) = host[7].as_str() {
+                    consumers.entry(key).or_default().push(id);
+                }
+            }
+        }
         for (id, row) in &beta.keys {
             let current = local.keys.get(id);
             let remove = deleted(row);
@@ -307,8 +321,8 @@ impl Vault {
                 continue;
             }
             let password = field(row, 2)? == "password";
-            let linked = beta.hosts.values().find(|h| !deleted(h) && h[7] == *id);
             let internal = password && field(row, 1)?.starts_with("pwd:");
+            let linked = consumers.get(id.as_str());
             if !remove && internal && linked.is_none() {
                 continue;
             }
@@ -346,7 +360,10 @@ impl Vault {
                 label: if internal {
                     format!(
                         "Password · {}",
-                        linked.and_then(|h| h[1].as_str()).unwrap_or("—")
+                        linked
+                            .and_then(|ids| ids.first())
+                            .and_then(|id| beta.hosts[*id][1].as_str())
+                            .unwrap_or("—")
                     )
                 } else {
                     describe(row)
@@ -356,6 +373,16 @@ impl Vault {
                 conflict: blocked || changed,
                 blocked,
                 requires: vec![],
+                password_for: if internal && !remove {
+                    linked
+                        .into_iter()
+                        .flatten()
+                        .map(|id| format!("host:{id}"))
+                        .collect()
+                } else {
+                    vec![]
+                },
+                credential_changed: false,
             });
         }
         for (id, row) in &beta.hosts {
@@ -414,17 +441,24 @@ impl Vault {
                         requires.push(format!("key:{iid}"));
                     }
                 }
-                if let Some(j) = row[8].as_str() {
-                    if let Some(jump) = beta.hosts.get(j).filter(|r| !deleted(r)) {
-                        if local.hosts.get(j).is_none_or(|h| {
-                            deleted(h) || h[3..9] != jump[3..9] || h[12] != jump[12]
-                        }) {
-                            requires.push(format!("host:{j}"));
-                        }
-                    } else {
+                // 中间跳板的直接配置未变时，上游端点和信任关系仍可能已变。
+                let mut hop = row;
+                for _ in 0..3 {
+                    let Some(j) = hop[8].as_str() else { break };
+                    let Some(jump) = beta.hosts.get(j).filter(|r| !deleted(r)) else {
                         blocked = true;
+                        break;
+                    };
+                    if local
+                        .hosts
+                        .get(j)
+                        .is_none_or(|h| deleted(h) || h[3..9] != jump[3..9] || h[12] != jump[12])
+                    {
+                        requires.push(format!("host:{j}"));
                     }
+                    hop = jump;
                 }
+                blocked |= !hop[8].is_null();
             }
             items.push(Item {
                 id: code,
@@ -442,16 +476,28 @@ impl Vault {
                 conflict: ambiguous || blocked,
                 blocked,
                 requires,
+                password_for: vec![],
+                credential_changed: !remove && current.is_some_and(|old| old[6..8] != row[6..8]),
             });
         }
-        for _ in 0..4 {
+        loop {
             let available: HashSet<_> = items
                 .iter()
                 .filter(|i| !i.blocked)
                 .map(|i| i.id.clone())
                 .collect();
-            for item in &mut items {
-                item.blocked |= item.requires.iter().any(|r| !available.contains(r));
+            let mut changed = false;
+            for item in items.iter_mut().filter(|i| !i.blocked) {
+                if item.requires.iter().any(|r| !available.contains(r))
+                    || (!item.password_for.is_empty()
+                        && !item.password_for.iter().any(|r| available.contains(r)))
+                {
+                    item.blocked = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
         Ok(Preview {
@@ -678,10 +724,161 @@ mod tests {
         drop(b);
         let p = a.reconcile_beta(home, None, &[]).unwrap();
         assert!(p.items[0].conflict);
+        assert!(p
+            .items
+            .iter()
+            .filter(|i| i.id != "host:a")
+            .all(|i| i.blocked));
         let all = p.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
         assert!(a.reconcile_beta(home, Some(&p.token), &all).is_err());
         let hosts = a.list_hosts().unwrap();
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].name, "stable");
+    }
+
+    #[test]
+    fn rotated_password_requires_the_host_and_preserves_backup() {
+        let (dir, stable, beta) = pair();
+        let home = dir.path();
+        let db = home.join(".tinyssh/tinyssh.db");
+        let mut draft = host("app", "build");
+        let before = uuid::Uuid::new_v4().to_string();
+        let after = uuid::Uuid::new_v4().to_string();
+        draft.auth = AuthDraft::Password {
+            password: before.clone(),
+        };
+        stable.upsert_host(&draft).unwrap();
+        beta.sync_stable(&db).unwrap();
+        draft.auth = AuthDraft::Password {
+            password: after.clone(),
+        };
+        beta.upsert_host(&draft).unwrap();
+        drop(beta);
+        let preview = stable.reconcile_beta(home, None, &[]).unwrap();
+        let json = serde_json::to_string(&preview).unwrap();
+        assert!(!json.contains(&before) && !json.contains(&after));
+        let password_item = preview
+            .items
+            .iter()
+            .find(|i| i.id.starts_with("key:"))
+            .unwrap();
+        assert_eq!(password_item.password_for, ["host:app"]);
+        assert!(preview
+            .items
+            .iter()
+            .any(|i| i.id == "host:app" && i.credential_changed));
+        let key = password_item.id.clone();
+        let apply = |ids: &[String]| stable.reconcile_beta(home, Some(&preview.token), ids);
+        assert!(
+            apply(std::slice::from_ref(&key)).is_err(),
+            "detached password import"
+        );
+        assert!(apply(&["host:app".into()]).is_err());
+        let check = |v: &Vault, expected: &str| {
+            let hosts = v.list_hosts().unwrap();
+            assert_eq!(hosts.len(), 1);
+            assert!(v.host_secret(&hosts[0]).unwrap().1.as_str() == expected);
+        };
+        check(&stable, &before);
+        let result = apply(&[key, "host:app".into()]).unwrap();
+        check(&stable, &after);
+        assert!(stable
+            .reconcile_beta(home, None, &[])
+            .unwrap()
+            .items
+            .is_empty());
+        check(&vault(&result.backup.unwrap()), &before);
+    }
+
+    #[test]
+    fn new_host_must_confirm_changes_beyond_first_jump() {
+        let (dir, stable, beta) = pair();
+        let home = dir.path();
+        let mut edge = host("edge", "edge");
+        stable.upsert_host(&edge).unwrap();
+        let mut inner = host("inner", "inner");
+        inner.jump_host_id = Some("edge".into());
+        stable.upsert_host(&inner).unwrap();
+        beta.sync_stable(&home.join(".tinyssh/tinyssh.db")).unwrap();
+        edge.port = Some(2222);
+        stable.upsert_host(&edge).unwrap();
+        edge.port = Some(2223);
+        beta.upsert_host(&edge).unwrap();
+        let mut app = host("app", "app");
+        app.jump_host_id = Some("inner".into());
+        beta.upsert_host(&app).unwrap();
+        drop(beta);
+        let p = stable.reconcile_beta(home, None, &[]).unwrap();
+        let target = p.items.iter().find(|i| i.id == "host:app").unwrap();
+        assert_eq!(target.requires, ["host:edge"]);
+        assert!(p.items.iter().any(|i| i.id == "host:edge" && i.conflict));
+        let apply = |ids: &[String]| stable.reconcile_beta(home, Some(&p.token), ids);
+        assert!(apply(&["host:app".into()]).is_err());
+        apply(&["host:app".into(), "host:edge".into()]).unwrap();
+        assert!(stable
+            .list_hosts()
+            .unwrap()
+            .iter()
+            .any(|h| h.id == "edge" && h.port == 2223));
+        assert!(stable
+            .reconcile_beta(home, None, &[])
+            .unwrap()
+            .items
+            .is_empty());
+    }
+
+    #[test]
+    fn failed_jump_deletion_rolls_back_the_entire_batch() {
+        let (dir, stable, beta) = pair();
+        let home = dir.path();
+        stable.upsert_host(&host("jump", "gateway")).unwrap();
+        beta.sync_stable(&home.join(".tinyssh/tinyssh.db")).unwrap();
+        // 同步之后，正式版增加了依赖，Beta 侧看不到这台机器。
+        let mut target = host("internal", "internal");
+        target.jump_host_id = Some("jump".into());
+        stable.upsert_host(&target).unwrap();
+        beta.delete_host("jump").unwrap();
+        beta.upsert_host(&host("app", "app")).unwrap();
+        drop(beta);
+        let preview = stable.reconcile_beta(home, None, &[]).unwrap();
+        assert_eq!(preview.items.len(), 2);
+        assert!(preview.items.iter().all(|i| !i.blocked));
+        let apply = |ids: &[String]| stable.reconcile_beta(home, Some(&preview.token), ids);
+        let error = apply(&["host:app".into(), "host:jump".into()])
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("使用待删除的跳板"));
+        // 新增和删除都已在事务内执行，失败后仍可按原预览只导入新增项。
+        assert_eq!(
+            stable.reconcile_beta(home, None, &[]).unwrap().token,
+            preview.token
+        );
+        apply(&["host:app".into()]).unwrap();
+        assert_eq!(stable.list_hosts().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn blocked_host_cannot_leave_an_importable_password() {
+        let (dir, stable, beta) = pair();
+        let home = dir.path();
+        let mut app = host("app", "app");
+        stable.upsert_host(&app).unwrap();
+        stable.set_host_fingerprint("app", "original").unwrap();
+        beta.sync_stable(&home.join(".tinyssh/tinyssh.db")).unwrap();
+        app.auth = AuthDraft::Password {
+            password: uuid::Uuid::new_v4().to_string(),
+        };
+        beta.upsert_host(&app).unwrap();
+        beta.set_host_fingerprint("app", "different").unwrap();
+        drop(beta);
+        let p = stable.reconcile_beta(home, None, &[]).unwrap();
+        assert_eq!(p.items.len(), 2);
+        assert!(p.items.iter().all(|i| i.blocked));
+        let ids = p.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        assert!(stable.reconcile_beta(home, Some(&p.token), &ids).is_err());
+        assert!(Snapshot::read(&stable.conn.lock().unwrap())
+            .unwrap()
+            .keys
+            .is_empty());
     }
 }

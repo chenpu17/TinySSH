@@ -1,3 +1,4 @@
+import { AgentActivity } from "./agent-activity";
 // 主机栏（App.tsx 拆分⑤）：搜索（非受控+150ms 防抖）、标签筛选、收藏分组主机卡、
 // 导入面板挂载点、设置钮与宽度抓手。从 App.tsx 原样出仓，本文件只收 props 呈现，
 // 零语义变更。过滤/排序/相位文案用 app-data 共享口径（hostMatches/byName/phaseText）。
@@ -27,6 +28,7 @@ function readDisclosure(): Map<string, boolean> {
 }
 
 export interface HostbarProps {
+  waitingHosts: ReadonlyMap<string,number>;
   attentionCount: number;
   onAttention: () => void;
   onLayout?: (byHost: boolean) => void;
@@ -81,7 +83,7 @@ export interface HostbarProps {
 }
 
 export function Hostbar({
-  attentionCount, onAttention, onLayout, byHost, onOpenHost, alerts, hints,
+  attentionCount, onAttention, onLayout, byHost, onOpenHost, alerts, waitingHosts, hints,
   actions, hostSessions, settingsOpen, hostbarWidth, hosts, sessions, activeHostId, hostsLoaded, hostsError,
   matchingHosts, favHosts, otherHosts, allTags, activeTag,
   localHost, localShells, onLocalShell,
@@ -301,7 +303,10 @@ export function Hostbar({
                       <span className="host-name" title={h.name}>{h.name}</span>
                       {needsHostPassword(h) && <span className="auth-tag host-needs-password"
                         data-testid="host-needs-password">{t("待补密码")}</span>}
-                      {byHost && mine.some(s => alerts?.has(s.id)) &&
+                      {waitingHosts.has(h.id) ?
+                        <span className="host-waiting" data-testid="host-waiting" title={t("等待输入")} aria-label={t("等待输入")}>
+                          <AgentActivity phase="waiting"/>{waitingHosts.get(h.id)}
+                        </span> : byHost && mine.some(s => alerts?.has(s.id)) &&
                         <span className="host-alert" title={t("等待关注")}>◆</span>}
                       {mine.length > 0 && (
                         <span className={"auth-tag live-tag" + (anyOnline ? " on" : "")}

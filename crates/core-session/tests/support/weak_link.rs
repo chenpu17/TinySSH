@@ -98,3 +98,92 @@ pub async fn start(
     });
     port
 }
+
+/// Optional repeated outages on the *same* pooled SSH connection and PTYs.
+/// Each marker includes a shell-local counter so previous output cannot pass.
+pub async fn repeated_cuts(
+    manager: &super::SessionManager,
+    persistent: [&str; 2],
+    direct: &str,
+    cut: &watch::Sender<bool>,
+    trace_start: std::time::Instant,
+) {
+    use super::{confirm_direct_reconnect, human, wait_persistent_connected, wait_screen_contains};
+    use session_api::SessionApi;
+    let Some(value) = super::env_req("TINYSSH_CONTAINER_EXTRA_CUTS") else {
+        return;
+    };
+    let cycles = value
+        .parse::<usize>()
+        .expect("integer TINYSSH_CONTAINER_EXTRA_CUTS");
+    assert!((1..=20).contains(&cycles));
+    for cycle in 1..=cycles {
+        for (i, sid) in persistent.into_iter().enumerate() {
+            let cmd = "cycle=$((cycle+1)); printf 'READY_%s_%s_END\\n' \"$saved\" \"$cycle\"; sleep 1.5; for j in 1 2 3; do printf 'REPLAY_%s_%s_%s_END\\n' \"$saved\" \"$cycle\" \"$j\"; done\r";
+            manager
+                .send_keys(&human(), sid.to_owned(), cmd)
+                .await
+                .unwrap();
+            wait_screen_contains(
+                manager,
+                sid,
+                &format!("READY_{i}_{cycle}_END"),
+                Duration::from_secs(5),
+            )
+            .await;
+        }
+        cut.send(true).unwrap();
+        eprintln!(
+            "[link +{}ms] repeat {cycle} cut",
+            trace_start.elapsed().as_millis()
+        );
+        tokio::time::sleep(Duration::from_millis(2300)).await;
+        for sid in persistent {
+            let screen = manager.read_screen(&human(), sid.to_owned()).await.unwrap();
+            for role in 0..2 {
+                assert!(!screen.text.contains(&format!("REPLAY_{role}_{cycle}_")));
+            }
+        }
+        cut.send(false).unwrap();
+        let start = std::time::Instant::now();
+        eprintln!(
+            "[link +{}ms] repeat {cycle} restored",
+            trace_start.elapsed().as_millis()
+        );
+        let deadline = start + Duration::from_secs(20);
+        for (i, sid) in persistent.into_iter().enumerate() {
+            let screen = wait_screen_contains(
+                manager,
+                sid,
+                &format!("REPLAY_{i}_{cycle}_3_END"),
+                deadline.saturating_duration_since(std::time::Instant::now()),
+            )
+            .await;
+            let mut rest = screen.text.as_str();
+            for seq in 1..=3 {
+                let needle = format!("REPLAY_{i}_{cycle}_{seq}_END");
+                assert_eq!(screen.text.matches(&needle).count(), 1);
+                rest = rest.split_once(&needle).expect("replay out of order").1;
+            }
+            assert!(!screen.text.contains(&format!("REPLAY_{}_{cycle}_", 1 - i)));
+            wait_persistent_connected(manager, sid, deadline).await;
+            let cmd = "[ \"$before\" = \"$$\" ] && printf 'SAME_PID_%s_%s_END\\n' \"$saved\" \"$cycle\"\r";
+            manager
+                .send_keys(&human(), sid.to_owned(), cmd)
+                .await
+                .unwrap();
+            wait_screen_contains(
+                manager,
+                sid,
+                &format!("SAME_PID_{i}_{cycle}_END"),
+                Duration::from_secs(5),
+            )
+            .await;
+        }
+        eprintln!(
+            "[repeat] cycle={cycle} both_ptys_ms={}",
+            start.elapsed().as_millis()
+        );
+        confirm_direct_reconnect(manager, direct, &format!("CUT_{cycle}")).await;
+    }
+}
