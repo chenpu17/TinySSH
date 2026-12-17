@@ -1247,8 +1247,13 @@ impl SessionHandle {
                 }
                 Err(e) => {
                     tracing::warn!(session = %self.id, attempt, "reconnect failed: {e}");
-                    // 分片睡眠：停止重试的等待延迟 ≤250ms（整段 2s sleep 会吞停止请求）
-                    for _ in 0..8 {
+                    // 仍为 3 次尝试、总退避 6 秒。原先 0/2/4 秒尝试完还会
+                    // 空等 2 秒，期间网络恢复也只能报失败。最后一次失败直接收口。
+                    if attempt == 3 {
+                        continue;
+                    }
+                    // 分片等待，停止重试的检查间隔保持在 250 ms。
+                    for _ in 0..12 {
                         if *self.state.lock().await == SessionState::Closed {
                             return;
                         }

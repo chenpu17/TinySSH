@@ -792,7 +792,8 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
         }
         cut.send(true).unwrap();
         eprintln!("[link +{}ms] cut", trace_start.elapsed().as_millis());
-        tokio::time::sleep(Duration::from_millis(2300)).await;
+        // 立即拒绝重连时，原调度会在第 4 秒用完三次重试。
+        tokio::time::sleep(Duration::from_secs(5)).await;
         for (i, sid) in sessions.iter().enumerate() {
             let screen = m.read_screen(&human(), (*sid).clone()).await.unwrap();
             assert!(

@@ -233,8 +233,19 @@ async fn auto_reconnect_emits_full_sequence_then_disconnected() {
     let m = mgr();
     let h = hand_install(&m, "ssh", Arc::new(DeadChannel));
     let mut rx = m.center.state_tx.subscribe();
-    h.on_transport_reconnect().await;
-    let evs = drain_events(&mut rx, 5).await;
+    let started = tokio::time::Instant::now();
+    let task = tokio::spawn(async move {
+        h.on_transport_reconnect().await;
+        h
+    });
+    let mut evs = drain_events(&mut rx, 4).await;
+    // 立即拒绝的连接也必须给 5 秒断网留出恢复机会。
+    assert!(started.elapsed() >= Duration::from_secs(5));
+    let h = tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .expect("最后一次失败后不应继续退避")
+        .unwrap();
+    evs.extend(drain_events(&mut rx, 1).await);
     let seq: Vec<(SessionState, Option<u32>, Option<u32>)> = evs
         .iter()
         .map(|e| (e.state, e.attempt, e.max_attempts))
