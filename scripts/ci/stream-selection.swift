@@ -104,15 +104,58 @@ app.run()
       window.tabIds=()=>Array.from(document.querySelectorAll('.tabbar .tab'),el=>el.dataset.sid)
       window.initial=tabIds().sort().join()
       window.samples=[]
+      window.timeline=[]
+      // Test page only. Measure synchronous layout reads, focus and context
+      // creation within each click, without scheduling extra animation frames.
+      let trace
+      for(const key of ["clientWidth","clientHeight","getBoundingClientRect"]) {
+        const d=Object.getOwnPropertyDescriptor(Element.prototype,key)
+        const prop=d.get?"get":"value", read=d[prop]
+        d[prop]=function(...args){
+          if(!trace) return read.apply(this,args)
+          const start=performance.now()
+          const result=read.apply(this,args)
+          const elapsed=performance.now()-start
+          trace.layout+=elapsed
+          if(this.classList.contains("term-session")) trace.paneLayout+=elapsed
+          if(elapsed>(trace.peak??0)){
+            trace.peak=elapsed
+            trace.read=key+"."+this.className+"#"+this.id
+          }
+          return result
+        }
+        Object.defineProperty(Element.prototype,key,d)
+      }
+      const get=HTMLCanvasElement.prototype.getContext
+      HTMLCanvasElement.prototype.getContext=function(type,...args) {
+        if(!trace || !type.includes("webgl")) return get.call(this,type,...args)
+        const start=performance.now()
+        const result=get.call(this,type,...args)
+        trace.gl+=performance.now()-start
+        trace.contexts++
+        return result
+      }
+      document.addEventListener("focusin",e=>{
+        if(trace && e.target.matches(".xterm-helper-textarea"))
+          trace.focus=performance.now()-trace.start
+      },true)
+      window.addEventListener("click",()=>{if(trace) trace.dispatch=performance.now()-trace.start})
       document.addEventListener("click",event=>{
         if (!event.isTrusted || event.target.closest('.tab')?.dataset.sid !== window.targetSid) return
         const start=performance.now()
+        trace={start,layout:0,paneLayout:0,gl:0,contexts:0}
+        const target=document.querySelector('.term-session[data-sid="'+targetSid+'"]')
+        trace.nodes=target?.getElementsByTagName("*").length
+        trace.canvases=target?.getElementsByTagName("canvas").length
         function check() {
+          trace.firstFrame??=performance.now()-start
           const pane=document.querySelector('.term-session.active')
           if (document.querySelector('.tab-active')?.dataset.sid===window.targetSid &&
               pane?.dataset.sid===window.targetSid && pane.getBoundingClientRect().width>0 &&
               document.activeElement===pane.querySelector('.xterm-helper-textarea')) {
             samples.push(performance.now()-start)
+            timeline.push({...trace,total:samples.at(-1)})
+            trace=null
           } else requestAnimationFrame(check)
         }
         requestAnimationFrame(check)
@@ -132,7 +175,7 @@ app.run()
   try await ready("new Set(tabIds()).size===30 && initial===tabIds().sort().join()")
   try await wait(0.5)
   try await ready("document.activeElement===document.querySelector('.term-session.active .xterm-helper-textarea') && document.querySelector('.term-session.active')?.dataset.sid===targetSid")
-  let metrics = try await js("JSON.stringify({samples,coldP95:samples.slice(0,30).sort((a,b)=>a-b)[28],p95:samples.slice(30).sort((a,b)=>a-b)[28],max:Math.max(...samples.slice(30)),canvases:document.querySelectorAll('.term-session.active canvas').length})")
+  let metrics = try await js("JSON.stringify({samples,timeline,coldP95:samples.slice(0,30).sort((a,b)=>a-b)[28],p95:samples.slice(30).sort((a,b)=>a-b)[28],max:Math.max(...samples.slice(30)),canvases:document.querySelectorAll('.term-session.active canvas').length})")
   print(layout, metrics)
   if try await js("samples.slice(30).sort((a,b)=>a-b)[28]<=50") != "true" {exit(1)}
 }
