@@ -25,18 +25,19 @@ module.exports = {
     const write = data => page.evaluate(({id, data}) =>
       new Promise(done => window.__t_terms.get(id).write(data, done)), {id: sid, data});
     const read = () => page.evaluate(() => window.wheelLog.splice(0).join(""));
-    const wheel = async () => {
+    const wheel = async (rounds = 1) => {
       await read();
-      for (const dy of [-80, 80]) {
+      for (let i = 0; i < rounds * 2; i++) {
+        const dy = i % 2 ? 80 : -80;
         await page.mouse.wheel(0, dy);
-        await page.waitForTimeout(200);
+        await page.waitForTimeout(95);
       }
       return read();
     };
     const mouse = async label => {
-      const data = await wheel();
-      ck.check(label, /\x1b\[<64;\d+;\d+M/.test(data) && /\x1b\[<65;\d+;\d+M/.test(data)
-        && !/\x1b[O[][AB]/.test(data), JSON.stringify(data));
+      const data = await wheel(10);
+      ck.check(label, (data.match(/\x1b\[<64;\d+;\d+M/g) ?? []).length === 10 && (data.match(/\x1b\[<65;\d+;\d+M/g) ?? []).length === 10
+        && !/\x1b(?:O|\[)[AB]/.test(data), JSON.stringify(data));
     };
     await write("\x1b[?2004h\x1b[?1004h\x1b[?1049h\x1b[?1007l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
     await mouse("正常启动后发送上下滚轮");
