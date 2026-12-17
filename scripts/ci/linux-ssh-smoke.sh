@@ -24,6 +24,18 @@ if [[ -n ${3:-} ]]; then
   [[ $seconds == 0 && -f $3 ]] || { echo "Expected empty duration and a trusted previous helper" >&2; exit 2; }
   export TINYSSH_CONTAINER_PREVIOUS=$3
 fi
+cuts=""
+# SFTP 中断必须实际执行弱网流程，不能被升级夹具的提前返回静默跳过。
+if [[ -n ${TINYSSH_CONTAINER_SFTP_CUTS:-} || -n ${TINYSSH_CONTAINER_SFTP_OUTAGE_MS:-} ]]; then
+  cuts=${TINYSSH_CONTAINER_SFTP_CUTS:-1}
+  outage=${TINYSSH_CONTAINER_SFTP_OUTAGE_MS:-2300}
+  if [[ ${TINYSSH_CONTAINER_WEAK_LINK:-} != 1 || -n ${TINYSSH_CONTAINER_PREVIOUS:-} ||
+        ! $cuts =~ ^([1-9]|1[0-9]|20)$ || ! $outage =~ ^[1-9][0-9]{3,4}$ ]] ||
+     (( outage < 2300 || outage > 10000 )); then
+    echo "SFTP 断网验证需要弱网模式、1–20 轮、2300–10000 ms，不能同时测试升级" >&2
+    exit 2
+  fi
+fi
 # Repeated TCP cuts require the disposable weak-link fixture, after the SFTP cut.
 if [[ -n ${TINYSSH_CONTAINER_EXTRA_CUTS:-} ]]; then
   if [[ ${TINYSSH_CONTAINER_WEAK_LINK:-} != 1 || -n ${TINYSSH_CONTAINER_PREVIOUS:-} ||
@@ -111,6 +123,10 @@ for test in g2_live_linux_server_persistent_session_full_matrix g2_live_maxsessi
   cargo test --locked -j 4 -p core-session --test live_persistent_e2e -- "$test" --exact --ignored --nocapture 2>&1 | tee "$tmp/test.log"
   grep -q '1 passed; 0 failed' "$tmp/test.log"
   if grep -q '^skip:' "$tmp/test.log"; then exit 1; fi
+  if [[ $test == g2_live_linux_server_persistent_session_full_matrix && -n ${cuts:-} ]]; then
+    [[ $(grep -Fc '[CUT] stale edit and image undo rejected; fresh revision accepted' "$tmp/test.log") == "$cuts" ]]
+    grep -Fq "[SFTP_$cuts] direct SSH reconfirmed" "$tmp/test.log"
+  fi
   if [[ $test == g2_live_linux_server_persistent_session_full_matrix && -n ${TINYSSH_CONTAINER_EXTRA_CUTS:-} ]]; then
     grep -Fq "[repeat] cycle=$TINYSSH_CONTAINER_EXTRA_CUTS both_ptys_ms=" "$tmp/test.log"
     grep -Fq "[CUT_$TINYSSH_CONTAINER_EXTRA_CUTS] direct SSH reconfirmed" "$tmp/test.log"

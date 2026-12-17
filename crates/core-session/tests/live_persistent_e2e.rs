@@ -1093,22 +1093,6 @@ chmod +x "$d/codex" && echo "$d""#,
     // 在清理前切断临时容器的所有 TCP 流。两个 PTY 都要保留原来的 shell，
     // 且必须收到断线期间的输出。分段拼接标记，防止把命令回显当结果。
     if weak {
-        // Only the isolated weak-link fixture runs this block. Hold a live
-        // edit revision and clipboard receipt across a real TCP disconnect.
-        let file = exec_fresh_str(&m, &direct_sid, "mktemp -d").await;
-        let file = file.trim();
-        assert!(
-            file.starts_with("/tmp/")
-                && file
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
-        );
-        let edit_dir = file;
-        let filename = format!("{edit_dir}/original.txt");
-        let file = filename.as_str();
-        exec_fresh_str(&m, &direct_sid, &format!("printf baseline > {file}")).await;
-        let original = m.remote_text(&sid2, file, None).await.unwrap();
-        let png_path = m.upload_clipboard_png(&sid2, &TEST_PNG).await.unwrap();
         let sessions = [&sid1_gap, &sid2];
         // 断网与半开连接共享时间轴。只记录测试角色和状态，避免记录用户数据。
         let trace_start = Instant::now();
@@ -1134,124 +1118,164 @@ chmod +x "$d/codex" && echo "$d""#,
                 }
             }
         });
-        for (i, sid) in sessions.iter().enumerate() {
-            // Shell-local state and PID must both survive. The first marker is
-            // emitted before the cut, the numbered records entirely offline.
-            let cmd = format!("saved={i}; before=$$; turns=$((turns+1)); printf 'ARMED_%s\\n' \"$saved\"; sleep 2; for seq in 1 2 3 4; do printf 'TICK_%s_%s_END\\n' \"$saved\" \"$seq\"; done; printf 'OFFLINE_%s\\n' \"$saved\"\r");
-            m.send_keys(&human(), (*sid).clone(), &cmd).await.unwrap();
-            wait_screen_contains(&m, sid, &format!("ARMED_{i}"), Duration::from_secs(5)).await;
-        }
-        // Stop the TCP link only after a separate SSH channel has observed
-        // a partial SFTP staging file. Elapsed time alone is not evidence.
-        active.store(false, std::sync::atomic::Ordering::Release);
-        rtt.store(25, std::sync::atomic::Ordering::Release);
-        let local = tempfile::NamedTempFile::new().unwrap();
-        let body = "modified".repeat(65536);
-        std::fs::write(local.path(), &body).unwrap();
-        let watcher = format!(
-            r#"for i in $(seq 1 300); do
+        let repeats = env_req("TINYSSH_CONTAINER_SFTP_CUTS")
+            .map_or(1, |n| n.parse::<usize>().expect("SFTP cuts"));
+        assert!((1..=20).contains(&repeats));
+        let outage_ms = env_req("TINYSSH_CONTAINER_SFTP_OUTAGE_MS").map_or(2300, |n| {
+            n.parse::<u64>().expect("SFTP outage milliseconds")
+        });
+        assert!((2300..=10000).contains(&outage_ms));
+        for round in 1..=repeats {
+            // Only the isolated weak-link fixture runs this block. Hold a live
+            // edit revision and clipboard receipt across a real TCP disconnect.
+            let file = exec_fresh_str(&m, &direct_sid, "mktemp -d").await;
+            let file = file.trim();
+            assert!(
+                file.starts_with("/tmp/")
+                    && file
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+            );
+            let edit_dir = file;
+            let filename = format!("{edit_dir}/original.txt");
+            let file = filename.as_str();
+            exec_fresh_str(&m, &direct_sid, &format!("printf baseline > {file}")).await;
+            let original = m.remote_text(&sid2, file, None).await.unwrap();
+            let png_path = m.upload_clipboard_png(&sid2, &TEST_PNG).await.unwrap();
+            for (i, sid) in sessions.iter().enumerate() {
+                // Shell-local state and PID must both survive. The first marker is
+                // emitted before the cut, the numbered records entirely offline.
+                let cmd = format!("saved={i}; before=${{before:-$$}}; turns=$((turns+1)); printf 'ARMED_{round}_%s\\n' \"$saved\"; sleep 2; for seq in 1 2 3 4; do printf 'TICK_{round}_%s_%s_END\\n' \"$saved\" \"$seq\"; done; printf 'OFFLINE_{round}_%s\\n' \"$saved\"\r");
+                m.send_keys(&human(), (*sid).clone(), &cmd).await.unwrap();
+                wait_screen_contains(
+                    &m,
+                    sid,
+                    &format!("ARMED_{round}_{i}"),
+                    Duration::from_secs(5),
+                )
+                .await;
+            }
+            // Stop the TCP link only after a separate SSH channel has observed
+            // a partial SFTP staging file. Elapsed time alone is not evidence.
+            active.store(false, std::sync::atomic::Ordering::Release);
+            rtt.store(25, std::sync::atomic::Ordering::Release);
+            let local = tempfile::NamedTempFile::new().unwrap();
+            let body = "modified".repeat(65536);
+            std::fs::write(local.path(), &body).unwrap();
+            let watcher = format!(
+                r#"for i in $(seq 1 300); do
             for f in {edit_dir}/.tinyssh-*; do
                 test -s "$f" || continue
                 stat -c %s "$f"; exit
             done
             sleep 0.02
         done"#
-        );
-        let interrupt = async {
-            let progress = exec_fresh_str(&m, &direct_sid, &watcher).await;
-            let bytes = progress
-                .trim()
-                .parse::<usize>()
-                .expect("staging file not observed");
-            assert!((1..body.len()).contains(&bytes));
-            cut.send(true).unwrap();
-            eprintln!("[link +{}ms] cut", trace_start.elapsed().as_millis());
-            eprintln!(
-                "[CUT] interrupted SFTP write at {bytes} of {} bytes",
-                body.len()
             );
-        };
-        let (outcome, ()) = tokio::join!(
-            m.remote_text(&sid2, file, Some((&original.revision, &body))),
-            interrupt
-        );
-        let error = outcome
-            .err()
-            .expect("interrupted staging must fail")
-            .to_string();
-        assert!(
-            error.contains(&format!("{edit_dir}/.tinyssh-")),
-            "missing staging path after network loss: {error}"
-        );
-        assert_eq!(std::fs::read_to_string(local.path()).unwrap(), body);
-        rtt.store(0, std::sync::atomic::Ordering::Release);
-        active.store(true, std::sync::atomic::Ordering::Release);
-        tokio::time::sleep(Duration::from_millis(2300)).await;
-        for (i, sid) in sessions.iter().enumerate() {
-            let screen = m.read_screen(&human(), (*sid).clone()).await.unwrap();
+            let interrupt = async {
+                let progress = exec_fresh_str(&m, &direct_sid, &watcher).await;
+                let bytes = progress
+                    .trim()
+                    .parse::<usize>()
+                    .expect("staging file not observed");
+                assert!((1..body.len()).contains(&bytes));
+                cut.send(true).unwrap();
+                eprintln!("[link +{}ms] cut", trace_start.elapsed().as_millis());
+                eprintln!(
+                    "[CUT] interrupted SFTP write at {bytes} of {} bytes",
+                    body.len()
+                );
+            };
+            let (outcome, ()) = tokio::join!(
+                m.remote_text(&sid2, file, Some((&original.revision, &body))),
+                interrupt
+            );
+            eprintln!(
+                "[link +{}ms] staging returned",
+                trace_start.elapsed().as_millis()
+            );
+            let error = outcome
+                .err()
+                .expect("interrupted staging must fail")
+                .to_string();
             assert!(
-                !screen.text.contains(&format!("OFFLINE_{i}")),
-                "output arrived before reconnection"
+                error.contains(&format!("{edit_dir}/.tinyssh-")),
+                "missing staging path after network loss: {error}"
             );
-        }
-        assert!(tokio::time::timeout(
-            Duration::from_millis(500),
-            m.send_keys(&human(), sid2.clone(), "stale=1\r")
-        )
-        .await
-        .expect("offline input must not wait for reconnect")
-        .is_err());
-        let start = Instant::now();
-        cut.send(false).unwrap();
-        eprintln!("[link +{}ms] restored", trace_start.elapsed().as_millis());
-        for (i, sid) in sessions.iter().enumerate() {
-            let replay =
-                wait_screen_contains(&m, sid, &format!("OFFLINE_{i}"), Duration::from_secs(20))
-                    .await;
-            let mut offset = 0;
-            for seq in 1..=4 {
-                let marker = format!("TICK_{i}_{seq}_END");
-                assert_eq!(replay.text.matches(&marker).count(), 1);
-                offset += replay.text[offset..]
-                    .find(&marker)
-                    .expect("out of order replay")
-                    + marker.len();
-                assert!(!replay.text.contains(&format!("TICK_{}_{seq}_END", 1 - i)));
+            assert_eq!(std::fs::read_to_string(local.path()).unwrap(), body);
+            rtt.store(0, std::sync::atomic::Ordering::Release);
+            active.store(true, std::sync::atomic::Ordering::Release);
+            tokio::time::sleep(Duration::from_millis(outage_ms)).await;
+            for (i, sid) in sessions.iter().enumerate() {
+                let screen = m.read_screen(&human(), (*sid).clone()).await.unwrap();
+                assert!(
+                    !screen.text.contains(&format!("OFFLINE_{round}_{i}")),
+                    "output arrived before reconnection"
+                );
             }
-            wait_persistent_connected(&m, sid, start + Duration::from_secs(20)).await;
-            let cmd =
-                "[ \"$before\" = \"$$\" ] && printf 'RECONNECTED_%s_%s_STALE_%s\\n' \"$saved\" \"$turns\" \"${stale:-0}\"\r";
-            m.send_keys(&human(), (*sid).clone(), cmd).await.unwrap();
-            wait_screen_contains(
-                &m,
-                sid,
-                &format!("RECONNECTED_{i}_1_STALE_0"),
-                Duration::from_secs(5),
+            assert!(tokio::time::timeout(
+                Duration::from_millis(500),
+                m.send_keys(&human(), sid2.clone(), "stale=1\r")
             )
-            .await;
-            eprintln!(
-                "[weak reconnect] PTY {i} confirmed in {} ms",
-                start.elapsed().as_millis()
-            );
-        }
-
-        confirm_direct_reconnect(&m, &direct_sid, "CUT").await;
-        assert!(m
-            .remote_text(&sid2, file, Some((&original.revision, "stale edit")))
             .await
+            .expect("offline input must not wait for reconnect")
             .is_err());
-        let refreshed = m.remote_text(&sid2, file, None).await.unwrap();
-        assert_eq!(refreshed.text, "baseline");
-        m.remote_text(&sid2, file, Some((&refreshed.revision, "fresh edit")))
-            .await
-            .unwrap();
-        assert_eq!(
-            m.remote_text(&sid2, file, None).await.unwrap().text,
-            "fresh edit"
-        );
-        assert!(m.remove_clipboard_png(&sid2, &png_path).await.is_err());
-        let directory = png_path.rsplit_once('/').unwrap().0;
-        assert_eq!(
+            let start = Instant::now();
+            cut.send(false).unwrap();
+            eprintln!("[link +{}ms] restored", trace_start.elapsed().as_millis());
+            for (i, sid) in sessions.iter().enumerate() {
+                let replay = wait_screen_contains(
+                    &m,
+                    sid,
+                    &format!("OFFLINE_{round}_{i}"),
+                    Duration::from_secs(20),
+                )
+                .await;
+                let mut offset = 0;
+                for seq in 1..=4 {
+                    let marker = format!("TICK_{round}_{i}_{seq}_END");
+                    assert_eq!(replay.text.matches(&marker).count(), 1);
+                    offset += replay.text[offset..]
+                        .find(&marker)
+                        .expect("out of order replay")
+                        + marker.len();
+                    assert!(!replay
+                        .text
+                        .contains(&format!("TICK_{round}_{}_{seq}_END", 1 - i)));
+                }
+                wait_persistent_connected(&m, sid, start + Duration::from_secs(20)).await;
+                let cmd =
+                "[ \"$before\" = \"$$\" ] && printf 'RECONNECTED_%s_%s_STALE_%s\\n' \"$saved\" \"$turns\" \"${stale:-0}\"\r";
+                m.send_keys(&human(), (*sid).clone(), cmd).await.unwrap();
+                wait_screen_contains(
+                    &m,
+                    sid,
+                    &format!("RECONNECTED_{i}_{round}_STALE_0"),
+                    Duration::from_secs(5),
+                )
+                .await;
+                eprintln!(
+                    "[weak reconnect] PTY {i} confirmed in {} ms",
+                    start.elapsed().as_millis()
+                );
+            }
+
+            confirm_direct_reconnect(&m, &direct_sid, &format!("SFTP_{round}")).await;
+            assert!(m
+                .remote_text(&sid2, file, Some((&original.revision, "stale edit")))
+                .await
+                .is_err());
+            let refreshed = m.remote_text(&sid2, file, None).await.unwrap();
+            assert_eq!(refreshed.text, "baseline");
+            m.remote_text(&sid2, file, Some((&refreshed.revision, "fresh edit")))
+                .await
+                .unwrap();
+            assert_eq!(
+                m.remote_text(&sid2, file, None).await.unwrap().text,
+                "fresh edit"
+            );
+            assert!(m.remove_clipboard_png(&sid2, &png_path).await.is_err());
+            let directory = png_path.rsplit_once('/').unwrap().0;
+            assert_eq!(
             exec_fresh_str(
                 &m,
                 &direct_sid,
@@ -1263,8 +1287,8 @@ chmod +x "$d/codex" && echo "$d""#,
             .trim(),
             "retained"
         );
-        eprintln!("[CUT] stale edit and image undo rejected; fresh revision accepted");
-
+            eprintln!("[CUT] stale edit and image undo rejected; fresh revision accepted");
+        }
         weak_link::repeated_cuts(
             &m,
             sessions.map(String::as_str),

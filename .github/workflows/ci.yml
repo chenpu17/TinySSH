@@ -351,6 +351,9 @@ jobs:
         run: bash scripts/ci/linux-ssh-smoke.sh ${{ matrix.arch }}
         env:
           TINYSSH_CONTAINER_WEAK_LINK: "1"
+          # SFTP 写入中断 5 秒，随后再检查同一对 PTY 的 2.3 秒短断网。
+          TINYSSH_CONTAINER_SFTP_OUTAGE_MS: "5000"
+          TINYSSH_CONTAINER_EXTRA_CUTS: "1"
           TINYSSH_FLOOD_ROUNDS: "8"
 
   tier3:
