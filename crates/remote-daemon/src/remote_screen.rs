@@ -62,6 +62,7 @@ pub struct TrackedModes {
     pub mouse_drag: bool,
     pub mouse_motion: bool,
     pub sgr_mouse: bool,
+    pub alternate_scroll: bool,
     pub line_wrap: bool,
 }
 
@@ -78,6 +79,7 @@ impl TrackedModes {
             mouse_drag: m.contains(TermMode::MOUSE_DRAG),
             mouse_motion: m.contains(TermMode::MOUSE_MOTION),
             sgr_mouse: m.contains(TermMode::SGR_MOUSE),
+            alternate_scroll: m.contains(TermMode::ALTERNATE_SCROLL),
             line_wrap: m.contains(TermMode::LINE_WRAP),
         }
     }
@@ -91,11 +93,18 @@ impl TrackedModes {
         emit("1", self.app_cursor);
         emit("7", self.line_wrap);
         emit("25", self.show_cursor);
-        emit("1000", self.mouse_report_click);
-        emit("1002", self.mouse_drag);
-        emit("1003", self.mouse_motion);
+        // RIS already disabled mouse tracking. In xterm.js resetting *any*
+        // of these mutually exclusive protocols clears the selected one.
+        if self.mouse_motion {
+            emit("1003", true);
+        } else if self.mouse_drag {
+            emit("1002", true);
+        } else if self.mouse_report_click {
+            emit("1000", true);
+        }
         emit("1004", self.focus_in_out);
         emit("1006", self.sgr_mouse);
+        emit("1007", self.alternate_scroll);
         emit("2004", self.bracketed_paste);
         if self.app_keypad {
             out.extend_from_slice(b"\x1b=");
@@ -355,6 +364,31 @@ fn alt_entry_len(bytes: &[u8]) -> Option<usize> {
         Some(PREFIX.len() + end + 1)
     } else {
         Some(1)
+    }
+}
+
+#[test]
+fn snapshot_preserves_wheel_policy_and_exclusive_mouse_protocol() {
+    for protocol in ["1000", "1002", "1003", "none"] {
+        for scroll in ['h', 'l'] {
+            let mut src = RemoteScreen::new(Geometry::new(80, 24), 0);
+            src.feed(b"\x1b[?1049h\x1b[?1006h");
+            src.feed(format!("\x1b[?1007{scroll}").as_bytes());
+            if protocol != "none" {
+                src.feed(format!("\x1b[?{protocol}h").as_bytes());
+            }
+            let vt = src.export_resync_vt();
+            let mut restored = RemoteScreen::new(Geometry::new(80, 24), 0);
+            restored.feed(&vt);
+            assert_eq!(src.modes(), restored.modes());
+            assert_eq!(restored.modes().alternate_scroll, scroll == 'h');
+            // Alacritty and xterm.js differ on resetting inactive protocols.
+            let vt = String::from_utf8(vt).unwrap();
+            for code in ["1000", "1002", "1003"] {
+                assert!(!vt.contains(&format!("\x1b[?{code}l")));
+                assert_eq!(vt.contains(&format!("\x1b[?{code}h")), code == protocol);
+            }
+        }
     }
 }
 

@@ -893,6 +893,19 @@ impl Screen {
             application_cursor: mode(TermMode::APP_CURSOR),
             bracketed_paste: mode(TermMode::BRACKETED_PASTE),
             origin_mode: mode(TermMode::ORIGIN),
+            mouse: Some(session_api::MouseModes {
+                protocol: if mode(TermMode::MOUSE_MOTION) {
+                    1003
+                } else if mode(TermMode::MOUSE_DRAG) {
+                    1002
+                } else if mode(TermMode::MOUSE_REPORT_CLICK) {
+                    1000
+                } else {
+                    0
+                },
+                sgr: mode(TermMode::SGR_MOUSE),
+                alternate_scroll: mode(TermMode::ALTERNATE_SCROLL),
+            }),
         };
 
         ScreenCheckpoint {
@@ -1331,6 +1344,19 @@ mod tests {
         assert_ne!(u.flags & cell_flags::UNDERLINE, 0);
         let t = row0.iter().find(|r| r.text == "T").expect("T run");
         assert_eq!(t.fg, Some(ColorSpec::Rgb(10, 20, 30)));
+    }
+
+    #[test]
+    fn checkpoint_keeps_live_mouse_tracking() {
+        let mut s = screen();
+        s.feed(b"\x1b[?1049h\x1b[?1007l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+        let m = s.checkpoint().modes.mouse.unwrap();
+        assert_eq!(m.protocol, 1003);
+        assert!(m.sgr && !m.alternate_scroll);
+        s.feed(b"\x1b[?1003l\x1b[?1007h");
+        let m = s.checkpoint().modes.mouse.unwrap();
+        assert_eq!(m.protocol, 0);
+        assert!(m.alternate_scroll);
     }
 
     #[test]

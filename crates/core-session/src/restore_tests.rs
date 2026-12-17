@@ -276,6 +276,7 @@ fn checkpoint_tail_keeps_tail_and_cursor() {
             application_cursor: false,
             bracketed_paste: false,
             origin_mode: false,
+            mouse: None,
         },
         title: None,
     };
@@ -363,6 +364,7 @@ fn entry_of(host: &str, huge: bool) -> RestoreEntry {
                 application_cursor: false,
                 bracketed_paste: false,
                 origin_mode: false,
+                mouse: None,
             },
             title: None,
         },
