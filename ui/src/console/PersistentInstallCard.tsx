@@ -113,6 +113,10 @@ export function PersistentInstallCard({
     return () => { active = false; };
   }, [installed, hostId, targetSid, revision]);
   const [showOffline, setShowOffline] = useState(false);
+  const offlineRow = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (showOffline) offlineRow.current?.scrollIntoView({block: "nearest"});
+  }, [showOffline, tool]);
   const canUpdate = installed && versionState === "older" && supported;
   const canProceed = supported || installed || bundleDir.trim().length > 0;
 
@@ -256,13 +260,14 @@ export function PersistentInstallCard({
               <button
                 type="button"
                 className="ghost pi-offline-toggle"
+                aria-expanded={showOffline}
                 disabled={busy}
                 onClick={() => setShowOffline((v) => !v)}
               >
                 {showOffline ? t("收起离线包选项") : t("内网主机？指定本地离线助手目录（可选）")}
               </button>
               {showOffline && (
-                <div className="pi-offline-row">
+                <div className="pi-offline-row" ref={offlineRow}>
                   <input
                     type="text"
                     className="sc-filter-input mono"

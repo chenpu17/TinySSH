@@ -112,14 +112,19 @@ body:has(.pi-overlay) .toast-stack .toast.ok:not(:has(.toast-act)) { visibility:
   .desktop-workspace .pi-card .pi-agent { margin-bottom: 8px; gap: 3px; }
   .desktop-workspace .pi-card .pi-note:last-child { margin-bottom: 0; }
   .desktop-workspace .pi-card .pi-row { padding-block: 5px; }
-  .desktop-workspace .pi-card .pi-create {
-    display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 12px;
-  }
   .desktop-workspace .pi-card .pi-note { margin-block: 5px 8px; }
 }
 
 /* Keep the selected tool by the confirmation action when the directory scrolls. */
 .desktop-workspace .pi-card .pi-new { flex:none; margin-top:8px; }
-.desktop-workspace .pi-card .pi-new .pi-create { margin:0; }
+/* 大字号英文启动选项的宽度由文字决定，标签放在控件上方，避免挤占输入区。 */
+.desktop-workspace .pi-card .pi-new .pi-create {
+  margin: 0;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: var(--type-control);
+  color: var(--text-sub);
+}
+.desktop-workspace .pi-new .pi-create:last-child { flex-basis: 20em; }
+.desktop-workspace .pi-new :is(input, select) { color: var(--text); }
 .desktop-workspace .pi-card .pi-agent-hint { margin-top:6px; }
 .desktop-workspace .pi-new select { min-height:36px; }

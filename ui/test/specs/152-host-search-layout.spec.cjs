@@ -46,8 +46,33 @@ module.exports = {
     const dialog = page.locator(".pi-card");
     ck.check("离线安装说明、目录提示和按钮均已翻译",
       !/[\u4e00-\u9fff]/.test(await dialog.innerText() + await id("persistent-bundle-dir-input").getAttribute("placeholder")));
-    ck.check("会话名输入框没有被固定操作栏盖住", await id("persistent-name").evaluate(el =>
-      el.getBoundingClientRect().bottom <= el.closest(".pi-body").getBoundingClientRect().bottom));
+    const visibleField = el => {
+      const r = el.getBoundingClientRect();
+      const card = el.closest(".pi-card");
+      const bounds = card.getBoundingClientRect();
+      const footer = card.querySelector(".pi-actions").getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.left >= bounds.left && r.right <= bounds.right &&
+        r.top >= bounds.top && r.bottom <= footer.top &&
+        [r.top + 3, r.bottom - 3].every(y => el.contains(document.elementFromPoint(r.left + r.width/2, y)));
+    };
+    const directory = id("persistent-bundle-dir-input");
+    ck.check("展开离线选项后目录可直接输入", await directory.evaluate(visibleField));
+    const tool = id("persistent-tool");
+    await tool.selectOption("claude");
+    await dialog.locator(".pi-agent-hint").waitFor();
+    ck.check("出现提醒说明后目录仍可见", await directory.evaluate(visibleField));
+    const name = id("persistent-name");
+    ck.check("会话名与启动方式均完整可点击", await name.evaluate(visibleField) && await tool.evaluate(visibleField));
+    ck.check("会话名保留输入空间", await name.evaluate(el => el.clientWidth >= 150));
+    ck.check("完整显示 Claude Code 启动方式", await tool.evaluate(el => {
+      const ctx = document.createElement("canvas").getContext("2d");
+      const style = getComputedStyle(el);
+      ctx.font = style.font;
+      const textWidth = ctx.measureText(el.selectedOptions[0].text).width;
+      return textWidth + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + 24 <= el.clientWidth;
+    }));
+    await dialog.locator(".pi-body").evaluate(el => { el.scrollTop = 0; });
+    ck.check("正文滚回顶部后仍能直接操作两个固定控件", await name.evaluate(visibleField) && await tool.evaluate(visibleField));
     ck.check("无需滚动即可点击两个完整按钮", await dialog.locator(".pi-actions button").evaluateAll(els =>
       els.length === 2 && els.every(el => {
         const r = el.getBoundingClientRect(), box = el.closest(".pi-card").getBoundingClientRect();
