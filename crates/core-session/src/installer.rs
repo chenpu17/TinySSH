@@ -352,6 +352,62 @@ const PROBE_CMD: &str = concat!(
     "else printf 'INSTALLED=0\\n'; fi"
 );
 
+/// Single Linux daemon sample. Excludes bridge processes and all PTY children.
+#[derive(Debug, Serialize)]
+pub struct DaemonUsage {
+    pub cpu_percent: f64,
+    pub rss_kib: u64,
+}
+
+fn parse_daemon_usage(stdout: &str) -> Option<DaemonUsage> {
+    let line = stdout
+        .lines()
+        .find_map(|s| s.strip_prefix("TINYSSH_USAGE "))?;
+    let mut fields = line.split_ascii_whitespace();
+    let hz = fields.next()?.parse::<u32>().ok()?;
+    let start = fields.next()?.parse::<u64>().ok()?;
+    let t0 = fields.next()?.parse::<f64>().ok()?;
+    let ticks0 = fields.next()?.parse::<u64>().ok()?;
+    let end = fields.next()?.parse::<u64>().ok()?;
+    let t1 = fields.next()?.parse::<f64>().ok()?;
+    let ticks1 = fields.next()?.parse::<u64>().ok()?;
+    let rss_kib = fields.next()?.parse::<u64>().ok()?;
+    let dt = t1 - t0;
+    if fields.next().is_some()
+        || hz == 0
+        || start != end
+        || !(0.25..=5.0).contains(&dt)
+        || rss_kib == 0
+    {
+        return None;
+    }
+    let cpu_percent = 100.0 * ticks1.checked_sub(ticks0)? as f64 / (f64::from(hz) * dt);
+    Some(DaemonUsage {
+        cpu_percent,
+        rss_kib,
+    })
+}
+
+pub async fn daemon_usage(channel: &dyn ChannelHandle) -> Result<Option<DaemonUsage>> {
+    let timeout = Duration::from_secs(5);
+    let opts = ExecOpts {
+        mode: session_api::ExecMode::Fresh,
+        timeout: Some(timeout),
+        output_cap: Some(2048),
+        env: Default::default(),
+    };
+    let cmd = format!("sh -c {}", sh_quote(include_str!("daemon_usage.sh")));
+    let out = channel
+        .exec_fresh(
+            &cmd,
+            &opts,
+            Instant::now() + timeout,
+            &CancellationToken::new(),
+        )
+        .await?;
+    Ok(parse_daemon_usage(&String::from_utf8_lossy(&out.stdout)))
+}
+
 /// Probe remote OS, architecture, `$HOME`, and whether `tinyssh-sessiond` is already installed.
 pub async fn probe_remote_daemon(channel: &dyn ChannelHandle) -> Result<RemoteDaemonProbe> {
     let cancel = CancellationToken::new();
@@ -616,6 +672,24 @@ async fn run_checked_exec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_is_per_core_and_rejects_invalid_or_restarted_samples() {
+        let sample =
+            parse_daemon_usage("banner\nTINYSSH_USAGE 100 1 10.0 300 1 10.5 360 2048").unwrap();
+        assert_eq!(sample.cpu_percent, 120.);
+        assert_eq!(sample.rss_kib, 2048);
+        for bad in [
+            "",
+            "100 1 10 1 2 10.5 2 1",
+            "0 1 10 1 1 11 2 1",
+            "100 1 NaN 1 1 11 2 1",
+            "100 1 10 3 1 11 2 1",
+            "100 1 10 3 1 10 4 1",
+        ] {
+            assert!(parse_daemon_usage(&format!("TINYSSH_USAGE {bad}")).is_none());
+        }
+    }
 
     #[test]
     fn probe_parser_handles_supported_and_installed_linux_hosts() {

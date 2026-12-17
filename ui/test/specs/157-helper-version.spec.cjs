@@ -13,7 +13,13 @@ module.exports = {
         export * from ${src};
         import {invoke as original} from ${src};
         window.installCalls = [];
+        window.usageCalls = 0;
         export async function invoke(cmd,args) {
+          if (cmd==="persistent_daemon_usage") {
+            window.usageCalls++;
+            if (window.noUsage) throw new Error("no proc");
+            return {cpu_percent: 102.5, rss_kib: 3584};
+          }
           if (cmd==="probe_persistent_host") {
             return {...await original(cmd,args),installed:true,version_state:window.versionState,
               installed_version:"tinyssh-sessiond 2.0.0-beta.1 protocol=2 range=2..=2"};
@@ -51,7 +57,18 @@ module.exports = {
     ck.check("旧版和更新目标均可见",(await id("helper-version").innerText()).includes("2.0.0-beta.1") &&
       (await id("helper-update").innerText()).includes(version));
     ck.eq("打开面板不更新",await page.evaluate(()=>window.installCalls.length),0);
+    const usage = id("helper-usage");
+    await usage.filter({hasText:"102.5%"}).waitFor();
+    ck.check("助手单核 CPU 和 RSS 可读，架构收进详情", (await usage.innerText()).includes("3.5 MiB") &&
+      !(await usage.innerText()).includes("musl") && (await usage.getAttribute("title")).includes("musl") &&
+      await usage.evaluate(el => el.scrollWidth <= el.clientWidth && el.parentElement.scrollWidth <= el.parentElement.clientWidth));
     if (process.env.TINYSSH_UI_SHOTS) await page.screenshot({path:path.join(process.env.TINYSSH_UI_SHOTS,"versions.png")});
+    const calls = await page.evaluate(() => { window.noUsage=true; return window.usageCalls; });
+    await page.locator(".pi-directory-head button").click();
+    await usage.filter({hasText:"暂不可用"}).waitFor();
+    ck.eq("刷新只取一次样，失败不残留上次读数", await page.evaluate(()=>window.usageCalls), calls+1);
+    ck.check("权限不足不影响会话和更新", !(await usage.innerText()).includes("%") &&
+      await id("persistent-directory").isVisible() && await id("helper-update").isEnabled());
     await page.locator(".pi-offline-toggle").click();
     await id("persistent-bundle-dir-input").fill("/tmp/verified");
     await id("helper-update").click();

@@ -809,6 +809,12 @@
 .pi-directory-head { font-size: var(--type-control); }
 .pi-directory-head small { margin-left: auto; font-size: var(--type-caption); overflow-wrap: anywhere; }
 .pi-directory-head > span { flex: none; }
+.pi-usage {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 12px;
+  font-variant-numeric: tabular-nums; color: var(--text-sub);
+}
+.pi-usage span { white-space: nowrap; }
+.pi-usage b { color: var(--text); font-weight: 550; }
 .pi-directory {
   padding: 5px; margin-top: 7px; max-height: min(32vh, 310px); overflow: auto;
   color: var(--text-sub); font-size: var(--type-control); overflow-wrap: anywhere;

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useDialogFocus, friendlyError } from "../app-data";
 import { invoke } from "../adapter/bridge";
-import type { RemoteDaemonProbe, RemoteSessionRef, SessionInfo } from "../adapter/wire";
+import type { DaemonUsage, RemoteDaemonProbe, RemoteSessionRef, SessionInfo } from "../adapter/wire";
 import { IconDetach, IconPersistent, IconRefresh, IconSearch, IconStop } from "../icons";
 import { localForRemote, remoteKey } from "../workspace/persistent";
 import { t } from "../i18n";
@@ -69,6 +69,8 @@ export function PersistentInstallCard({
   const [name, setName] = useState("");
   const [manageOnInstall, setManageOnInstall] = useState(true);
   const [revision, setRevision] = useState(0);
+  const [usage, setUsage] = useState<DaemonUsage | null | undefined>();
+  const targetSid = target?.id;
   const [remote, setRemote] = useState<RemoteSessionRef[] | null>(null);
   const [failure, setFailure] = useState("");
   const [filter, setFilter] = useState("");
@@ -85,12 +87,19 @@ export function PersistentInstallCard({
     let active = true;
     setLoading(true);
     setFailure("");
+    setUsage(undefined);
     invoke("list_remote_sessions", { hostId }).then(rows => {
-      if (active) setRemote(rows);
+      if (!active) return;
+      setRemote(rows);
+      // Listing can start an idle daemon. Sample only after it returns, once per refresh.
+      if (!targetSid) { setUsage(null); return; }
+      void invoke("persistent_daemon_usage", { sid: targetSid })
+        .then(value => { if (active) setUsage(value); })
+        .catch(() => { if (active) setUsage(null); });
     }).catch(e => { if (active) setFailure(friendlyError(e)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [installed, hostId, revision]);
+  }, [installed, hostId, targetSid, revision]);
   const [showOffline, setShowOffline] = useState(false);
   const canUpdate = installed && versionState === "older" && supported;
   const canProceed = supported || installed || bundleDir.trim().length > 0;
@@ -131,7 +140,7 @@ export function PersistentInstallCard({
             </div>
           </div>}
           {installed && <div className="pi-version" data-testid="helper-version">
-            <div>{t("已部署助手")} <bdi className="mono">{installedVersion ? "v" + installedVersion : t("版本未知")}</bdi></div>
+            <div title={targetArch}>{t("已部署助手")} <bdi className="mono">{installedVersion ? "v" + installedVersion : t("版本未知")}</bdi></div>
             {canUpdate ? <>
               <button type="button" className="ghost sc-pill-btn" data-testid="helper-update" disabled={busy}
                 onClick={onUpdate}>{t("授权更新至 v{0}", version)}</button>
@@ -143,8 +152,14 @@ export function PersistentInstallCard({
           {installed ? <>
             <div className="pi-directory-head">
               <span>{t("运行中")}{remote && !failure && ` · ${remote.length}`}</span>
-              <small className="dim">{targetArch} · {t("已安装")}</small>
-              <button className="ghost icon-btn" disabled={busy || loading} title={t("刷新")} aria-label={t("刷新")}
+              <small className="pi-usage" data-testid="helper-usage"
+                title={[targetArch, t("仅统计常驻助手进程，排除桥接和会话内程序。CPU 以单核为 100%，内存为常驻集。打开或刷新时采样。")].join(" · ")}>
+                {failure || usage === null ? t("助手占用暂不可用") : !usage ? t("正在采样助手占用…") : <>
+                  <span>{t("助手")} CPU <b>{usage.cpu_percent.toFixed(1)}%</b></span>
+                  <span>{t("内存")} <b>{(usage.rss_kib / 1024).toFixed(1)} MiB</b></span>
+                </>}
+              </small>
+              <button className="ghost icon-btn" disabled={busy || loading || (!failure && usage === undefined)} title={t("刷新")} aria-label={t("刷新")}
                 onClick={() => setRevision(n => n + 1)}><IconRefresh size={14} /></button>
             </div>
             {remote && (remote.length > 3 || filter) && (

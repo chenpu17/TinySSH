@@ -20,6 +20,18 @@ pub(crate) struct PersistentDaemonInfo {
 }
 
 #[tauri::command]
+pub(crate) async fn persistent_daemon_usage(
+    state: ApiState<'_>,
+    sid: SessionId,
+) -> CmdResult<Option<core_session::installer::DaemonUsage>> {
+    state
+        .api
+        .persistent_daemon_usage(&sid)
+        .await
+        .map_err(WireError::from)
+}
+
+#[tauri::command]
 pub(crate) async fn persistent_agents(
     state: ApiState<'_>,
     sid: SessionId,

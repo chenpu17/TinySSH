@@ -658,6 +658,23 @@ impl SessionManager {
         Ok(refs)
     }
 
+    pub async fn persistent_daemon_usage(
+        &self,
+        sid: &str,
+    ) -> Result<Option<crate::installer::DaemonUsage>> {
+        let h = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(sid)
+            .cloned()
+            .ok_or(Error::SessionNotFound)?;
+        if h.kind != "ssh" {
+            return Ok(None);
+        }
+        crate::installer::daemon_usage(h.channel.as_ref()).await
+    }
+
     /// 2.0 显式触发远端持久会话环境探测（仅在用户主动点开「启用持久会话」时执行）。
     pub async fn probe_persistent_host(
         &self,

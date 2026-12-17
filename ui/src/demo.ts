@@ -2860,6 +2860,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         install_requires_explicit_consent: true,
       };
     }
+    case "persistent_daemon_usage": return { cpu_percent: 2.1, rss_kib: 3968 };
     case "probe_persistent_host": {
       const sid = args?.sid as string;
       const s = demoState.sessions.find((x) => x.id === sid);
