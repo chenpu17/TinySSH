@@ -410,11 +410,33 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
     if env_req("TINYSSH_LIVE_ADDRESS").as_deref() == Some("127.0.0.1")
         && env_req("TINYSSH_CONTAINER_SOAK_SECONDS").is_some()
     {
+        let (running, rows) = m
+            .remote_session_directory(&human(), &host_id)
+            .await
+            .unwrap();
+        assert_eq!(running.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+        assert!(rows.iter().any(|r| r.session_id == rep1.session_id));
+        let usage = m
+            .persistent_daemon_usage(&direct_sid)
+            .await
+            .unwrap()
+            .expect("daemon sample");
+        eprintln!("[daemon] version={running:?} usage={usage:?}");
         if typing {
-            typing::run(&m, &direct_sid, &sid1, &rtt).await;
+            // 180 persistent pastes exceed the 8 MiB replay window. Keep
+            // Phase D's exact warm resume and Phase E's gap independent.
+            let (bench, report) = m
+                .open_persistent_session(&human(), &host_id, None, Some("T07"))
+                .await
+                .unwrap();
+            typing::run(&m, &direct_sid, &bench, &rtt).await;
+            m.confirmed_termination(&bench, &report.session_id, &report.session_epoch, false)
+                .await
+                .unwrap();
+            m.close_session(&human(), bench).await.unwrap();
         }
         // 用真实前台进程模拟交互式工具。开关和接回均不能替换它的 PID 或内存。
-        let (live, report) = m
+        let (mut live, report) = m
             .open_persistent_session(&human(), &host_id, None, Some("retention"))
             .await
             .unwrap();
@@ -445,8 +467,18 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
                 rows.into_iter()
                     .any(|(i, e, a)| &i == id && &e == epoch && a.as_str() == tool)
             };
-            for expect in [true, false] {
-                if !expect {
+            for phase in ["start", "reattach", "exit"] {
+                if phase == "reattach" {
+                    m.set_session_retention(&live, id, epoch, true)
+                        .await
+                        .unwrap();
+                    m.close_session(&human(), live).await.unwrap();
+                    (live, _) = m
+                        .open_persistent_session(&human(), &host_id, Some((id, epoch)), None)
+                        .await
+                        .unwrap();
+                }
+                if phase == "exit" {
                     m.send_keys(&human(), live.clone(), "\r").await.unwrap();
                 }
                 tokio::time::timeout(Duration::from_secs(6), async {
@@ -456,7 +488,7 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
                             .await
                             .unwrap()
                             .expect("foreground_agent_v1");
-                        if seen(rows) == expect {
+                        if seen(rows) == (phase != "exit") {
                             break;
                         }
                         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -465,7 +497,7 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
                 .await
                 .expect("foreground transition");
             }
-            eprintln!("[foreground] {tool}: identified and cleared");
+            eprintln!("[foreground] {tool}: identified, reattached and cleared");
         }
         m.send_keys(&human(),live.clone(),
             "sh -c 'pid=$$; token=running; printf \"BEFORE%s%s_END\\n\" \"_\" \"$pid\"; read -r x; printf \"AFTER_%s_%s_%s_END\\n\" \"$$\" \"$token\" \"$x\"'\r").await.unwrap();

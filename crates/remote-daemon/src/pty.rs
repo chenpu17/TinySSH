@@ -200,7 +200,42 @@ impl PtyHandle {
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
-                        Ok(n) => {
+                        Ok(mut n) => {
+                            // Tiny, adjacent PTY writes (e.g. dd bs=1) otherwise become
+                            // thousands of separate replay entries, frames and ACKs.
+                            // Keep lone keystrokes immediate. Only coalesce a confirmed
+                            // burst, bounded by one buffer and a 1 ms deadline.
+                            if n < 1024 {
+                                let start = std::time::Instant::now();
+                                let mut burst = false;
+                                while n < buf.len()
+                                    && start.elapsed() < std::time::Duration::from_millis(1)
+                                {
+                                    match reader.read(&mut buf[n..]) {
+                                        Ok(0) => break,
+                                        Ok(m) => {
+                                            burst = true;
+                                            n += m;
+                                        }
+                                        Err(e)
+                                            if burst
+                                                && e.kind() == std::io::ErrorKind::WouldBlock =>
+                                        {
+                                            let mut poll = libc::pollfd {
+                                                fd: reader.as_raw_fd(),
+                                                events: libc::POLLIN,
+                                                revents: 0,
+                                            };
+                                            if unsafe { libc::poll(&mut poll, 1, 1) } <= 0
+                                                || poll.revents & libc::POLLIN == 0
+                                            {
+                                                break;
+                                            }
+                                        }
+                                        Err(_) => break,
+                                    }
+                                }
+                            }
                             if event_tx
                                 .blocking_send(PtyEvent::Output(buf[..n].to_vec()))
                                 .is_err()

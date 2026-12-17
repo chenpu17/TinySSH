@@ -61,10 +61,21 @@ async fn measure(m: &SessionManager, sid: &str, keys: &[String], period: Duratio
         let mut out = Vec::new();
         let mut next = 0;
         let mut echo = Vec::new();
+        let mut first = None;
+        let mut events = 0;
+        let mut max_gap = Duration::ZERO;
+        let mut prev = start;
         while out.len() < payload.len() + b"T07_DONE".len() {
             let OutputEvent::Raw { data, .. } = rx.recv().await.unwrap() else {
                 panic!("unexpected resync during echo");
             };
+            let now = Instant::now();
+            first.get_or_insert(now.duration_since(start));
+            if events > 0 {
+                max_gap = max_gap.max(now.duration_since(prev));
+            }
+            prev = now;
+            events += 1;
             out.extend(data);
             while echo.len() < keys.len() && next + keys[echo.len()].len() <= out.len() {
                 let i = echo.len();
@@ -79,6 +90,11 @@ async fn measure(m: &SessionManager, sid: &str, keys: &[String], period: Duratio
         assert!(
             out[payload.len()..].starts_with(b"T07_DONE"),
             "unexpected trailing bytes"
+        );
+        eprintln!(
+            "[T07-rx] {label} first_us={} max_gap_us={} events={events}",
+            first.unwrap().as_micros(),
+            max_gap.as_micros()
         );
         echo
     };
@@ -109,16 +125,24 @@ pub async fn run(m: &SessionManager, direct: &str, persistent: &str, rtt: &Atomi
         .collect::<Vec<_>>();
     let paste = ["abcdefgh".repeat(8193)];
     if std::env::var("TINYSSH_CONTAINER_SLOW_PASTE").as_deref() == Ok("1") {
-        for ms in [0, 200] {
+        let batches = std::env::var("TINYSSH_PASTE_BATCHES")
+            .map(|v| v.parse::<usize>().expect("paste batches"))
+            .unwrap_or(1);
+        assert!((1..=30).contains(&batches));
+        for ms in [0, 100, 200] {
             rtt.store(ms, Ordering::Release);
-            for mode in ["slow-paste", "paste"] {
-                let label = format!("rtt_ms={ms} persistent {mode}");
-                tokio::time::timeout(
-                    Duration::from_secs(25),
-                    measure(m, persistent, &paste, Duration::ZERO, &label),
-                )
-                .await
-                .expect(&label);
+            for batch in 1..=batches {
+                for (kind, sid) in [("direct", direct), ("persistent", persistent)] {
+                    for mode in ["slow-paste", "paste"] {
+                        let label = format!("rtt_ms={ms} batch={batch} {kind} {mode}");
+                        tokio::time::timeout(
+                            Duration::from_secs(25),
+                            measure(m, sid, &paste, Duration::ZERO, &label),
+                        )
+                        .await
+                        .expect(&label);
+                    }
+                }
             }
         }
         rtt.store(0, Ordering::Release);
