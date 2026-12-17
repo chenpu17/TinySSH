@@ -71,6 +71,7 @@ export function PersistentInstallCard({
   const [revision, setRevision] = useState(0);
   const [usage, setUsage] = useState<DaemonUsage | null | undefined>();
   const targetSid = target?.id;
+  const [running, setRunning] = useState<string | null>();
   const [remote, setRemote] = useState<RemoteSessionRef[] | null>(null);
   const [failure, setFailure] = useState("");
   const [filter, setFilter] = useState("");
@@ -88,8 +89,10 @@ export function PersistentInstallCard({
     setLoading(true);
     setFailure("");
     setUsage(undefined);
-    invoke("list_remote_sessions", { hostId }).then(rows => {
+    setRunning(undefined);
+    invoke("list_remote_sessions", { hostId }).then(([version, rows]) => {
       if (!active) return;
+      setRunning(version);
       setRemote(rows);
       // Listing can start an idle daemon. Sample only after it returns, once per refresh.
       if (!targetSid) { setUsage(null); return; }
@@ -141,6 +144,14 @@ export function PersistentInstallCard({
           </div>}
           {installed && <div className="pi-version" data-testid="helper-version">
             <div title={targetArch}>{t("已部署助手")} <bdi className="mono">{installedVersion ? "v" + installedVersion : t("版本未知")}</bdi></div>
+            {!loading && <div className="pi-runtime" data-testid="helper-runtime">
+              {running ? <>{t("正在运行")} <bdi className="mono">v{running}</bdi></> : t("运行版本未知")}
+            </div>}
+            {running && installedVersion && running !== installedVersion && (
+              <small className="pi-pending" data-testid="helper-pending">
+                {t("磁盘版本将在助手下次启动时生效，当前会话不受影响。")}
+              </small>
+            )}
             {canUpdate ? <>
               <button type="button" className="ghost sc-pill-btn" data-testid="helper-update" disabled={busy}
                 onClick={onUpdate}>{t("授权更新至 v{0}", version)}</button>

@@ -310,7 +310,7 @@ interface CmdRet {
   answer_auth_prompt: void;
   persistent_daemon_usage: wire.DaemonUsage | null;
   persistent_agents: [string,string,string][] | null;
-  list_remote_sessions: wire.RemoteSessionRef[];
+  list_remote_sessions: [runningVersion: string | null, sessions: wire.RemoteSessionRef[]];
   set_session_retention: void;
   terminate_attached_session: void;
   list_persistent_refs: wire.RemoteSessionRef[];

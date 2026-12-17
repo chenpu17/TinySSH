@@ -138,6 +138,7 @@ fn golden_all_35_message_kinds_roundtrip_and_stream_fragmentation() {
             0,
             1,
             Message::HelloOk(HelloOk {
+                daemon_version: None,
                 major: PROTOCOL_MAJOR,
                 caps: REQUIRED_CAPS.iter().map(|s| s.to_string()).collect(),
                 bridge_id: id1,

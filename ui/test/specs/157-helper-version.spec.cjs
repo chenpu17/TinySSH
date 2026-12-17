@@ -15,6 +15,10 @@ module.exports = {
         window.installCalls = [];
         window.usageCalls = 0;
         export async function invoke(cmd,args) {
+          if (cmd==="list_remote_sessions") {
+            const [,rows]=await original(cmd,args);
+            return [window.runtime??null,rows];
+          }
           if (cmd==="persistent_daemon_usage") {
             window.usageCalls++;
             if (window.noUsage) throw new Error("no proc");
@@ -54,6 +58,12 @@ module.exports = {
       await page.keyboard.press("Escape");
     }
     await open("older");
+    await id("helper-runtime").filter({hasText:"运行版本未知"}).waitFor();
+    ck.eq("旧助手不猜测升级状态",await id("helper-pending").count(),0);
+    await page.evaluate(()=>{window.runtime="2.0.0-beta.1"});
+    await page.locator(".pi-directory-head button").click();
+    await id("helper-runtime").filter({hasText:"2.0.0-beta.1"}).waitFor();
+    ck.eq("已部署和运行版本相同",await id("helper-pending").count(),0);
     ck.check("旧版和更新目标均可见",(await id("helper-version").innerText()).includes("2.0.0-beta.1") &&
       (await id("helper-update").innerText()).includes(version));
     ck.eq("打开面板不更新",await page.evaluate(()=>window.installCalls.length),0);
@@ -73,9 +83,22 @@ module.exports = {
     await id("persistent-bundle-dir-input").fill("/tmp/verified");
     await id("helper-update").click();
     await id("persistent-install-status").filter({hasText:"下次启动生效"}).waitFor();
+    await id("helper-pending").waitFor();
+    ck.check("升级保留旧进程，分别显示刚部署和仍在运行的版本", (await id("helper-runtime").innerText()).includes("2.0.0-beta.1") &&
+      (await id("helper-version").innerText()).includes(version) &&
+      await id("helper-version").evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await page.evaluate(v=>{window.runtime=v},version);
+    await page.locator(".pi-directory-head button").click();
+    await id("helper-runtime").filter({hasText:version}).waitFor();
+    ck.eq("重启后提示消失",await id("helper-pending").count(),0);
     ck.eq("一次明确授权，使用指定离线包",await page.evaluate(()=>JSON.stringify(window.installCalls)),
       JSON.stringify([{sid:"s-demo-0001",bundleDir:"/tmp/verified"}]));
     ck.check("升级后不再提示，不启动或切换会话",!await id("helper-update").count() &&
       await page.locator(".tab").count()===2 && await page.locator(".tab-active").getAttribute("data-sid")==="s-demo-0001");
+    await page.keyboard.press("Escape");
+    await id("persistent-install-card").waitFor({state:"hidden"});
+    const closed=await page.evaluate(()=>window.usageCalls);
+    await page.waitForTimeout(650);
+    ck.eq("关闭后不再采样",await page.evaluate(()=>window.usageCalls),closed);
   }
 };

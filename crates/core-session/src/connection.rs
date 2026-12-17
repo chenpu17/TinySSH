@@ -404,12 +404,22 @@ impl SessionManager {
         ))
     }
 
-    /// Explicit discovery reads the daemon, even when the local vault has no saved refs.
+    /// Keep the original Rust API for callers that only need the session list.
     pub async fn list_remote_sessions(
         &self,
         ctx: &Actor,
         host_id: &str,
     ) -> Result<Vec<RemoteSessionRef>> {
+        Ok(self.remote_session_directory(ctx, host_id).await?.1)
+    }
+
+    /// The version comes from the same daemon connection as the list, even
+    /// when it has no sessions and the temporary bridge is dropped afterwards.
+    pub async fn remote_session_directory(
+        &self,
+        ctx: &Actor,
+        host_id: &str,
+    ) -> Result<(Option<String>, Vec<RemoteSessionRef>)> {
         let (host, key, ssh, _) = self.persistent_transport(ctx, host_id).await?;
         let client = self
             .persistent
@@ -424,7 +434,20 @@ impl SessionManager {
             .list()
             .await
             .map_err(|e| Error::ConnectFailed(format!("sessiond list: {e}")))?;
-        Ok(list
+        let hello = client.hello_ok();
+        let version = hello
+            .daemon_version
+            .as_deref()
+            .filter(|s| {
+                hello
+                    .caps
+                    .iter()
+                    .any(|c| c == remote_protocol::messages::CAP_DAEMON_VERSION_V1)
+                    && s.len() <= 64
+                    && semver::Version::parse(s).is_ok()
+            })
+            .map(str::to_owned);
+        let rows = list
             .entries
             .into_iter()
             .filter(|entry| entry.lifecycle == remote_protocol::messages::SessionLifecycle::Running)
@@ -440,7 +463,8 @@ impl SessionManager {
                 last_cursor_event: 0,
                 last_cursor_byte: 0,
             })
-            .collect())
+            .collect();
+        Ok((version, rows))
     }
 
     fn attached_session(

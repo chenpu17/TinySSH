@@ -74,7 +74,7 @@ C=客户端，S=远端。请求使用非零 request_id；异步事件使用 0。
 
 | hex | Kind | 方向/stream | Payload / 约束 |
 |---|---|---|---|
-| 01/02 | HELLO/HELLO_OK | C→S/S→C, 0 | major,caps；回复 major,caps,bridge_id,daemon_instance,limits |
+| 01/02 | HELLO/HELLO_OK | C→S/S→C, 0 | major,caps；回复 major,caps,bridge_id,daemon_instance,limits。仅双方协商到 `daemon_version_v1` 时，HELLO_OK 附带可选的 `daemon_version`，表示当前 daemon 进程编译时的版本（SemVer，最多 64 字节）。旧客户端未声明时必须省略，不发送 null。缺失或无效视为未知，不能据此决定安装或信任 |
 | 03/04 | LIST/SESSIONS | C→S/S→C, 0 | 空对象 `{}`（major 2 不分页）；回复 entries（上限候选 ≤50 活会话 + ≤50 退出摘要）；每项 session_id,session_epoch,name,lifecycle,geometry；退出摘要可选 schema。仅协商 `foreground_agent_v1` 时，运行中的条目可附带 `foreground_agent`，取值限于 `codex`、`claude`、`agy`、`gemini`、`opencode`。无法确认或缺少能力时省略该字段 |
 | 05/06 | CREATE/CREATED | C→S/S→C, 0 | op_id,name,cols,rows,terminal_profile；返回 session_id,session_epoch,initial cursor/geometry；创建不隐式 attach |
 | 07/08 | ATTACH/ATTACHED | C→S/S→C, 新 stream | session_id,session_epoch,resume_cursor nullable,baseline_kind,baseline_geometry；回复 attachment_id,session_id,session_epoch,retained_from,current,geometry,recovery_options |

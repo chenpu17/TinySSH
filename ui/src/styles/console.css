@@ -972,7 +972,8 @@
 }
 .pi-version bdi { overflow-wrap: anywhere; }
 .pi-version small { color: var(--text-sub); font-size: var(--type-caption); }
-.pi-version button + small { flex-basis: 100%; }
+.pi-version button + small, .pi-version .pi-pending { flex-basis: 100%; }
+.pi-version .pi-runtime { color: var(--text-sub); overflow-wrap: anywhere; }
 
 .clip-image {
   margin: auto; width: min(430px, 88vw); max-height: 86vh; overflow: auto;

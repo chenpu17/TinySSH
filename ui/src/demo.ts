@@ -2900,7 +2900,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     }
     case "persistent_agents": return null;
     case "list_remote_sessions":
-      return [...demoRemoteSessions.values()].filter(x => x.host_id === args?.hostId);
+      return [null, [...demoRemoteSessions.values()].filter(x => x.host_id === args?.hostId)];
     case "set_session_retention":
     case "terminate_attached_session": {
       const s = demoState.sessions.find(x => x.id === args?.sid);

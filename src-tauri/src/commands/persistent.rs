@@ -47,10 +47,10 @@ pub(crate) async fn persistent_agents(
 pub(crate) async fn list_remote_sessions(
     state: ApiState<'_>,
     host_id: HostId,
-) -> CmdResult<Vec<RemoteSessionRef>> {
+) -> CmdResult<(Option<String>, Vec<RemoteSessionRef>)> {
     state
         .api
-        .list_remote_sessions(&Actor::Human, &host_id)
+        .remote_session_directory(&Actor::Human, &host_id)
         .await
         .map_err(WireError::from)
 }

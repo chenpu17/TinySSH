@@ -289,9 +289,9 @@ where
                                     fatal_close = true;
                                     break;
                                 }
-                                #[allow(unused_mut)]
                                 let mut server_caps: Vec<String> =
                                     REQUIRED_CAPS.iter().map(|s| s.to_string()).collect();
+                                server_caps.push(CAP_DAEMON_VERSION_V1.to_string());
                                 #[cfg(target_os = "linux")]
                                 server_caps.push(CAP_FOREGROUND_AGENT_V1.to_string());
                                 #[cfg(feature = "remote-screen")]
@@ -303,6 +303,8 @@ where
                                         remote_screen_negotiated =
                                             caps.iter().any(|c| c == CAP_REMOTE_SCREEN_V1);
                                         let ok = Message::HelloOk(HelloOk {
+                                            daemon_version: caps.iter().any(|c| c == CAP_DAEMON_VERSION_V1)
+                                                .then(|| env!("CARGO_PKG_VERSION").to_owned()),
                                             major: PROTOCOL_MAJOR,
                                             caps,
                                             bridge_id,

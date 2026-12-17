@@ -17,6 +17,7 @@ pub const REQUIRED_CAPS: &[&str] = &["mux", "replay_v2", "credit_v1", "writer_fe
 /// Optional capability names reserved for audited extensions.
 pub const CAP_MODE_SNAPSHOT_V1: &str = "mode_snapshot_v1";
 pub const CAP_TRUSTED_CHECKPOINT_V1: &str = "trusted_checkpoint_v1";
+pub const CAP_DAEMON_VERSION_V1: &str = "daemon_version_v1";
 pub const CAP_FOREGROUND_AGENT_V1: &str = "foreground_agent_v1";
 pub const CAP_REMOTE_SCREEN_V1: &str = "remote_screen_v1";
 
@@ -65,6 +66,9 @@ pub struct Hello {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HelloOk {
+    /// Omitted unless both peers negotiated daemon_version_v1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_version: Option<String>,
     pub major: u16,
     pub caps: Vec<String>,
     pub bridge_id: Id128,
