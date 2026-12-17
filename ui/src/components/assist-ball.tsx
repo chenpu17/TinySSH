@@ -41,7 +41,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { t } from "../i18n";
-import { IconAssist, IconChevronsUp, IconChevronsDown, IconArrowDownToLine, IconPanelTop, IconMinimize, IconClipboard } from "../icons";
+import { IconAssist, IconX, IconChevronsUp, IconChevronsDown, IconArrowDownToLine, IconPanelTop, IconMinimize, IconClipboard } from "../icons";
 
 /** 球径三档（px）：设置「助力球大小」选择，--assist-ball-size 落地。 */
 export const ASSIST_BALL_SIZES = { s: 32, m: 40, l: 52 } as const;
@@ -268,11 +268,14 @@ function fitTileLabels(menu: HTMLElement) {
     // 以期望字号为 1em 的自然宽；留 2%——canvas 量宽与实际排版有零点几像素出入
     const em = (str: string) => (cv.measureText(str).width / expected) * 1.02;
     const { top, width } = el.getBoundingClientRect();   // 同一 flex 行的格子顶边相同
+    const iconWidth = box.display === "flex"
+      ? (el.querySelector<HTMLElement>(".assist-ico")?.offsetWidth ?? 0) + (parseFloat(box.columnGap) || 0)
+      : 0;
     const tile: Tile = {
       el, expected, em: em(text),
       word: Math.max(0, ...text.split(" ").map(em)),
       // 文案可用宽 = 格子 border-box 宽 − 左右内衬与描边（clientWidth 取整，这里要小数宽）
-      inner: width - [box.paddingLeft, box.paddingRight, box.borderLeftWidth, box.borderRightWidth]
+      inner: width - iconWidth - [box.paddingLeft, box.paddingRight, box.borderLeftWidth, box.borderRightWidth]
         .reduce((sum, v) => sum + parseFloat(v), 0),
       latin: /[A-Za-z]/.test(text),
     };
@@ -467,7 +470,7 @@ export function AssistBall({
           [...menu.querySelectorAll<HTMLElement>(".assist-item")].some((el) => el.scrollWidth > el.clientWidth + 1)) {
         menu.classList.remove("ts-mini");
       }
-      const want = menu.scrollHeight; // 内容自然高（scrollHeight 不受 max-height 钳制）
+      const want = menu.scrollHeight + menu.offsetHeight - menu.clientHeight; // 内容自然高（scrollHeight 不受 max-height 钳制）
       const below = want > availAbove && (want <= availBelow || availBelow > availAbove);
       const maxH = want <= (below ? availBelow : availAbove) ? null
         : Math.max(0, below ? availBelow : availAbove);
@@ -478,6 +481,8 @@ export function AssistBall({
         wrap.classList.contains("assist-left") ? br.left : br.right - menu.offsetWidth));
       const top = Math.max(8, Math.min(window.innerHeight - height - 8,
         below ? br.bottom + 8 : br.top - height - 8));
+      // 入场只平移，避免缩放干扰 fitTileLabels 的宽度实测。
+      menu.style.setProperty("--assist-enter-y", below ? "-4px" : "4px");
       setMenuPlacement({ left, top, maxH });
     };
     place();
@@ -555,7 +560,7 @@ export function AssistBall({
       >
         {open && (
           <div
-            className="assist-menu"
+            className={stepper === "zoom" ? "assist-menu assist-desktop" : "assist-menu"}
             role="menu"
             aria-label={t("快捷操作")}
             data-testid="assist-menu"
@@ -655,16 +660,18 @@ export function AssistBall({
         <AssistButton
           className={"assist-ball" + (open ? " ts-open" : "")}
           data-testid="assist-ball"
-          title={t(stepper === "zoom"
+          title={open ? t("关闭") : t(stepper === "zoom"
             ? "快捷操作：翻页 / 常用键 / 界面缩放 / 标签与工具栏（可拖动换位）"
             : "快捷操作：翻页 / 常用键 / 字号 / 标签与工具栏（可拖动换位）")}
-          aria-label={t("快捷操作（助力球）")}
+          aria-label={open ? t("关闭快捷操作") : t("快捷操作（助力球）")}
           aria-haspopup="menu"
           aria-expanded={open}
           onDragMove={onBallDragMove}
           onDragEnd={onBallDragEnd}
           onActivate={() => onOpenChange(!open)}
-        ><IconAssist size={Math.round(ballPx * 0.58)} /></AssistButton>
+        >
+          {open ? <IconX size={Math.round(ballPx * 0.5)} /> : <IconAssist size={Math.round(ballPx * 0.58)} />}
+        </AssistButton>
       </div>
     </>
   );

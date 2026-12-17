@@ -171,33 +171,45 @@
      documentElement，缺省回 40px（中档）。 */
   width: var(--assist-ball-size, 40px); height: var(--assist-ball-size, 40px); flex: 0 0 auto;
   display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 50%;
-  border: 1px solid color-mix(in srgb, var(--accent) 58%, var(--border));
-  background:
-    radial-gradient(circle at 32% 24%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 58%),
-    color-mix(in srgb, var(--panel2) 90%, var(--accent));
-  box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--accent) 9%, transparent),
-    0 4px 14px var(--shadow-soft),
-    inset 0 1px 0 color-mix(in srgb, var(--text) 10%, transparent);
-  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
-  color: var(--accent-text);
-  opacity: .96;
+  padding: 0; border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--text) 15%, transparent);
+  background: color-mix(in srgb, var(--panel2) 94%, var(--accent));
+  color: var(--text);
+  box-shadow: inset 0 1px 0 #ffffff18, 0 2px 4px var(--shadow-soft), 0 6px 18px var(--shadow-soft);
   cursor: grab;
   -webkit-user-select: none; user-select: none;
   -webkit-touch-callout: none;
   /* 拖动球位需要 pointermove 流：manipulation 允许的原位滚动会把 move 吞成
      页面滚动，必须 none（点按不受影响，激活走 pointerup）。 */
   touch-action: none;
-  transition: border-color .12s ease, box-shadow .12s ease, background .12s ease;
+  transition: background-color .14s ease, border-color .14s ease, box-shadow .14s ease;
 }
-.assist-ball:hover { opacity: 1; border-color: var(--accent); }
+.assist-ball svg { flex: none; transition: transform .14s ease; }
+@media (hover:hover) {
+  .assist-ball:hover {
+    border-color: var(--accent-ring);
+    background: color-mix(in srgb, var(--panel2) 86%, var(--accent));
+    box-shadow: 0 0 0 3px var(--accent-soft), 0 4px 12px var(--shadow-soft);
+  }
+  .assist-ball:hover svg { transform: scale(1.08); }
+}
 .assist-ball.ts-open {
-  opacity: 1; color: var(--on-accent); border-color: var(--accent);
-  background: linear-gradient(135deg, var(--grad-a), var(--grad-b));
-  box-shadow: 0 0 0 3px var(--accent-soft), 0 4px 14px var(--shadow-soft);
+  color: var(--on-accent); border-color: transparent; background: var(--accent);
+  box-shadow: 0 2px 8px var(--shadow-soft);
 }
 .assist-ball:active { cursor: grabbing; }
+.assist-ball:active svg { transform: scale(.9); }
+.assist-ball:focus-visible, .assist-menu .assist-item:focus-visible {
+  outline: 2px solid var(--accent-text); outline-offset: -3px;
+}
+/* KI-126：保留通知，面板展开时让出操作区域，避免遮住缩放键。 */
+body:has(.assist-scrim) .toast-stack { z-index: 64; }
+@keyframes assist-enter {
+  from { opacity: 0; transform: translateY(var(--assist-enter-y, 4px)); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .assist-ball-wrap .assist-desktop { animation: assist-enter 120ms cubic-bezier(.2,.8,.3,1); }
+}
 /* 助力球面板（2026-11 紧凑改版）：一块满铺的控制板，两段——命令格（图标在上、文案
    在下）+ 连点区（键排 + 字号摇杆）。竖屏：命令格一行四格（专注态再起一行两枚宽格），
    下方键排两行各五键、右缘竖向摇杆与键排等高；宽横屏并成两行：命令格单行、十键
@@ -209,8 +221,7 @@
    「图标芯片 + 文案」的宽按钮，芯片还自带描边，三层描边套叠；横屏专注态再折一行。
    触控目标：命令格/键帽/摇杆半区固定 ≥40px 高，不随界面字号缩水；面板宽不整体乘
    字号；文案放不下时先逐行实测缩字号（fitTileLabels），缩不动再按词折行。
-   层次：命令格是淡底弱描边的「磁贴」，键帽是实底加键程线的「物理键」，摇杆是唯一
-   带 accent 的一枚（连续控件，调的是终端字号）；accent 其余只落在工具栏开关的开合态。
+   翻页和粘贴共用一条工具栏，按键靠实底区分，缩放独立在侧边。
    全部 token 驱动，主题族自适应；eink 铲平阴影/动画后靠实线描边表达层次，
    reduced-motion 全局门关闭入场与按压过渡。 */
 /* 菜单 fixed 到视口（组件实测球的坐标摆位），不参与 wrap 盒——wrap 恒等于球盒，
@@ -223,10 +234,11 @@
   row-gap: var(--assist-gap); padding: 6px;
   width: min(480px, calc(100vw - 20px));
   max-height: calc(100dvh - 16px); overflow-y: auto;
-  border-radius: var(--radius-dialog);
-  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--text) 14%, transparent);
   background: var(--panel2);
-  box-shadow: var(--shadow-popover);
+  box-shadow: 0 2px 5px var(--shadow-soft), 0 10px 32px var(--shadow-soft);
+  overscroll-behavior: contain;
 }
 /* 面板内所有可点元素的公共底：实底 panel3、1px 描边、8px 圆角，重置全局 button 的
    主按钮渐变/600 字重/投影（accent 只留给下面的摇杆与开合态）。 */
@@ -257,10 +269,10 @@
      四格图标成一条线、文案末行成一条线；全单行时没有余量，等同紧排 */
   display: grid; grid-template-rows: auto auto; align-content: space-between; justify-items: center;
   row-gap: 2px; height: auto; min-height: 44px; padding: 4px;
-  border-color: color-mix(in srgb, var(--border) 55%, transparent);
-  background: color-mix(in srgb, var(--panel3) 34%, transparent);
+  border-color: transparent; border-radius: 10px;
+  background: transparent; color: var(--text);
 }
-.assist-menu .assist-cmd .assist-ico { display: inline-flex; color: var(--text-sub); line-height: 0; }
+.assist-menu .assist-cmd .assist-ico { display: inline-flex; color: var(--accent-text); line-height: 0; }
 .assist-menu .assist-cmd .assist-ico svg { width: 18px; height: 18px; }
 .assist-menu .assist-cmd .assist-label {
   max-width: 100%; line-height: 1.15; white-space: normal; overflow-wrap: anywhere;
@@ -280,12 +292,13 @@
 /* 常用键排（Esc/Tab/^C/↑/↓ + Home/End/PgUp/PgDn/^B）：两行各五等宽键帽（触控场景
    没有键盘时的刚需）。键不收面板（历史上下翻常连点），与命令格的「执行即收」不同。
    键帽文案必须精确（spec 按 textContent 全等匹配），装饰一律走 CSS 不掺文本。
-   平底 + 底部一道键程线读起来是「可以按下去的物理键」；按下沉 1px、键程线消失。 */
+   键帽使用低对比实底，按下时下沉 1px。 */
 .assist-menu .assist-keys { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; min-width: 0; }
 .assist-menu .assist-keys .assist-key {
   padding: 0 2px;
-  font-family: var(--mono);
-  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--border) 75%, transparent);
+  font-family: var(--mono); font-weight: 500; font-variant-numeric: tabular-nums;
+  border-radius: 9px; border-color: transparent;
+  background: color-mix(in srgb, var(--panel2) 35%, var(--panel3));
   transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease,
     border-color var(--motion-fast) ease, transform 0.06s ease, box-shadow 0.06s ease;
 }
@@ -296,35 +309,32 @@
 /* ^C 中断键：暖色危险提示（描边/键程/文字都染 danger，但克制——不喧宾夺主） */
 .assist-menu .assist-keys .assist-key-danger {
   color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
-  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--danger) 38%, transparent);
+  background: color-mix(in srgb, var(--danger) 9%, var(--panel2));
 }
 /* 终端字号摇杆：一枚竖向胶囊，上半 A+ / 中间读数 / 下半 A−，两半各 ≥40px 高。调字号
    要看着终端试，不收面板。不能用 overflow: hidden 收圆角——会连同 :focus-visible
-   聚焦环一起裁掉；圆角落在首末两钮上。读数绝对居中压在两钮的分隔线上，不响应指针
+   聚焦环一起裁掉；圆角落在首末两钮上。读数在两钮之间居中，不响应指针
    （命中区仍是上下各半）。 */
 .assist-menu .assist-fontstep {
   position: relative; display: flex; flex-direction: column; align-self: stretch;
   width: 50px;
-  border: 1px solid var(--accent-ring); border-radius: 9px;
-  background: color-mix(in srgb, var(--accent) 9%, var(--panel3));
+  border: 1px solid transparent; border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel2));
 }
 .assist-menu .assist-fontbtn {
   flex: 1 1 0; height: auto; min-height: 40px; padding: 0;
   border: 0; border-radius: 8px; background: transparent;
-  color: var(--accent-text); font-family: var(--mono); font-weight: 600;
+  color: var(--accent-text); font-family: inherit; font-weight: 600;
 }
 /* 横排降级（≤299px 宽 / 图标版单行）时钮的命中区下限；竖向摇杆的高度由 flex 拉满 */
 .assist-menu .assist-fontbtn { min-width: 30px; }
 .assist-menu .assist-fontbtn:first-child {
-  border-bottom: 1px solid var(--accent-ring); border-radius: 8px 8px 0 0;
+  border-radius: 9px 9px 0 0;
 }
 .assist-menu .assist-fontbtn:last-child { border-radius: 0 0 8px 8px; }
 .assist-menu .assist-fontval {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-  padding: 0 5px; border: 1px solid var(--accent-ring); border-radius: 999px;
-  background: var(--panel2); color: var(--text-sub);
-  font-family: var(--mono); font-size: max(10px, calc(10.5px * var(--ui-font-scale)));
+  color: var(--text-sub); font-size: max(10px, calc(10.5px * var(--ui-font-scale)));
   line-height: 16px; font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
@@ -336,7 +346,7 @@
 .assist-menu .assist-cmd.ts-open:active { background: color-mix(in srgb, var(--accent) 16%, var(--panel3)); }
 .assist-menu .assist-fontbtn:active { background: color-mix(in srgb, var(--accent) 18%, var(--panel3)); }
 @media (hover: hover) {
-  .assist-menu .assist-cmd:hover { background: color-mix(in srgb, var(--panel3) 72%, transparent); border-color: var(--border); }
+  .assist-menu .assist-cmd:hover { background: var(--accent-soft); border-color: transparent; }
   .assist-menu .assist-cmd:hover .assist-ico { color: var(--accent); }
   .assist-menu .assist-cmd.ts-open:hover { background: color-mix(in srgb, var(--accent) 15%, var(--panel3)); }
   .assist-menu .assist-key:hover { background: color-mix(in srgb, var(--text) 7%, var(--panel3)); }
@@ -371,6 +381,27 @@
     padding-top: var(--assist-sep); border-top: 1px solid var(--border);
   }
   .assist-menu .assist-fontstep { grid-area: step; }
+}
+/* 桌面使用紧凑的悬浮工具栏。大字号留足四字符键名与专注模式的空间。 */
+@media (min-width: 760px) and (orientation: landscape) {
+  .assist-menu.assist-desktop {
+    width: clamp(568px, calc(560px * var(--ui-font-scale)), 700px);
+    padding: 9px; column-gap: 9px;
+    --assist-gap: 5px; --assist-sep: 7px;
+  }
+  .assist-desktop:not(.ts-mini) .assist-cmd {
+    display: flex; gap: 7px; min-height: 40px;
+  }
+  .assist-desktop:not(.ts-mini) .assist-ico { flex: none; }
+  .assist-desktop:not(.ts-mini) .assist-key { font-family: inherit; }
+}
+:root[data-theme="eink"] :is(.assist-menu, .assist-ball, .assist-menu .assist-key, .assist-menu .assist-fontstep) {
+  border-color: var(--text);
+}
+@media (prefers-reduced-motion: reduce) {
+  .assist-ball-wrap :is(.assist-ball, .assist-ball svg, .assist-menu, .assist-item) {
+    transition: none; animation: none;
+  }
 }
 /* 收紧版式：组件实测「常规版式在球的上下两侧都放不下」时给面板挂 .ts-tight（软键盘
    挤压、横屏分屏半幅、小屏上的大字号专注态）——间距收一档、目标高度 40→36（与移动端

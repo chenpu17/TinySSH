@@ -345,12 +345,11 @@ export const IconSave = (p: IconProps) => (
   </Svg>
 );
 
-// 助力球专属标识：终端外框 + 命令提示符 + 快捷星芒，不复用翻页图标。
+// 小球本身已提供轮廓，中心只保留提示符与光标。
 export const IconAssist = (p: IconProps) => (
   <Svg {...p}>
-    <rect x="3" y="4" width="18" height="16" rx="4" />
-    <path d="m7 9 3 3-3 3M13 15h4" />
-    <path d="m18.5 1 .7 1.8L21 3.5l-1.8.7-.7 1.8-.7-1.8L16 3.5l1.8-.7Z" fill="currentColor" stroke="none" />
+    <path d="m4.5 6.5 5.5 5.5-5.5 5.5" strokeWidth="2.6" />
+    <path d="M13 17.5h6.5" strokeWidth="2.6" stroke="var(--accent-text)" />
   </Svg>
 );
 

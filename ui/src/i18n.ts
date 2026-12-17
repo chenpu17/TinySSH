@@ -1194,6 +1194,7 @@ const EN: Record<string, string> = {
 
   // —— 移动端助力球（GitHub #40/#45；桌面端经设置开启供远程桌面触控） ——
   "快捷操作": "Quick actions",
+  "关闭快捷操作": "Close quick actions",
   "快捷操作（助力球）": "Quick actions (assist ball)",
   "快捷操作：翻页 / 常用键 / 字号 / 标签与工具栏（可拖动换位）": "Quick actions: paging, quick keys, font size, tabs & toolbar (drag to move)",
   "快捷操作：翻页 / 常用键 / 界面缩放 / 标签与工具栏（可拖动换位）": "Quick actions: paging, quick keys, UI zoom, tabs & toolbar (drag to move)",

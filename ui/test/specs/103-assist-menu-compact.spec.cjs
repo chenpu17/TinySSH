@@ -426,6 +426,36 @@ module.exports = {
           JSON.stringify(g.cmds.map((t) => t.text)), JSON.stringify(["上翻一页", "下翻一页", "回到底部", "粘贴", "退出专注模式"]));
         await p.close();
       }
+      // 960 宽桌面，通知与右侧缩放按钮重叠时仍能看清并操作。
+      for (const scheme of ["light", "dark"]) {
+        const name = "桌面 " + scheme + " 960×600";
+        const p = await open({ name, w: 960, h: 600, scale: scheme === "light" ? "1" : "1.25",
+          locale: scheme === "light" ? "zh" : "en", scheme, desktop: true });
+        const g = await geo(p);
+        fullBoard(ck, name, g, { count: 16 });
+        ck.check(name + " 图标与文字同排，键帽和操作项完整", g.menu.w <= (scheme === "light" ? 580 : 700)
+          && g.cmds.every(t => t.lines === 1 && t.ico.r < t.labelBox.x), brief(g));
+        const hit = await p.evaluate(() => {
+          const key = document.querySelector(".assist-fontbtn");
+          const r = key.getBoundingClientRect();
+          const toast = document.querySelector(".toast-stack");
+          if (!toast) return false;
+          const cover = document.createElement("button");
+          cover.style.cssText = "position:fixed;inset:0;pointer-events:auto;";
+          toast.append(cover);
+          const el = document.elementFromPoint(r.left+r.width/2, r.top+r.height/2);
+          cover.remove();
+          return key.contains(el);
+        });
+        ck.check(name + " 通知不遮挡缩放按钮", hit);
+        await p.emulateMedia({ reducedMotion: "reduce" });
+        ck.eq(name + " 减少动态效果时无展开动画", await p.getByTestId("assist-menu").evaluate(el =>
+          getComputedStyle(el).animationName), "none");
+        await p.getByTestId("assist-ball").click();
+        await p.getByTestId("assist-menu").waitFor({state: "hidden"});
+        ck.eq(name + " 收起后还原助力球状态", await p.getByTestId("assist-ball").getAttribute("aria-expanded"), "false");
+        await p.close();
+      }
     } finally {
       await closeAll();
     }
