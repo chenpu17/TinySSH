@@ -332,8 +332,10 @@ export default function App() {
     //（只改 xterm 状态，不写 PTY 字节）；重连后 tmux 重新 attach 会自行重发开启。
     // 不碰「没死过」的会话（Degraded 同连接恢复），避免误关存活 TUI 的鼠标。
     const diedBefore = !!prev && (prev.state === "Disconnected" || prev.state === "Reconnecting");
-    if (ev.state === "Disconnected"
-      || ((ev.state === "Reconfirming" || ev.state === "Connected") && diedBefore)) {
+    // 常驻会话热续流只补发断线后的差量，存活的 TUI 不会重发鼠标协议。
+    // 快照也可能在 Connected 前已恢复。由退出序列、提示符或完整快照负责复位。
+    if (!prev?.persistent && (ev.state === "Disconnected"
+      || ((ev.state === "Reconfirming" || ev.state === "Connected") && diedBefore))) {
       const deadTerm = termsRef.current.get(ev.session_id)?.term;
       if (deadTerm) resetMouseReporting(deadTerm);
     }
@@ -9053,7 +9055,8 @@ export default function App() {
         let when = e.saved_at;
         try { when = new Date(e.saved_at).toLocaleString(dateLocale()); } catch { /* 原样 */ }
         // 先重放再公告：applyCheckpoint 会重置缓冲（尺寸对齐+清屏），先写会被擦掉
-        applyCheckpoint(entry.term, e.checkpoint);
+        // 离线历史附着在新 Shell 上，不可沿用旧进程的鼠标协议。
+        applyCheckpoint(entry.term, { ...e.checkpoint, modes: { ...e.checkpoint.modes, mouse: undefined } });
         entry.term.write(`\r\n\x1b[2m—— ${t("已恢复上次会话现场（快照 {0}）", when)}——\x1b[0m\r\n`);
         // R3-C-1 同修：快照网格小于当前视口时 applyCheckpoint 缩行会把内容顶出可视区
         entry.term.scrollToBottom();

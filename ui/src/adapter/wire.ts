@@ -635,6 +635,7 @@ export interface ScreenModes {
   application_cursor: boolean;
   bracketed_paste: boolean;
   origin_mode: boolean;
+  mouse?: { protocol: 0 | 1000 | 1002 | 1003; sgr: boolean; alternate_scroll: boolean };
 }
 
 /** 恢复载体（DF10.4）。buffers 恒 [主, 备]；active_buffer ∈ {0,1}。

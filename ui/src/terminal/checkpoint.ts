@@ -118,6 +118,14 @@ export function applyCheckpoint(term: Terminal, ck: ScreenCheckpoint, onSettled?
       out.push(`\x1b[${rIdx + 1};1H${runsSgr(alt[rIdx])}`);
     }
   }
+  // 初次接回时，远端 VT 已由 term-core 消费，前端只收到此检查点。
+  // 只恢复实时订阅的鼠标模式，旧格式和离线历史不注入上报协议。
+  const mouse = ck.modes.mouse;
+  if (mouse) {
+    out.push("\x1b[?1000;1002;1003l", mouse.sgr ? "\x1b[?1006h" : "\x1b[?1006l",
+      mouse.alternate_scroll ? "\x1b[?1007h" : "\x1b[?1007l");
+    if ([1000, 1002, 1003].includes(mouse.protocol)) out.push("\x1b[?" + mouse.protocol + "h");
+  }
   out.push(ck.modes.autowrap ? "\x1b[?7h" : "\x1b[?7l");
   out.push(ck.modes.application_cursor ? "\x1b[?1h" : "\x1b[?1l");
   out.push(ck.modes.bracketed_paste ? "\x1b[?2004h" : "\x1b[?2004l");

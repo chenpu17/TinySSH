@@ -29,5 +29,5 @@ export function setExtendedKeys(term: Terminal, enabled: boolean) {
 
 // 其他终端未必协商了相同的键盘协议。查询应答和 CSI u 按键只发往源会话。
 export function isSessionKeySequence(data: string) {
-  return /^\x1b\[\??\d[\d;:]*u$/.test(data);
+  return /^\x1b\[(?:\??\d[\d;:]*u|\?1007;[12]\$y)$/.test(data);
 }

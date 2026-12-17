@@ -968,6 +968,16 @@ pub struct ScreenModes {
     pub application_cursor: bool,
     pub bracketed_paste: bool,
     pub origin_mode: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mouse: Option<MouseModes>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MouseModes {
+    /// DEC mouse protocol (0 = disabled, otherwise 1000 / 1002 / 1003).
+    pub protocol: u16,
+    pub sgr: bool,
+    pub alternate_scroll: bool,
 }
 
 /// 屏幕检查点（C10 恢复载体；DF10.4）。

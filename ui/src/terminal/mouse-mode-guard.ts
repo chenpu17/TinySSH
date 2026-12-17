@@ -54,7 +54,29 @@ const guarded = new WeakSet<object>();
 export function installMouseModeGuard(term: Terminal): () => void {
   if (guarded.has(term)) return () => {};
   guarded.add(term);
+  // xterm.js 6.1 在备用屏无鼠标上报时默认合成方向键，忽略 DEC 1007。
+  // Codex 会显式关闭此行为。仅禁用该回退，仍透传真实的滚轮上报和键盘。
+  let alternateScroll = true;
+  term.attachCustomWheelEventHandler(() => {
+    if (alternateScroll || term.buffer.active.type !== "alternate") return true;
+    const mode = term.modes.mouseTrackingMode;
+    return mode !== "none" && mode !== "x10";
+  });
+  const ris = term.parser.registerEscHandler({ final: "c" }, () => {
+    alternateScroll = true;
+    return false;
+  });
+  const query = term.parser.registerCsiHandler({ prefix: "?", intermediates: "$", final: "p" }, (params) => {
+    if (params.length !== 1 || params[0] !== 1007) return false;
+    term.input("\x1b[?1007;" + (alternateScroll ? "1" : "2") + "$y", false);
+    return true;
+  });
+  const set = term.parser.registerCsiHandler({ prefix: "?", final: "h" }, (params) => {
+    if (params.includes(1007)) alternateScroll = true;
+    return false;
+  });
   const csi = term.parser.registerCsiHandler({ prefix: "?", final: "l" }, (params) => {
+    if (params.includes(1007)) alternateScroll = false;
     // 只认离开备用屏的 47/1047/1049；返回 false 让 xterm 继续完成缓冲切换
     const leavesAlt = params.some(
       (p) => typeof p === "number" && (p === 47 || p === 1047 || p === 1049),
@@ -74,6 +96,10 @@ export function installMouseModeGuard(term: Terminal): () => void {
     return false;
   });
   return () => {
+    alternateScroll = true;
+    ris.dispose();
+    query.dispose();
+    set.dispose();
     csi.dispose();
     osc.dispose();
     guarded.delete(term);

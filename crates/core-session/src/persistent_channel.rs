@@ -838,6 +838,65 @@ fn ack_and_credit(
     }
 }
 
+// Older remote_screen_v1 helpers wrote three mutually exclusive modes in
+// numeric order. xterm.js clears *all* tracking on the last reset. Move
+// the enabled mode last, only in the fixed snapshot trailer, never live PTY data.
+fn restore_legacy_mouse_protocol(buf: &mut [u8]) {
+    const CLICK: &[u8] = b"\x1b[?1000h\x1b[?1002l\x1b[?1003l";
+    const DRAG: &[u8] = b"\x1b[?1000l\x1b[?1002h\x1b[?1003l";
+    const MODE: usize = b"\x1b[?1000h".len();
+    let Some(start) = buf.len().checked_sub(6 * MODE + 2) else {
+        return;
+    };
+    let (mouse, tail) = buf[start..].split_at_mut(3 * MODE);
+    if !matches!(tail.last(), Some(b'=' | b'>'))
+        || tail[3 * MODE] != 0x1b
+        || !tail
+            .chunks_exact(MODE)
+            .zip([b"1004", b"1006", b"2004"])
+            .all(|(seq, code)| {
+                seq.starts_with(b"\x1b[?") && &seq[3..7] == code && matches!(seq[7], b'h' | b'l')
+            })
+    {
+        return;
+    }
+    if mouse == CLICK {
+        mouse.rotate_left(MODE);
+    } else if mouse == DRAG {
+        mouse[MODE..].rotate_left(MODE);
+    }
+}
+
+#[test]
+fn legacy_snapshot_only_reorders_mouse_modes_in_trailer() {
+    let tail = b"\x1b[?1004l\x1b[?1006h\x1b[?2004h\x1b>";
+    for mode in ["1000", "1002", "1003", "none"] {
+        let mut buf = b"screen data".to_vec();
+        for code in ["1000", "1002", "1003"] {
+            buf.extend_from_slice(
+                format!("\x1b[?{code}{}", if code == mode { 'h' } else { 'l' }).as_bytes(),
+            );
+        }
+        buf.extend_from_slice(tail);
+        let mut other = buf.clone();
+        other.extend_from_slice(b"ordinary output");
+        let expected = other.clone();
+        restore_legacy_mouse_protocol(&mut other);
+        assert_eq!(other, expected);
+        restore_legacy_mouse_protocol(&mut buf);
+        let modes = buf
+            .strip_suffix(tail)
+            .unwrap()
+            .strip_prefix(b"screen data")
+            .unwrap();
+        if mode == "none" {
+            assert!(!modes.contains(&b'h'));
+        } else {
+            assert!(modes.ends_with(format!("\x1b[?{mode}h").as_bytes()));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn fetch_remote_snapshot(
     client: &BridgeClient,
@@ -914,6 +973,7 @@ async fn fetch_remote_snapshot(
                 .saturating_sub(gap.requested.unwrap_or(Cursor::ZERO).byte())
         )),
     };
+    restore_legacy_mouse_protocol(&mut buf);
     Ok((end.cutover, buf, end.geometry, report))
 }
 
