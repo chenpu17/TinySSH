@@ -400,6 +400,19 @@ async function probe(token, platform, fixture, probeWorkspace, localStream, offl
       await invoke("connection_archive",{...archive,mode:"backup"});
       const preview=await invoke("connection_archive",{...archive,mode:"import"});
       await check("native encrypted archive preview",()=>preview.token?.length===64 && preview.hosts.length===0);
+      // 同目录启动根据操作时的前台状态决定是否切换。先确认原生窗口和
+      // WebView 同时就绪，再发起操作，避免事后点击新标签掩盖自动切换失败。
+      const inFront = () => !document.hidden && document.hasFocus();
+      if (!inFront()) {
+        for (const action of ["unminimize", "show", "set_focus"]) {
+          await invoke("plugin:window|" + action, {label:"main"});
+        }
+      }
+      await check("source window foreground", async () => {
+        const focused = await invoke("plugin:window|is_focused", {label:"main"});
+        report.foreground = {native:focused, visible:!document.hidden, focused:document.hasFocus()};
+        return focused && inFront() && find(".tab-active")?.dataset.sid === sid;
+      });
       find(".tab-active").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:380,clientY:60}));
       await check("native open here",()=>test("tab-here"));
       test("tab-here").click();
@@ -410,25 +423,11 @@ async function probe(token, platform, fixture, probeWorkspace, localStream, offl
           notices:window.__t_toasts?.slice(-2).map(t=>t.text)};
         return !!target && actual===pwd;
       });
-      // 后台窗口不抢焦点，同目录新会话仍可能保留在后台。明确切到测试标签。
       const second = (await invoke("list_sessions")).find(s=>s.id!==sid).id;
-      const restoreTestWindow = async () => {
-        for (const action of ["unminimize", "show", "set_focus"]) {
-          await window.__TAURI_INTERNALS__.invoke("plugin:window|" + action, {label:"main"});
-        }
-      };
-      await restoreTestWindow();
-      await check("local tab rendered", () => find('.tab[data-sid="' + second + '"]'));
-      find('.tab[data-sid="' + second + '"]').click();
-      await check("test window foreground", () => {
-        report.foreground = { visible: !document.hidden, focused: document.hasFocus(),
-          selected: find(".tab-active")?.dataset.sid===second };
-        if (!report.foregroundReported) {
-          report.foregroundReported = true;
-          void fetch("/step/" + token + "/" + encodeURIComponent(JSON.stringify(report.foreground)), {cache:"no-store"});
-        }
-        return Object.values(report.foreground).every(Boolean);
-      });
+      await check("new tab automatically selected", () =>
+        !document.hidden && document.hasFocus() &&
+        find(".tab-active")?.dataset.sid === second &&
+        find(".term-session.active")?.dataset.sid === second);
       await check("new tab cwd", () => find(".st-path-label")?.textContent.includes("demo-project"));
       find(".session-toolbar .st-more").click();
       await check("project entry", () => test("tools-projects"));
