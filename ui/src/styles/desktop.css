@@ -820,3 +820,42 @@ body:not(.split-dragging) .desktop-workspace .pane-div:not(:hover,:focus-visible
 .sc-find span { color: var(--text-sub); font-size: var(--type-caption); }
 .sc-find button.ghost { display: inline-flex; align-items: center; padding: 5px 7px; font-size: inherit; white-space: nowrap; }
 .sc-find button[aria-pressed=true] { color: var(--danger); background: var(--quiet); outline: 1px solid currentColor; }
+
+/* 主机级折叠。箭头固定在行尾，连接和菜单从左侧浮现，避免点击目标移动。 */
+.desktop-workspace .hb-scroll .section h4:has(.host-fold-all) {
+  display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 2px 10px;
+}
+.desktop-workspace .hostbar button:is(.host-fold,.host-fold-all),
+.desktop-workspace .host-card[data-expanded] .host-card-side button:not(:disabled):is(.host-more-btn,.host-connect-btn) {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 26px; height: 26px; padding: 0; color: var(--text-sub);
+  background: transparent; border: 0; border-radius: 7px; box-shadow: none;
+}
+.desktop-workspace .host-card[data-expanded] .host-card-side .host-connect-btn:not(:disabled) { width: 38px; }
+.desktop-workspace .hostbar button:is(.host-fold,.host-fold-all) { width: 26px; flex: none; }
+.desktop-workspace .host-card[data-expanded] .host-fold {
+  position: absolute; top: 3px; right: 4px;
+}
+.desktop-workspace .host-card[data-expanded] .host-card-side:not(:has(:disabled)) {
+  right: 32px; gap: 2px; top: 3px;
+}
+.desktop-workspace .host-card[data-expanded] .host-line { padding-right: 26px; }
+.desktop-workspace .host-card[data-expanded]:is(:hover,:focus-within):not(:has(:disabled)) .host-line { padding-right: 92px; }
+.desktop-workspace .host-card[data-expanded]:is(:hover,:focus-within) .live-tag { display: none; }
+.desktop-workspace .hostbar button:is(.host-fold,.host-fold-all):hover,
+.desktop-workspace .host-card[data-expanded] .host-card-side button:is(.host-more-btn,.host-connect-btn):not(:disabled):hover {
+  background: var(--quiet); color: var(--text);
+}
+:root .desktop-workspace .host-card[data-expanded=false]:not(:has(.host-sub,.host-fail,.host-connect-btn:disabled)) {
+  padding-block: 0; min-height: 36px;
+}
+:root .desktop-workspace .host-card[data-expanded=false]:not(:has(.host-sub,.host-fail,.host-connect-btn:disabled)) :is(.host-fold,.host-card-side) {
+  top: 50%; transform: translateY(-50%);
+}
+:root .desktop-workspace .host-card[data-expanded=false] .host-line {
+  padding-left: 0; gap: 7px; min-height: 28px;
+}
+:root .desktop-workspace .host-card[data-expanded=false] .host-symbol {
+  display: inline-flex; position: static; transform: none; width: 20px; height: 20px; border-radius: 5px;
+}
+:root:not([data-density="compact"]) .desktop-workspace .host-card[data-expanded] .host-sub { display: flex; }

@@ -11,11 +11,20 @@ import { t } from "../i18n";
 import { SshConfigImportPanel } from "./ssh-import";
 import { SelfMeterSummary } from "../self-meter";
 import {
-  IconChevronUp, IconLoader, IconMore, IconPlus, IconRotateCcw, IconSearch, IconSliders, IconImport, IconX,
+  IconChevronDown, IconChevronRight, IconChevronsUp, IconChevronsDown, IconChevronUp, IconLoader, IconMore, IconPlus, IconRotateCcw, IconSearch, IconSliders, IconImport, IconX,
 } from "../icons";
 import { environmentTag } from "../workspace/environment";
 import { endpointText } from "../workspace/identity";
 import { HostSymbol } from "./host-symbol";
+
+const FOLD_KEY = "ui.v2.hostDisclosure";
+function readDisclosure(): Map<string, boolean> {
+  try {
+    const entries = JSON.parse(localStorage.getItem(FOLD_KEY) ?? "[]");
+    return new Map(entries.filter((e: unknown) => Array.isArray(e) &&
+      typeof e[0] === "string" && typeof e[1] === "boolean"));
+  } catch { return new Map(); }
+}
 
 export interface HostbarProps {
   attentionCount: number;
@@ -26,7 +35,7 @@ export interface HostbarProps {
   alerts?: ReadonlySet<string>;
   hints: ReadonlyMap<string, string>;
   actions?: ReactNode;
-  hostSessions: (host: Host) => ReactNode;
+  hostSessions: (host: Host, expanded?: boolean) => ReactNode;
   settingsOpen: boolean;
   hostbarWidth: number;
   hosts: Host[];
@@ -112,6 +121,21 @@ export function Hostbar({
     setHostQuery("");
     hostSearchRef.current?.focus();
   };
+  // 只保存手动选择。主机较多时，未指定的行默认只展开当前工作区。
+  const [disclosure, setDisclosure] = useState(readDisclosure);
+  const visible = [...favHosts, ...otherHosts];
+  const denseList = hosts.length - Number(!!localHost) >= 8;
+  const expanded = (host: Host) => disclosure.get(host.id) ?? (!denseList || activeHostId === host.id);
+  const setExpanded = (rows: Host[], open: boolean) => {
+    const next = new Map(disclosure);
+    const ids = new Set(hosts.map(h => h.id));
+    for (const id of next.keys()) if (!ids.has(id)) next.delete(id);
+    for (const h of rows) next.set(h.id, open);
+    setDisclosure(next);
+    try { localStorage.setItem(FOLD_KEY, JSON.stringify([...next])); } catch { /* 本次窗口内仍有效 */ }
+  };
+  const collapse = visible.some(expanded);
+  const groupLabel = collapse ? t("收起当前列表中的主机") : t("展开当前列表中的主机");
   const hostAttempt = (hostId: string) => Object.values(attempts).find((a) => a.hostId === hostId) ?? null;
   return (
     <>
@@ -226,10 +250,14 @@ export function Hostbar({
               const mine = sessions.filter((s) => s.host_id === h.id);
               const live = mine.filter((s) => s.state !== "Disconnected" && s.state !== "Closed");
               const anyOnline = mine.some((s) => s.state === "Connected");
+              const foldable = !!onLayout && !isLocal;
+              const open = !foldable || expanded(h);
+              const foldLabel = open ? t("收起主机 {0}", h.name) : t("展开主机 {0}", h.name);
               const activate = () => onOpenHost(h);
               return (
                 <Fragment key={h.id}>
-                <div className="host-card" data-environment={environmentTag(h.tags)} data-disambiguate={hint ? true : undefined}
+                <div className="host-card" data-expanded={foldable ? open : undefined}
+                  data-environment={environmentTag(h.tags)} data-disambiguate={hint ? true : undefined}
                   aria-current={activeHostId === h.id || undefined}
                   tabIndex={0}
                   onContextMenu={(e) => {
@@ -246,6 +274,12 @@ export function Hostbar({
                     // rev-r20 H1：冒泡自内层按钮（星标/编辑/删除）的 Enter/Space 不劫持——
                     // 否则 preventDefault 吞掉按钮自身激活再误触 activate()
                     if (e.target !== e.currentTarget) return;
+                    if (foldable && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setExpanded([h], e.key === "ArrowRight");
+                      return;
+                    }
                     if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); }
                   }}
                   title={isLocal
@@ -253,7 +287,7 @@ export function Hostbar({
                     : `${h.username}@${h.address}:${h.port}\n${t("指纹：")}${h.fingerprint ?? t("首次连接时确认")}\n${t("编码：")}${h.charset === "gbk" ? t("GBK（中文 Windows / 老旧设备）") : "UTF-8"}`}>
                   {/* R8：高频动作（连接）拿主区大点击目标；编辑/删除在右侧 hover 操作组 */}
                   <div className="host-card-main" style={{ cursor: !byHost && connectingIds.has(h.id) ? "default" : "pointer" }}
-                    title={byHost ? openLabel : live.length > 0
+                    title={!open ? h.name + " · " + endpointText(h) : byHost ? openLabel : live.length > 0
                       ? (isLocal
                         ? t("已有 {0} 个本地终端——点击切换到最近会话，右侧「连接」可另开", mine.length)
                         : `${t("该主机已有会话——点击切换到最近会话，右侧「连接」可另开新会话")}\n${h.username}@${h.address}:${h.port}\n${t("指纹：")}${h.fingerprint ?? t("首次连接时确认")}\n${t("编码：")}${h.charset === "gbk" ? t("GBK（中文 Windows / 老设备）") : "UTF-8"}`)
@@ -274,7 +308,7 @@ export function Hostbar({
                           title={t("已有 {0} 个会话（存活 {1}）——点击主行切换到最近会话", mine.length, live.length)}>● <span className={mine.length === 1 ? "single-count" : undefined}>{mine.length}</span></span>
                       )}
                     </div>
-                    <div className="host-sub">
+                    {(open || hint || hostQuery || lastFailed === h.id || connectingIds.has(h.id)) && <div className="host-sub">
                       <span className="host-addr mono">{hint || (isLocal ? `${t("本地 shell ·")} ${h.username}` : `${h.username}@${h.address}:${h.port}`)}</span>
                       {h.charset === "gbk" && <span className="auth-tag" title={t("远端编码：GBK")}>GBK</span>}
                       {isLocal
@@ -284,8 +318,8 @@ export function Hostbar({
                         <span className="auth-tag"
                           title={t("经跳板转发连接（跳板：{0}）", hosts.find((x) => x.id === h.jump_host_id)?.name ?? h.jump_host_id)}>{t("跳板")}</span>
                       )}
-                    </div>
-                    {(h.tags ?? []).length > 0 && (
+                    </div>}
+                    {open && (h.tags ?? []).length > 0 && (
                       <div className="host-tags">
                         {(h.tags ?? []).slice(0, 2).map((tag) => <span key={tag} className="host-tag" data-environment={environmentTag([tag])}>{tag}</span>)}
                         {(h.tags ?? []).length > 2 && <span className="host-tag more">+{(h.tags ?? []).length - 2}</span>}
@@ -324,14 +358,16 @@ export function Hostbar({
                     {/* R23（§302 等待中可取消）：attempt 在途显示核心相位 + 取消入口；
                         取消终态由核心串行裁决后呈示（cancelConnect 不自行改状态） */}
                     <div className="row" style={{ flexWrap: "nowrap", gap: 4 }}>
-                      <button className="host-connect-btn" disabled={connectingIds.has(h.id)}
+                      <button className="host-connect-btn"
+                        aria-label={foldable && !connectingIds.has(h.id) && !needsHostPassword(h) ? t("新建会话 · {0}", h.name) : undefined}
+                        disabled={connectingIds.has(h.id)}
                         title={isLocal ? t("连接（新开本地终端）——shell 在 设置 → 终端 选择，右键可指定 shell 新开") : t("连接（新建会话）——其他主机的连接不受影响")}
                         onClick={() => createSession(h)}>
                         {(() => {
                           const a = hostAttempt(h.id);
                           return a
                             ? <><IconLoader size={11} className="spin" /> {phaseText(a.phase)}</>
-                            : needsHostPassword(h) ? t("补录") : t("连接");
+                            : needsHostPassword(h) ? t("补录") : foldable ? <IconPlus size={15} /> : t("连接");
                         })()}
                       </button>
                       {hostAttempt(h.id) && (
@@ -341,8 +377,13 @@ export function Hostbar({
                       )}
                     </div>
                   </div>
+                  {foldable && <button type="button" className="ghost host-fold" data-testid="host-fold"
+                    aria-expanded={open} aria-label={foldLabel} title={foldLabel}
+                    onClick={() => setExpanded([h], !open)}>
+                    {open ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
+                  </button>}
                 </div>
-                {!isLocal && hostSessions(h)}
+                {!isLocal && open && hostSessions(h, foldable ? disclosure.get(h.id) : undefined)}
                 </Fragment>
               );
             };
@@ -376,7 +417,13 @@ export function Hostbar({
             );
             const firstSection = (title: string, cards: Host[]) => (
               <div className="section">
-                <h4>{t(title)}</h4>
+                <h4>{t(title)}
+                  {onLayout && visible.length > 1 && <button type="button" className="ghost host-fold-all"
+                    title={groupLabel} aria-label={groupLabel} data-testid="host-fold-all"
+                    onClick={() => setExpanded(visible, !collapse)}>
+                    {collapse ? <IconChevronsUp size={14} /> : <IconChevronsDown size={14} />}
+                  </button>}
+                </h4>
                 {skeletons}
                 {cards.map((c) => renderHostCard(c))}
                 {emptyAll}

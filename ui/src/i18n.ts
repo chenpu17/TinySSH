@@ -58,6 +58,11 @@ export function t(zh: string, ...args: (string | number)[]): string {
 }
 
 const EN: Record<string, string> = {
+  "收起当前列表中的主机": "Collapse all listed hosts",
+  "展开当前列表中的主机": "Expand all listed hosts",
+  "收起主机 {0}": "Collapse host {0}",
+  "展开主机 {0}": "Expand host {0}",
+  "新建会话 · {0}": "New session · {0}",
   "工具报告本轮完成": "Tool reported this turn complete",
   "工具请求关注": "Tool requested attention",
   "仅本次运行，需自行配置工具通过 OSC 报告状态。不会自动审批。": "This run only. Configure the tool to report status via OSC. Never approves requests.",

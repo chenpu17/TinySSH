@@ -10419,11 +10419,11 @@ export default function App() {
             alerts={notices.size ? new Set([...bellSids, ...notices.keys()]) : bellSids}
             hints={hints}
             actions={dockActions ? workspaceActions : undefined}
-            hostSessions={h => {
+            hostSessions={(h, expanded) => {
               const preferred = preferredHosts.has(h.id) || retention.managed.has(h.id);
               const rows = (!sid && byHost && h.id === scopeId ? resumeRows : persistentRefs).filter(r => r.host_id === h.id);
               return <HostPersistent notices={notices} activeAgents={activeAgents} history={sessionHistory} host={h.name} rows={rows} names={tabNames} current={sid} sessions={sessions}
-                selected={!byHost || h.id === scopeId} pending={attaching} onOpen={reattachPersistentRef}
+                selected={expanded || !byHost || h.id === scopeId} pending={attaching} onOpen={reattachPersistentRef}
                 onDirect={preferred ? () => void createSession(h, false, undefined, undefined, true, undefined, true) : undefined} />;
             }}
             settingsOpen={showSettings}
