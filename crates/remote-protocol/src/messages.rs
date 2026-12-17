@@ -17,6 +17,7 @@ pub const REQUIRED_CAPS: &[&str] = &["mux", "replay_v2", "credit_v1", "writer_fe
 /// Optional capability names reserved for audited extensions.
 pub const CAP_MODE_SNAPSHOT_V1: &str = "mode_snapshot_v1";
 pub const CAP_TRUSTED_CHECKPOINT_V1: &str = "trusted_checkpoint_v1";
+pub const CAP_FOREGROUND_AGENT_V1: &str = "foreground_agent_v1";
 pub const CAP_REMOTE_SCREEN_V1: &str = "remote_screen_v1";
 
 /// Negotiated limits returned by the daemon in `HELLO_OK`.
@@ -94,6 +95,9 @@ pub struct ExitSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionEntry {
+    /// 仅在双方协商 foreground_agent_v1 后发送，不包含启动参数或路径。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground_agent: Option<ForegroundAgent>,
     pub session_id: Id128,
     pub session_epoch: Id128,
     pub name: String,
@@ -101,6 +105,28 @@ pub struct SessionEntry {
     pub geometry: Geometry,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_summary: Option<ExitSummary>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ForegroundAgent {
+    Codex,
+    Claude,
+    Agy,
+    Gemini,
+    OpenCode,
+}
+
+impl ForegroundAgent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Agy => "agy",
+            Self::Gemini => "gemini",
+            Self::OpenCode => "opencode",
+        }
+    }
 }
 
 /// 0x04 SESSIONS (S->C, stream 0, req_id != 0)

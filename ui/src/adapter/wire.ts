@@ -364,6 +364,7 @@ export interface TriggerRule {
 
 /** 2.0 稳定远端持久会话身份（不含临时 stream_id / lease / takeover_token） */
 export interface RemoteSessionRef {
+  foreground_agent?: string;
   host_id: HostId;
   remote_uid: number | null;
   session_id: string;

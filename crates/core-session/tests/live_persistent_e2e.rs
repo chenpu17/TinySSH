@@ -437,6 +437,36 @@ async fn g2_live_linux_server_persistent_session_full_matrix() {
             .unwrap()
             .iter()
             .any(|r| r.id == live && r.end_on_close));
+        // 容器专用：模拟各可执行文件的前台作业，核对名称、代次和退出清理。
+        for tool in ["codex", "claude", "agy"] {
+            let command = format!("d=$(mktemp -d) || exit; cp /bin/bash \"$d/{tool}\" && \"$d/{tool}\" --norc -c 'read -r v'; rm -f \"$d/{tool}\"; rmdir \"$d\"\r");
+            m.send_keys(&human(), live.clone(), &command).await.unwrap();
+            let seen = |rows: Vec<(String, String, remote_protocol::messages::ForegroundAgent)>| {
+                rows.into_iter()
+                    .any(|(i, e, a)| &i == id && &e == epoch && a.as_str() == tool)
+            };
+            for expect in [true, false] {
+                if !expect {
+                    m.send_keys(&human(), live.clone(), "\r").await.unwrap();
+                }
+                tokio::time::timeout(Duration::from_secs(6), async {
+                    loop {
+                        let rows = m
+                            .persistent_agents(&live)
+                            .await
+                            .unwrap()
+                            .expect("foreground_agent_v1");
+                        if seen(rows) == expect {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                })
+                .await
+                .expect("foreground transition");
+            }
+            eprintln!("[foreground] {tool}: identified and cleared");
+        }
         m.send_keys(&human(),live.clone(),
             "sh -c 'pid=$$; token=running; printf \"BEFORE%s%s_END\\n\" \"_\" \"$pid\"; read -r x; printf \"AFTER_%s_%s_%s_END\\n\" \"$$\" \"$token\" \"$x\"'\r").await.unwrap();
         let before = wait_screen_contains(&m, &live, "BEFORE_", Duration::from_secs(5)).await;

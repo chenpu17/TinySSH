@@ -20,6 +20,18 @@ pub(crate) struct PersistentDaemonInfo {
 }
 
 #[tauri::command]
+pub(crate) async fn persistent_agents(
+    state: ApiState<'_>,
+    sid: SessionId,
+) -> CmdResult<Option<Vec<(String, String, remote_protocol::messages::ForegroundAgent)>>> {
+    state
+        .api
+        .persistent_agents(&sid)
+        .await
+        .map_err(WireError::from)
+}
+
+#[tauri::command]
 pub(crate) async fn list_remote_sessions(
     state: ApiState<'_>,
     host_id: HostId,

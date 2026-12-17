@@ -171,6 +171,7 @@ import { Welcome } from "./components/welcome";
 import { CtxMenus } from "./components/ctx-menus";
 import { ConnDetail } from "./components/conn-detail";
 import { Hostbar } from "./components/hostbar";
+import { useForegroundAgents } from "./workspace/foreground-agents";
 import { noticeText, resumeOrder, sessionSummary, useSessionHistory } from "./workspace/session-history";
 import { SessionSymbol } from "./components/session-symbol";
 import { HostStart } from "./components/host-start";
@@ -292,7 +293,8 @@ export default function App() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [hosts, setHosts] = useState<Host[]>([]);
   const current = sessions.find((x) => x.id === sid);
-  const { history: sessionHistory, rename: renameHistory, activeAgents, notices, completed, signalAgent, toggleHooks, hookNotice, beginCommand, endCommand, forget: forgetHistory } = useSessionHistory(current);
+  const { history: sessionHistory, rename: renameHistory, activeAgents: commandAgents, notices, completed, signalAgent, toggleHooks, hookNotice, beginCommand, endCommand, forget: forgetHistory } = useSessionHistory(current);
+  const activeAgents = useForegroundAgents(sessions, commandAgents);
   const sessionOnline = !current || current.state === "Connected" || current.state === "Reconfirming";
   const sessionsRef = useRef<SessionInfo[]>([]);
   // 多台主机同时离线时，各会话独立推进重试次数。
@@ -7370,7 +7372,7 @@ export default function App() {
     paste: (term, id, path) => pasteTextIntoRef.current(term, id, path),
   });
   const draftPad = useDraftPad({
-    sessions, current, agent: current && activeAgents.get(current.id),
+    sessions, current, agent: current && commandAgents.get(current.id),
     endpoint: current ? sessionEndpoint(current) : "",
     available: !isMobilePlatform() && !splitPanes && !current?.panes?.length &&
       (activeConsoleMode === "classic" || streamAltScreen),
@@ -10341,7 +10343,7 @@ export default function App() {
   const sessionToolbar = current && (
     <SessionToolbar
       compact={desktopLayout}
-      hookAgent={!isMobilePlatform() ? activeAgents.get(current.id) : undefined}
+      hookAgent={!isMobilePlatform() ? commandAgents.get(current.id) : undefined}
       onHooks={start => toggleHooks(current.id, start)}
       extendedKeys={!!keyboardTerm?.options.vtExtensions?.kittyKeyboard}
       onExtendedKeys={keyboardTerm ? () => {

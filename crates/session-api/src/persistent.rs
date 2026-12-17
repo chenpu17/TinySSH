@@ -12,6 +12,9 @@ use crate::HostId;
 /// 客户端可持久化的稳定远端会话身份（不含 stream_id / lease / takeover_token）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteSessionRef {
+    /// 仅远端发现的即时结果返回，存储和恢复时丢弃。
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub foreground_agent: Option<String>,
     pub host_id: HostId,
     pub remote_uid: Option<u32>,
     /// 32-char lowercase hex 128-bit session_id.

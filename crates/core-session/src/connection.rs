@@ -366,6 +366,44 @@ impl SessionManager {
         Ok((host, bridge_key, ssh, route))
     }
 
+    /// 图标查询只复用已经打开的连接，无权建连、接管或启动助手。旧版不轮询。
+    pub async fn persistent_agents(
+        &self,
+        sid: &str,
+    ) -> Result<Option<Vec<(String, String, remote_protocol::messages::ForegroundAgent)>>> {
+        let h = self.get(sid)?;
+        if !h.channel.is_persistent() {
+            return Ok(None);
+        }
+        let Some(client) = self
+            .persistent
+            .get_live_bridge(&self.build_bridge_key(&h.host))
+        else {
+            return Ok(None);
+        };
+        if !client
+            .hello_ok()
+            .caps
+            .iter()
+            .any(|c| c == remote_protocol::messages::CAP_FOREGROUND_AGENT_V1)
+        {
+            return Ok(None);
+        }
+        let list = client.list().await.map_err(|e| Error::Io(e.to_string()))?;
+        Ok(Some(
+            list.entries
+                .into_iter()
+                .filter_map(|entry| {
+                    Some((
+                        entry.session_id.to_hex(),
+                        entry.session_epoch.to_hex(),
+                        entry.foreground_agent?,
+                    ))
+                })
+                .collect(),
+        ))
+    }
+
     /// Explicit discovery reads the daemon, even when the local vault has no saved refs.
     pub async fn list_remote_sessions(
         &self,
@@ -391,6 +429,7 @@ impl SessionManager {
             .into_iter()
             .filter(|entry| entry.lifecycle == remote_protocol::messages::SessionLifecycle::Running)
             .map(|entry| RemoteSessionRef {
+                foreground_agent: entry.foreground_agent.map(|a| a.as_str().into()),
                 host_id: host.id.clone(),
                 remote_uid: None,
                 session_id: entry.session_id.to_hex(),
@@ -557,6 +596,7 @@ impl SessionManager {
         // Persist lightweight RemoteSessionRef (zero secrets!) so Welcome can one-click reattach.
         let cursor = persistent_ch.applied_cursor();
         let _ = self.save_persistent_ref_record(RemoteSessionRef {
+            foreground_agent: None,
             host_id: host.id.clone(),
             remote_uid: None,
             session_id: persistent_ch.session_id().to_hex(),
@@ -586,8 +626,9 @@ impl SessionManager {
 
     pub fn save_persistent_ref_record(
         &self,
-        item: RemoteSessionRef,
+        mut item: RemoteSessionRef,
     ) -> Result<Vec<RemoteSessionRef>> {
+        item.foreground_agent = None;
         let _lock = self.persistent_refs_lock.lock().unwrap();
         let mut refs = self.list_persistent_ref_records();
         refs.retain(|r| !(r.host_id == item.host_id && r.session_id == item.session_id));

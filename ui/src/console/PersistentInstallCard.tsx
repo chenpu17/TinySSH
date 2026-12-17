@@ -7,7 +7,7 @@ import { localForRemote, remoteKey } from "../workspace/persistent";
 import { t } from "../i18n";
 
 import { SessionSymbol } from "../components/session-symbol";
-import { resumeOrder, sessionSummary, type ActiveAgents, type HistoryMap } from "../workspace/session-history";
+import { agentLabel, resumeOrder, sessionSummary, type ActiveAgents, type HistoryMap } from "../workspace/session-history";
 
 export interface PersistentInstallCardProps {
   history: HistoryMap;
@@ -78,7 +78,7 @@ export function PersistentInstallCard({
     const local = localForRemote(sessions, row);
     const project = local && activeAgents.get(local.id)?.project;
     return { row, local, project, ...sessionSummary(row, hostName, history, undefined, project) };
-  }).filter(item => [item.name, item.row.name, item.row.session_id, item.tool, item.project].join(" ").toLowerCase().includes(needle))
+  }).filter(item => [item.name, item.row.name, item.row.session_id, agentLabel(item.row.foreground_agent), item.tool, item.project].join(" ").toLowerCase().includes(needle))
     .sort((a, b) => Number(b.local?.id === activeSid) - Number(a.local?.id === activeSid));
   useEffect(() => {
     if (!installed) return;
@@ -158,7 +158,7 @@ export function PersistentInstallCard({
               {failure ? <div role="alert">{failure}</div> : !remote ? t("正在查询远端会话…") :
                 !remote.length ? t("暂无运行中的持久会话") : !visible?.length ? t("未找到匹配的持久会话") : visible.map(({ row, local, name: displayName, tool }) => {
                   const current = local?.id === activeSid;
-                  const agent = local && activeAgents.get(local.id)?.name;
+                  const agent = (local && activeAgents.get(local.id)?.name) || agentLabel(row.foreground_agent);
                   return <div className="pi-row" key={remoteKey(row)} aria-current={current || undefined}>
                     <SessionSymbol name={agent || displayName} tool={tool} />
                     <span className="pi-identity"><bdi title={[displayName, agent ? t("{0} 运行中", agent) : tool && t("最近使用过 {0}", tool)].filter(Boolean).join(" · ")}>{displayName}</bdi>

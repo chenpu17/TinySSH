@@ -204,6 +204,7 @@ impl BridgeClient {
 
         let mut caps: Vec<String> = REQUIRED_CAPS.iter().map(|s| s.to_string()).collect();
         caps.push(CAP_REMOTE_SCREEN_V1.to_string());
+        caps.push(CAP_FOREGROUND_AGENT_V1.to_string());
 
         client.hello_ok = match tokio::time::timeout_at(
             deadline,

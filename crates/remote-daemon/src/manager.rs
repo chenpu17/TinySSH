@@ -101,7 +101,8 @@ pub(crate) struct InputReceipt {
 
 enum DaemonCmd {
     List {
-        reply: oneshot::Sender<Sessions>,
+        agents: bool,
+        reply: oneshot::Sender<(Sessions, Vec<(usize, i32)>)>,
     },
     Create {
         req: Create,
@@ -207,9 +208,30 @@ impl DaemonHandle {
     }
 
     pub async fn list(&self) -> Sessions {
+        self.list_with_agents(false).await
+    }
+
+    pub(crate) async fn list_with_agents(&self, agents: bool) -> Sessions {
         let (tx, rx) = oneshot::channel();
-        let _ = self.cmd_tx.send(DaemonCmd::List { reply: tx });
-        rx.await.unwrap_or(Sessions { entries: vec![] })
+        let _ = self.cmd_tx.send(DaemonCmd::List { agents, reply: tx });
+        let Ok((mut sessions, groups)) = rx.await else {
+            return Sessions { entries: vec![] };
+        };
+        if !groups.is_empty() {
+            // 读取 procfs 不占用会话管理循环。
+            let hints = tokio::task::spawn_blocking(move || {
+                groups
+                    .into_iter()
+                    .map(|(index, pid)| (index, crate::pty::foreground_agent(pid)))
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            for (i, hint) in hints {
+                sessions.entries[i].foreground_agent = hint;
+            }
+        }
+        sessions
     }
 
     pub async fn create(&self, req: Create) -> Result<Created, ManagerError> {
@@ -496,6 +518,7 @@ struct ManagedSession {
 impl ManagedSession {
     fn to_entry(&self) -> SessionEntry {
         SessionEntry {
+            foreground_agent: None,
             session_id: self.session_id,
             session_epoch: self.session_epoch,
             name: self.name.clone(),
@@ -552,11 +575,19 @@ pub fn spawn_session_manager(config: DaemonConfig) -> DaemonHandle {
                     let Some(cmd) = maybe_cmd else { break };
                     let t = now_ms(started_at);
                     match cmd {
-                        DaemonCmd::List { reply } => {
-                            let mut entries: Vec<SessionEntry> =
-                                sessions.values().filter(|s| s.lifecycle==SessionLifecycle::Running).map(ManagedSession::to_entry).collect();
+                        DaemonCmd::List { agents, reply } => {
+                            let mut entries = Vec::new();
+                            let mut groups = Vec::new();
+                            for s in sessions.values().filter(|s| s.lifecycle==SessionLifecycle::Running) {
+                                if agents {
+                                    if let Some(pid) = s.pty.as_ref().and_then(PtyHandle::foreground_group) {
+                                        groups.push((entries.len(),pid));
+                                    }
+                                }
+                                entries.push(s.to_entry());
+                            }
                             entries.extend(exited_summaries.iter().cloned());
-                            let _ = reply.send(Sessions { entries });
+                            let _ = reply.send((Sessions { entries },groups));
                         }
                         DaemonCmd::Create { req, reply } => {
                             let res = handle_create(

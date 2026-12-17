@@ -168,6 +168,7 @@ interface CmdArgs {
   decide_host_key: { id: string; accept: boolean };
   pending_auth_prompts: undefined;
   answer_auth_prompt: { id: string; answer: string };
+  persistent_agents: { sid: string };
   list_remote_sessions: { hostId: wire.HostId };
   set_session_retention: { sid: wire.SessionId; remoteId: string; epoch: string; keepRunning: boolean };
   terminate_attached_session: { sid: wire.SessionId; remoteId: string; epoch: string; onlyTemporary?: boolean };
@@ -306,6 +307,7 @@ interface CmdRet {
   decide_host_key: void;
   pending_auth_prompts: wire.PendingAuthPrompt[];
   answer_auth_prompt: void;
+  persistent_agents: [string,string,string][] | null;
   list_remote_sessions: wire.RemoteSessionRef[];
   set_session_retention: void;
   terminate_attached_session: void;

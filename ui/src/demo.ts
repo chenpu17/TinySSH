@@ -2897,6 +2897,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         size_bytes: 2_041_416,
       };
     }
+    case "persistent_agents": return null;
     case "list_remote_sessions":
       return [...demoRemoteSessions.values()].filter(x => x.host_id === args?.hostId);
     case "set_session_retention":

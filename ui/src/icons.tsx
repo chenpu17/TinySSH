@@ -390,7 +390,10 @@ export const IconClaude = (p: IconProps) => (
     transform={`rotate(${i * 30 + 8} 12 12)`} strokeWidth={2.5} d={i % 2 ? "M12 12V3.5" : "M12 12V2"} />)}</Svg>
 );
 export const IconCodex = (p: IconProps) => (
-  <Svg {...p}><rect x="2" y="3" width="20" height="18" rx="6" /><path d="m7 9 3.5 3L7 15m6 0h4" /></Svg>
+  <Svg {...p}>
+    <path fill="currentColor" stroke="none" fillRule="evenodd"
+      d="M6 21a6 6 0 0 1-3.6-10.8A7.5 7.5 0 0 1 16.6 7a7 7 0 1 1 .4 14H6ZM5 10l3 3-3 3 1.6 1.6L11.2 13 6.6 8.4ZM12 15v2h6v-2Z" />
+  </Svg>
 );
 export const IconGemini = (p: IconProps) => (
   <Svg {...p}><path fill="currentColor" stroke="none" d="M12 0Q13 11 24 12Q13 13 12 24Q11 13 0 12Q11 11 12 0" /></Svg>

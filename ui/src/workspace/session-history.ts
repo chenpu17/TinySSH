@@ -15,6 +15,10 @@ const tools = {
 } as const;
 type Tool = keyof typeof tools;
 type Agent = keyof typeof agents;
+export function agentLabel(tool?: string) {
+  return tool && Object.hasOwn(agents, tool) ? agents[tool as Agent] : undefined;
+}
+
 type Running = { name: string; project?: string; start?: string; hooks?: boolean };
 type HookStatus = "waiting" | "done";
 type Command = { started: number; timer?: number; agent?: Running; tool?: Agent; notified?: boolean; hook?: HookStatus; events?: number[] };

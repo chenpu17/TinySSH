@@ -44,7 +44,76 @@ pub struct PtyHandle {
     exited: Arc<std::sync::atomic::AtomicBool>,
 }
 
+// 只认当前 PTY 前台进程组。只看可执行文件名和内核短名称，不读命令行、环境或工作目录。
+fn known_agent(name: &str) -> Option<remote_protocol::messages::ForegroundAgent> {
+    use remote_protocol::messages::ForegroundAgent::*;
+    match name {
+        "codex" => Some(Codex),
+        "claude" | "claude-code" => Some(Claude),
+        "agy" => Some(Agy),
+        "gemini" => Some(Gemini),
+        "opencode" => Some(OpenCode),
+        _ => None,
+    }
+}
+
+#[test]
+fn foreground_only_matches_known_basenames() {
+    for (name, expected) in [
+        ("claude", "claude"),
+        ("claude-code", "claude"),
+        ("codex", "codex"),
+        ("agy", "agy"),
+        ("opencode", "opencode"),
+        ("gemini", "gemini"),
+    ] {
+        assert_eq!(known_agent(name).unwrap().as_str(), expected);
+    }
+    for other in [
+        "codex-helper",
+        "agentx-bench",
+        "bash",
+        "node",
+        "echo claude",
+        "agy-test",
+    ] {
+        assert!(known_agent(other).is_none());
+    }
+}
+
+pub(crate) fn foreground_agent(group: i32) -> Option<remote_protocol::messages::ForegroundAgent> {
+    let identify = |pid: i32| {
+        if pid <= 0 || unsafe { libc::getpgid(pid) } != group {
+            return None;
+        }
+        fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()
+            .and_then(|path| known_agent(path.file_name()?.to_str()?))
+            .or_else(|| {
+                known_agent(
+                    fs::read_to_string(format!("/proc/{pid}/comm"))
+                        .ok()?
+                        .trim_end(),
+                )
+            })
+    };
+    if let Some(agent) = identify(group) {
+        return Some(agent);
+    }
+    // npm 启动器常把实际的 codex 放在同一前台组的直接子进程中。
+    let children = fs::read_to_string(format!("/proc/{group}/task/{group}/children")).ok()?;
+    children
+        .split_ascii_whitespace()
+        .take(8)
+        .find_map(|pid| identify(pid.parse().ok()?))
+}
+
 impl PtyHandle {
+    pub(crate) fn foreground_group(&self) -> Option<i32> {
+        let pid = self.master.try_lock().ok()?.process_group_leader()?;
+        (pid > 0 && Some(pid as u32) != self.child_pid).then_some(pid)
+    }
+
     /// Spawn a new PTY with sanitized environment (TDD §5) and begin streaming output to `event_tx`.
     ///
     /// If `shell_override` is `Some((program, args))`, spawns that executable (used by deterministic
