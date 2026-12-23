@@ -194,6 +194,6 @@ export function useSessionConsole(
     };
   }, [sid, stream, watchBlocks, blocksOpen, loadBlocks]);
 
-  return { activeConsoleMode, streamAltScreen, streamDrafts, marked, blocksActivityRef,
+  return { modes, activeConsoleMode, streamAltScreen, streamDrafts, marked, blocksActivityRef,
     blocksList, blocksBusy, blocksErr, loadBlocks, toggleConsoleMode, switchClassic };
 }

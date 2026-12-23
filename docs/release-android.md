@@ -1,9 +1,13 @@
 # Android APK 发布（GitHub Release）
 
-> 移动端 v1 只保 SSH + tmux，产物为 **aarch64 release APK**（侧载，不上架 Play）。
+> 移动端通过 `mobile` 特性启用 SSH、持久连接和 Android Keystore，产物为 **aarch64 release APK**（侧载，不上架 Play）。
 > CI 入口：`.github/workflows/release.yml` 的 `android` 作业；签名 Gradle 逻辑在
 > [`src-tauri/gen/android/app/build.gradle.kts`](../src-tauri/gen/android/app/build.gradle.kts)。
 > 桌面产物契约见 [release-single-binary.md](release-single-binary.md)。
+
+## 2.1 开发验证
+
+`cargo check --locked --target aarch64-linux-android -p tinyssh-app --lib -F mobile` 只验证 Rust 目标。正式发布还需 Gradle、签名、页对齐、安装升级及设备验证。现有发布工作流把 2.0 RC 限为桌面，未放开 2.1 preview 发布。不能沿用 2.0 Beta 的版本码推算 2.1。
 
 ## 产物契约
 

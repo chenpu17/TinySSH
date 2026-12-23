@@ -39,8 +39,8 @@ module.exports = {
     await page.locator(".tab-rename").press("Enter");
     await rows.getByText("网关重构").waitFor();
     await active.locator(".tab-x").click();
-    await page.getByRole("button", { name:"分离会话" }).click();
-    await rows.getByText("接回").waitFor();
+    await page.getByRole("button", { name:"断开连接" }).click();
+    await rows.getByText("已断开").waitFor();
     ck.eq("关闭后保留本机别名", await auto.innerText(), "网关重构");
     ck.eq("刚离开显示最近查看时间", await rows.locator("time").innerText(), "刚刚");
     await original.click();

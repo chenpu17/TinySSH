@@ -8,9 +8,7 @@
 
 - 产物名 `TinySSH_<版本>_windows_x64_portable.exe`，归档在
   `dist-portable/<日期>-<commit>/`（附 `SHA256SUMS.txt` + `COMMIT.txt`）。
-- 可放到任意可读目录运行（U 盘、只读挂载均可）；**不写 exe 所在目录**——
-  全部用户状态落 `~/.tinyssh/`（HOME 或 USERPROFILE，见 main.rs `dirs_or_home`：
-  DB、审计、会话日志；下载默认目录 = 家目录 Downloads）。
+- 正式版默认库在 `~/.tinyssh`，预发布版在 `~/.tinyssh-beta`，默认下载到家目录 Downloads。手动替换或内置更新需对程序目录有写权限。
 - 运行期仅依赖两项外部条件：
   1. **系统 WebView2 Runtime**（Win10 1803+/Win11 内置；极老 LTSC/裁剪系统需先装
      Evergreen Runtime——应用不内嵌 WebView2 安装器，缺 runtime 时 Tauri 弹引导窗）。
@@ -35,7 +33,7 @@
 
 ```
 CARGO_BUILD_JOBS=4 bash scripts/dist-portable.sh   # 低内存机限并行
-# 或直接：npm run build --prefix ui && cargo build --release -p tinyssh-app
+# 或直接：npm run build --prefix ui -- --mode native && cargo build --release -p tinyssh-app --features tinyssh-app/custom-protocol
 ```
 
 ## 发布前核查清单（每版必跑）
@@ -57,7 +55,7 @@ CARGO_BUILD_JOBS=4 bash scripts/dist-portable.sh   # 低内存机限并行
   .app/.dmg 路线，二者互不影响。
 - macOS 语义上不存在单 exe（GUI 应用必须 .app bundle）；Linux 可后续加 AppImage
   达成同「单文件」语义，未排期。
-- 单 exe 不含自动更新器：升级 = 替换 exe 文件（用户数据在 `~/.tinyssh` 不受影响）。
+- Windows 便携版更新走 `src-tauri/src/updater.rs` 的签名校验和可执行文件替换。升级库格式前先用 CLI 备份，详见 [2.1 数据兼容](architecture/v2.1-audit.md)。
 - 防病毒误报：无签名二进制的固有风险，签名（codesign/ Authenticode）属发布工程，未排期。
 
 > Android APK 的发布/签名契约另见 [release-android.md](release-android.md)。

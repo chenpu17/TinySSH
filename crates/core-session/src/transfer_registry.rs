@@ -44,6 +44,16 @@ impl SessionManager {
         let digest = Sha256::digest(bytes).into();
         let mut receipts = h.clipboard_pngs.lock().unwrap();
         receipts.retain(|_, receipt| receipt.valid());
+        while receipts.len() >= 64 {
+            let Some(oldest) = receipts
+                .iter()
+                .min_by_key(|(_, r)| r.issued)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            receipts.remove(&oldest);
+        }
         receipts.insert(
             path.clone(),
             handle::ClipboardReceipt {
@@ -308,10 +318,9 @@ impl SessionManager {
         let sleep = tokio::time::sleep(DECISION_TTL);
         tokio::pin!(sleep);
         let mut rx = rx;
-        let mut race_lost = false;
-        let decision = loop {
-            tokio::select! {
-                r = &mut rx => break match r {
+        let decision = {
+            let early = tokio::select! {
+                r = &mut rx => Some(match r {
                     Ok(d) => Some(d),
                     // 通道被取走即关闭=提交决定/取消/作废。关闭而非投递（含取消竞窗
                     // 抢先关闭）→ 确未提交，统一 Cancelled 收尾（取消=「已取消」、
@@ -325,14 +334,14 @@ impl SessionManager {
                         self.transfer_finish(tid, TransferStatus::Cancelled, 0, Some(msg));
                         None
                     }
-                },
+                }),
                 _ = cancel.cancelled() => {
                     // 取消竞窗：通道取走防悬挂写；确未提交 → Cancelled
                     if let Some(e) = self.transfers.lock().unwrap().get_mut(tid) {
                         e.decision_tx = None;
                     }
                     self.transfer_finish(tid, TransferStatus::Cancelled, 0, Some("已取消（冲突待决中）".into()));
-                    break None;
+                    Some(None)
                 }
                 _ = &mut sleep => {
                     // 抢锁 take 通道：take 到=确无人提交，超时收尾；没抢到=提交/
@@ -347,13 +356,15 @@ impl SessionManager {
                         .unwrap_or(false);
                     if took {
                         self.transfer_finish(tid, TransferStatus::Cancelled, 0, Some("决策超时（无人裁决，传输已收卡）".into()));
-                        break None;
+                        Some(None)
+                    } else {
+                        None
                     }
-                    race_lost = true;
                 }
-            }
-            if race_lost {
-                break match rx.await {
+            };
+            match early {
+                Some(d) => d,
+                None => match rx.await {
                     Ok(d) => Some(d),
                     Err(_) => {
                         let msg = if cancel.is_cancelled() {
@@ -364,7 +375,7 @@ impl SessionManager {
                         self.transfer_finish(tid, TransferStatus::Cancelled, 0, Some(msg));
                         None
                     }
-                };
+                },
             }
         };
         decision
@@ -526,6 +537,44 @@ impl SessionManager {
 }
 
 impl SessionManager {
+    /// 预览不创建本机副本，不授权写入。结果不能跨连接代次。
+    pub async fn preview_file(&self, sid: &str, path: &str) -> Result<Vec<u8>> {
+        let h = self.get(sid)?;
+        let absolute = if h.kind == "ssh" {
+            path.starts_with('/') && !path.starts_with("//")
+        } else {
+            h.kind == "local"
+                && std::path::Path::new(path).is_absolute()
+                && !path.starts_with("\\\\")
+                && !path.starts_with("//")
+        };
+        if !absolute
+            || path.len() > 4096
+            || path.chars().any(char::is_control)
+            || path.split(['/', '\\']).any(|s| s == "..")
+            || *h.state.lock().await != SessionState::Connected
+        {
+            return Err(Error::InvalidInput("请核对连接和文件绝对路径".into()));
+        }
+        let epoch = || h.transfer_epoch.load(std::sync::atomic::Ordering::Acquire);
+        let start = epoch();
+        let image = path.rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif"
+            )
+        });
+        let limit = if image { 8 << 20 } else { 1 << 20 };
+        let bytes = h.channel.preview_bytes(path, limit).await?;
+        if bytes.len() > limit
+            || epoch() != start
+            || *h.state.lock().await != SessionState::Connected
+        {
+            return Err(Error::InvalidInput("连接或文件已变更，请重新预览".into()));
+        }
+        Ok(bytes)
+    }
+
     pub async fn remote_text(
         &self,
         sid: &str,

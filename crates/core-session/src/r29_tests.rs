@@ -213,21 +213,16 @@ async fn r29_mkdir_accepts_windows_dirs_and_uses_channel_separator() {
         "C:/Users/u/",
         r"\\server\share\dir",
     ];
-    // SFTP 远端（`/`）：校验放行，拼接照 POSIX
-    let (_m, ch) = setup();
+    // POSIX 远端会把盘符和 UNC 当作相对目录，不能发送。
+    let (m, ch) = setup();
     for dir in dirs {
-        _m.sftp_mkdir(&human, "s-r29".into(), dir.into(), "new".into())
-            .await
-            .unwrap_or_else(|e| panic!("{dir:?} 应被判为绝对目录：{e:?}"));
+        assert!(matches!(
+            m.sftp_mkdir(&human, "s-r29".into(), dir.into(), "new".into())
+                .await,
+            Err(Error::InvalidInput(_))
+        ));
     }
-    let posix = [
-        r"\\?\C:\Users\u/new",
-        r"\\?\C:\/new",
-        r"C:\Users\u/new",
-        "C:/Users/u/new",
-        r"\\server\share\dir/new",
-    ];
-    assert_eq!(mkdirs_of(&ch), posix.to_vec());
+    assert!(mkdirs_of(&ch).is_empty());
 
     // Windows 本机通路（`\`）：同一批目录拼出的是那一边的路径形态
     let (m, ch) = setup_sep('\\');

@@ -2163,3 +2163,34 @@ fn tmux_api_futures_are_send() {
     send(m.close_session(&Actor::Human, sid.clone()));
     drop(t);
 }
+
+#[tokio::test]
+async fn pane_slow_reader_backpressures_and_resumes_in_order() {
+    let m = mgr();
+    let conn = PaneConn::new(&["work", "logs"]);
+    let h = install(&m, "ssh", conn);
+    let id = m
+        .tmux_pane_open(&h.id, "logs", 80, 24)
+        .await
+        .unwrap()
+        .pane_id;
+    let mut rx = m.tmux_pane_subscribe(&h.id, id).unwrap();
+    let pane = h.panes.lock().unwrap()[&id].clone();
+    let cap = rx.max_capacity();
+    for n in 0..cap {
+        assert!(pane.push_decoded(&n.to_le_bytes()).await);
+    }
+    let p = pane.clone();
+    let task = tokio::spawn(async move { p.push_decoded(b"end").await });
+    tokio::task::yield_now().await;
+    assert!(!task.is_finished());
+    for n in 0..cap {
+        assert_eq!(rx.recv().await.unwrap(), n.to_le_bytes());
+    }
+    assert!(task.await.unwrap());
+    assert_eq!(rx.recv().await.unwrap(), b"end");
+    drop(rx);
+    assert!(pane.push_decoded(b"backlog").await);
+    let mut next = m.tmux_pane_subscribe(&h.id, id).unwrap();
+    assert_eq!(next.recv().await.unwrap(), b"backlog");
+}

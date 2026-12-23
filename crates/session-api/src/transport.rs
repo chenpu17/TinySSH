@@ -166,6 +166,13 @@ pub trait ChannelHandle: Send + Sync {
     /// 的竞态失败——链接失败绝不改动 new）；Ambiguous=请求已发出但应答丢失/
     /// 传输层失稳——提交与否不可知，调用方必须落 OutcomeUnknown（C13）。
     /// 本地实现走 std::fs::hard_link（本地路径传绝对路径字符串）。
+    /// 预检服务端是否支持 `hardlink@openssh.com` 原子 no-clobber 发布。
+    /// 返回 `Ok(false)` 时上传在数据阶段前即快速失败，避免传完 100% 字节后才在提交窗口报错。
+    /// 默认 `Ok(true)`（本地通路及未覆盖的测试桩均保持既有提交阶段验证语义）。
+    async fn supports_hardlink_publish(&self) -> Result<bool> {
+        Ok(true)
+    }
+
     async fn publish_hardlink(&self, existing: &str, new: &str) -> Result<crate::PublishOutcome> {
         let _ = (existing, new);
         Err(crate::Error::InvalidInput("该通路不支持原子发布".into()))
@@ -192,6 +199,10 @@ pub trait ChannelHandle: Send + Sync {
         Err(crate::Error::InvalidInput("该通路不支持目录删除".into()))
     }
 
+    /// 只读预览，通路必须先核对普通文件及大小，且限制实际读取量。
+    async fn preview_bytes(&self, _path: &str, _limit: usize) -> Result<Vec<u8>> {
+        Err(crate::Error::InvalidInput("该通路不支持文件预览".into()))
+    }
     async fn read_remote_text(&self, _path: &str) -> Result<TextSnapshot> {
         Err(crate::Error::InvalidInput("不支持文本预览".into()))
     }
@@ -271,7 +282,7 @@ pub trait ChannelHandle: Send + Sync {
         false
     }
 
-    async fn launch_persistent_agent(&self, _data: &[u8]) -> Result<()> {
+    async fn launch_persistent_agent(&self, _claude: bool) -> Result<()> {
         Err(crate::Error::Unsupported("需要持久会话".into()))
     }
 

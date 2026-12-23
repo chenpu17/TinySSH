@@ -55,12 +55,20 @@ enum VaultCmd {
 #[derive(Subcommand)]
 enum HostCmd {
     Add {
-        name: String,
-        address: String,
+        #[arg(required_unless_present = "from_ssh_config")]
+        name: Option<String>,
+        #[arg(required_unless_present = "from_ssh_config")]
+        address: Option<String>,
         #[arg(long, default_value_t = 22)]
         port: u16,
-        #[arg(long)]
-        username: String,
+        #[arg(long, required_unless_present = "from_ssh_config")]
+        username: Option<String>,
+        /// 使用本机 SSH Agent
+        #[arg(long, conflicts_with_all = ["password", "password_stdin", "identity"])]
+        agent: bool,
+        /// 使用凭据库里已有的私钥 ID
+        #[arg(long, conflicts_with_all = ["password", "password_stdin"])]
+        identity: Option<String>,
         /// 命令行参数可能被其他进程看到，自动化建议使用 --password-stdin
         #[arg(long)]
         password: Option<String>,
@@ -71,7 +79,7 @@ enum HostCmd {
         #[arg(long)]
         jump: Option<String>,
         /// 导入 ~/.ssh/config
-        #[arg(long, default_value_t = false)]
+        #[arg(long, conflicts_with_all = ["name", "address", "username", "port", "password", "agent", "identity", "jump"])]
         from_ssh_config: bool,
     },
     List,
@@ -247,6 +255,8 @@ async fn host_cmd(m: Arc<SessionManager>, cmd: HostCmd) -> Result<()> {
             username,
             password,
             password_stdin,
+            agent,
+            identity,
             jump,
             from_ssh_config,
         } => {
@@ -254,19 +264,37 @@ async fn host_cmd(m: Arc<SessionManager>, cmd: HostCmd) -> Result<()> {
                 import_ssh_config(&m).await?;
                 return Ok(());
             }
-            let password = if password_stdin {
-                use std::io::IsTerminal;
-                let input = std::io::stdin();
-                if input.is_terminal() {
-                    bail!("请通过管道传入口令，避免在终端中回显");
-                }
-                read_password(input.lock())?
-            } else if let Some(p) = password {
-                p
-            } else {
-                bail!("请提供 --password-stdin、--password 或 --from-ssh-config");
+            let (Some(name), Some(address), Some(username)) = (name, address, username) else {
+                bail!("请提供主机名称、地址和 --username");
             };
-            let auth = AuthDraft::Password { password };
+            let auth = if agent {
+                AuthDraft::Agent
+            } else if let Some(identity_id) = identity {
+                if !m
+                    .center
+                    .vault
+                    .list_identities()?
+                    .iter()
+                    .any(|i| i.id == identity_id && !matches!(i.kind, IdentityKind::Password))
+                {
+                    bail!("请指定凭据库中已有的私钥 ID");
+                }
+                AuthDraft::Key { identity_id }
+            } else {
+                let password = if password_stdin {
+                    use std::io::IsTerminal;
+                    let input = std::io::stdin();
+                    if input.is_terminal() {
+                        bail!("请通过管道传入口令，避免在终端中回显");
+                    }
+                    read_password(input.lock())?
+                } else if let Some(p) = password {
+                    p
+                } else {
+                    bail!("请提供 --password-stdin、--password、--agent、--identity 或 --from-ssh-config");
+                };
+                AuthDraft::Password { password }
+            };
             // ProxyJump：跳板按 id 或名称解析到既有主机条目（复用其凭据/TOFU）
             let jump_host_id = match jump {
                 Some(j) => {
@@ -383,49 +411,42 @@ async fn session_cmd(m: Arc<SessionManager>, cmd: SessionCmd) -> Result<()> {
                 .create_session(&human(), CreateSessionReq { host_id })
                 .await?;
             println!("session {sid} created. 交互模式：输入命令执行；/exit 退出");
-            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-            let (attach, mut out_rx, _cancel) = m.subscribe_output_channel(sid.clone()).await?;
-            let _ = attach;
-            let sid_out = sid.clone();
-            tokio::spawn(async move {
-                loop {
-                    match out_rx.recv().await {
-                        Ok(OutputEvent::Raw { sid, data, .. }) if sid == sid_out => {
-                            tx.send(data).ok();
-                        }
-                        Ok(_) => continue,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                        Err(_) => continue,
-                    }
-                }
-            });
-            use std::io::BufRead;
-            let stdin = std::io::stdin();
-            print!("{}", m.read_screen(&human(), sid.clone()).await?.text);
-            loop {
-                let mut line = String::new();
-                std::io::stdout().flush()?;
-                if stdin.lock().read_line(&mut line)? == 0 {
-                    break;
-                }
-                let t = line.trim_end();
-                match t {
-                    "/exit" => break,
-                    "" => continue,
-                    cmd_line => {
-                        let r = m
-                            .exec(&human(), sid.clone(), cmd_line, ExecOpts::default())
-                            .await?;
-                        print!("{}", r.stdout);
-                        if !r.stderr.is_empty() {
-                            print!("{}", r.stderr);
-                        }
-                    }
-                }
-            }
+            let result = command_loop(&m, &sid).await;
+            let closed = m.close_session(&human(), sid).await;
+            result?;
+            closed?;
             Ok(())
         }
     }
+}
+
+// Line-oriented exec: do not subscribe to PTY output without a consumer.
+async fn command_loop(m: &SessionManager, sid: &SessionId) -> Result<()> {
+    use std::io::BufRead;
+    let stdin = std::io::stdin();
+    print!("{}", m.read_screen(&human(), sid.clone()).await?.text);
+    loop {
+        let mut line = String::new();
+        std::io::stdout().flush()?;
+        if stdin.lock().read_line(&mut line)? == 0 {
+            break;
+        }
+        let t = line.trim_end();
+        match t {
+            "/exit" => break,
+            "" => continue,
+            cmd_line => {
+                let r = m
+                    .exec(&human(), sid.clone(), cmd_line, ExecOpts::default())
+                    .await?;
+                print!("{}", r.stdout);
+                if !r.stderr.is_empty() {
+                    print!("{}", r.stderr);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 供 --print-integration 调试使用。
@@ -446,6 +467,19 @@ mod tests {
         for s in ["", "\n", "\r\n"] {
             assert!(read_password(s.as_bytes()).is_err());
         }
+    }
+
+    #[test]
+    fn host_import_and_auth_sources() {
+        let base = ["tinyssh", "host", "add"];
+        assert!(Cli::try_parse_from(base.into_iter().chain(["--from-ssh-config"])).is_ok());
+        assert!(Cli::try_parse_from(base).is_err());
+        let target = ["tinyssh", "host", "add", "n", "h", "--username", "u"];
+        assert!(Cli::try_parse_from(target.into_iter().chain(["--agent"])).is_ok());
+        assert!(Cli::try_parse_from(target.into_iter().chain(["--identity", "id"])).is_ok());
+        assert!(
+            Cli::try_parse_from(target.into_iter().chain(["--agent", "--password-stdin"])).is_err()
+        );
     }
 
     #[test]

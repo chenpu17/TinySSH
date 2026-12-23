@@ -107,8 +107,6 @@ body:has(.pi-overlay) .toast-stack .toast.ok:not(:has(.toast-act)) { visibility:
 
 /* 矮窗内让保留开关、运行列表和创建名称都可见。更长列表仍单独滚动。 */
 @media (max-height: 680px) and (min-width: 760px) {
-  .desktop-workspace .pi-card .pi-retention { padding: 8px 10px; margin-bottom: 8px; }
-  .desktop-workspace .pi-card .pi-policy { margin-bottom: 6px; }
   .desktop-workspace .pi-card .pi-agent { margin-bottom: 8px; gap: 3px; }
   .desktop-workspace .pi-card .pi-note:last-child { margin-bottom: 0; }
   .desktop-workspace .pi-card .pi-row { padding-block: 5px; }

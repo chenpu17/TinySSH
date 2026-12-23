@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import App from "./App";
+import { t } from "./i18n";
 import { APP_READY_EVENT, inTauri } from "./adapter/bridge";
 // MiSans VF 先于 styles.css 注册 @font-face（uni-range 分片，浏览器按需取用）：
 // 中文 UI 的字形主力——Windows 下中文回退微软雅黑是「土」观感的主因（UX 五轮），
@@ -57,9 +58,21 @@ function armDesktopWindowReveal() {
 // 注意：createRoot 只能调用一次——此前这段代码被复制了两份，两个 React 根
 // 同时挂载两个 <App/>，窗口级 keydown 监听随之翻倍（⌘W 一次关两个会话、
 // ⌘= 一次步进两号）——T19 走查经审计 55ms 双 session_closed 实锤后修复。
+class AppBoundary extends React.Component<React.PropsWithChildren, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return <main role="alert" style={{ padding: 24 }}>
+      <p>{t("界面遇到错误。重新加载前，请注意未保存的内容可能会丢失。")}</p>
+      <button onClick={() => location.reload()}>{t("重新加载界面")}</button>
+    </main>;
+  }
+}
+
 armDesktopWindowReveal();
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <AppBoundary><App /></AppBoundary>
   </React.StrictMode>
 );

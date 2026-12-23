@@ -59,7 +59,7 @@ impl Snapshot {
         let version: u32 = db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(db_err)?;
-        if version != SCHEMA_VERSION {
+        if !(9..=SCHEMA_VERSION).contains(&version) {
             return Err(conflict());
         }
         let mut q = db
@@ -128,7 +128,8 @@ fn hash(data: &impl serde::Serialize) -> Result<String> {
 fn same_key(src: &Row, dst: &Row, from: &[u8; 32], to: &[u8; 32]) -> Result<bool> {
     Ok(!deleted(dst)
         && src[2..5] == dst[2..5]
-        && decrypt(from, field(src, 5)?)? == decrypt(to, field(dst, 5)?)?)
+        && decrypt(from, field(src, 0)?, field(src, 5)?)?
+            == decrypt(to, field(dst, 0)?, field(dst, 5)?)?)
 }
 
 fn invalid(msg: &str) -> Error {
@@ -304,7 +305,7 @@ impl Vault {
         let mut items = Vec::new();
         let mut unusable = HashSet::new();
         if let Some(row) = local.keys.values().find(|k| !deleted(k)) {
-            decrypt(&self.master, field(row, 5)?)?;
+            decrypt(&self.master, field(row, 0)?, field(row, 5)?)?;
         }
         let mut consumers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for (id, host) in &beta.hosts {

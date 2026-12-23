@@ -121,6 +121,7 @@ module.exports = {
     // 欢迎页行同口径）。种入快照 → reload（demo 预置会话回来先关）→ 空态开面板。
     await page.evaluate((ck1) => {
       localStorage.setItem("ui.v2.restore", JSON.stringify([
+        { host_id: "h-prod1", saved_at: "2026-10-23T09:00:00Z", checkpoint: ck1 },
         { host_id: "local", saved_at: "2026-10-23T09:00:00Z", checkpoint: ck1 },
       ]));
     }, {
@@ -152,7 +153,7 @@ module.exports = {
     await page.click('[data-testid="palette-open"]');
     await page.waitForTimeout(400);
     const titles4 = await page.evaluate(() => [...document.querySelectorAll(".palette-item .palette-title")].map((x) => x.textContent));
-    ck.check("本地标签开着仍有「恢复上次现场」", titles4.some((t) => t.includes("恢复上次现场")), titles4.join(" | ").slice(0, 160));
+    ck.check("已打开的本机现场去重，仍可恢复远端现场", titles4.some((t) => t.includes("恢复上次现场（1）")), titles4.join(" | ").slice(0, 160));
     await page.keyboard.press("Escape");
     await page.waitForTimeout(300);
     // 清探针（不污染后续 spec 域——各 spec 新开页本就隔离，habit 收尾）

@@ -5,7 +5,8 @@
 // - 平台专属 API（clipboard/window/drag-drop/version）不属于 wire，仍在组件层直用。
 import * as tauri from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import * as demo from "../demo";
+import { orderedInput } from "./ordered-input";
+import { t } from "../i18n";
 import type * as wire from "./wire";
 
 export { listen };
@@ -13,6 +14,8 @@ export type { wire };
 
 /** 无 Tauri 环境（纯浏览器）= 演示模式 */
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+// 原生构建排除浏览器模拟器。通用浏览器构建在真实 WebView 中也不加载演示模块。
+const demo = import.meta.env.MODE === "native" || inTauri ? null : await import("../demo");
 /** Windows 隐藏窗口在前端主题状态就绪后显示；main 与 App 共用，防字符串漂移。 */
 export const APP_READY_EVENT = "tinyssh:app-ready";
 
@@ -37,7 +40,7 @@ export interface WireChannel {
 
 export function MkChannel(): WireChannel {
   // demo.ChannelShim 的 Handler 参数型别较宽（Uint8Array 历史签名），边界处归一
-  return inTauri ? new tauri.Channel<unknown>() : new demo.ChannelShim() as unknown as WireChannel;
+  return inTauri ? new tauri.Channel<unknown>() : new demo!.ChannelShim() as unknown as WireChannel;
 }
 
 // ---------------------------------------------------------------------------
@@ -46,7 +49,8 @@ export function MkChannel(): WireChannel {
 
 interface CmdArgs {
   note_terminal: { sid: string | null; focused: boolean; paneId?: number | null };
-  remote_editor: { op: "preview" | "start" | "stop" | "sync"; sid: string; path: string; token: string };
+  preview_file: { sid: string; path: string };
+  remote_editor: { op: "preview" | "start" | "stop" | "sync" | "retry"; sid: string; path: string; token: string };
   connection_archive: { mode: "backup" | "config" | "import"; path: string; pass: string; token?: string };
   list_hosts: undefined;
   upsert_host: { host: wire.HostDraft };
@@ -184,9 +188,9 @@ interface CmdArgs {
   terminate_attached_session: { sid: wire.SessionId; remoteId: string; epoch: string; onlyTemporary?: boolean };
   list_persistent_refs: undefined;
   save_persistent_ref: { item: wire.RemoteSessionRef };
-  remove_persistent_ref: { hostId: wire.HostId; sessionId: string };
+  remove_persistent_ref: { hostId: wire.HostId; sessionId: string; epoch?: string };
   persistent_daemon_info: undefined;
-  probe_persistent_host: { sid: wire.SessionId };
+  probe_persistent_host: { sid: wire.SessionId; platformOnly?: boolean };
   install_persistent_daemon: { sid: wire.SessionId; bundleDir?: string | null };
   open_persistent_session: {
     hostId: wire.HostId;
@@ -203,6 +207,7 @@ interface CmdArgs {
 
 interface CmdRet {
   note_terminal: void;
+  preview_file: { text: string } | { image: string; width: number; height: number };
   remote_editor: { editable?: boolean; text?: string; local?: string; token?: string; kept?: boolean; saved?: boolean; pending?: boolean };
   connection_archive: ArchivePreview | null;
   list_hosts: wire.Host[];
@@ -339,6 +344,9 @@ interface CmdRet {
 
 export type CmdName = keyof CmdArgs & keyof CmdRet;
 
+const input = orderedInput(() => ({ kind: "cancelled", message: t("输入已取消，请核对终端内容") }));
+export const discardInput = input.discard;
+
 /** 唯一后端调用入口：Tauri 真核心或 demo 后端，返回值/实参按 CmdMap 校验。
  *  错误 rejection 为 wire 结构化对象（见 adapter/errors.ts parseWireError）。 */
 export const invoke = async <K extends CmdName>(
@@ -346,11 +354,21 @@ export const invoke = async <K extends CmdName>(
   ...rest: CmdArgs[K] extends undefined ? [args?: undefined] : [args: CmdArgs[K]]
 ): Promise<CmdRet[K]> => {
   const args = rest[0] as Record<string, unknown> | undefined;
+  if (cmd === "send_keys" || cmd === "tmux_pane_input") {
+    const { sid, paneId, keys } = args as { sid: string; paneId?: number; keys: string };
+    return input.send(sid, paneId, keys, (chunk) => {
+      const payload = { ...args, keys: chunk };
+      return inTauri ? tauri.invoke<void>(cmd, payload) : demo!.invoke(cmd, payload) as Promise<void>;
+    }) as Promise<CmdRet[K]>;
+  }
+  if (cmd === "close_session" || cmd === "reconnect_session" || cmd === "tmux_pane_close") {
+    discardInput(args!.sid as string, args!.paneId as number | undefined);
+  }
   if (inTauri) return tauri.invoke(cmd, args) as Promise<CmdRet[K]>;
-  return demo.invoke(cmd, args) as Promise<CmdRet[K]>;
+  return demo!.invoke(cmd, args) as Promise<CmdRet[K]>;
 };
 
 /** dev 探针（浏览器演示态专用，原生恒 false）：把 demo 某会话的「最近输出时刻」往回拨。
  *  只给 spec 模拟「没点开过的会话久未输出」用（KI-148）——真实后端没有这个口。 */
 export const demoAgeOutput = (sid: string, ms: number): boolean =>
-  !inTauri && demo.demoAgeOutput(sid, ms);
+  !inTauri && demo!.demoAgeOutput(sid, ms);

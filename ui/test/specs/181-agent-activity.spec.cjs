@@ -45,7 +45,19 @@ module.exports = {
     await one.hook("working");
     await one.phase("working");
     ck.check("转环有动画",await one.row.locator(".agent-activity svg").evaluate(el=>getComputedStyle(el).animationName==="agent-spin"));
+    // 连续两次确认后的 working 是 10 秒内第五个变化，通知限流不能吞掉它。
+    for (let n=0;n<2;n++) {
+      await one.hook("waiting");
+      await one.phase("waiting");
+      await one.hook("working");
+      await one.phase("working");
+    }
+    ck.check("快速回答后转环继续播放",await one.tab.locator(".agent-activity svg").evaluate(el=>
+      getComputedStyle(el).animationName==="agent-spin" && el.getAnimations().some(a=>a.playState==="running")));
     const two = await create("发布检查","claude");
+    await one.write("\x1b]9;attention\x07");
+    await page.locator('.tab[data-notice="attention"]').waitFor();
+    ck.eq("后台普通通知不遮住处理中转环",await one.tab.locator('[data-agent-phase="working"]').count(),1);
     await two.enable();
     await two.hook("waiting");
     await two.phase("waiting");
@@ -90,7 +102,8 @@ module.exports = {
     await two.hook("done");
     await two.row.locator(".agent-activity").waitFor({state:"detached"});
     ck.eq("本轮完成停止转动",await two.tab.locator(".agent-activity").count(),0);
-    await one.write("\x1b]133;D;0\x07");
+    await one.write("\x1b]777;TinySSH;1;codex;waiting\x07".repeat(2)+"\x1b]133;D;0\x07");
+    await page.waitForTimeout(300);
     await one.tab.locator(".agent-activity").waitFor({state:"detached"});
     ck.eq("退出后清除活动图标",await one.row.locator(".agent-activity").count(),0);
   }

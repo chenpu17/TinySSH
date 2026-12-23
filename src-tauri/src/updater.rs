@@ -11,14 +11,22 @@ use tauri::Emitter;
 
 /// 更新检查唯一出处：GitHub API 要求 UA；Accept 走官方 vendor 头。
 const RELEASE_API: &str = "https://api.github.com/repos/chenpu17/TinySSH/releases/latest";
+/// 预发布版（beta/rc/preview）更新检查端点：GitHub `releases/latest` 会过滤
+/// prerelease，预发布版本需从近期发布列表中选取最高版本（含后续 preview 与转正正式版）。
+const RELEASES_LIST_API: &str =
+    "https://api.github.com/repos/chenpu17/TinySSH/releases?per_page=20";
 /// 总超时（连接+响应全程）：应用内静默检查，5 秒拿不到就当失败静默。
 const UPDATE_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// releases/latest 响应里用得到的字段（其余忽略；缺字段按解析失败走）。
+/// releases API 响应里用得到的字段（其余忽略；缺字段按解析失败走）。
 #[derive(serde::Deserialize)]
 struct GhRelease {
     tag_name: String,
     html_url: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
 }
 
 /// check_update 过桥结构：任一环节失败都不 Err——has_update=false + error
@@ -167,15 +175,52 @@ fn compare_pre_identifier(p: &str, q: &str) -> std::cmp::Ordering {
     (pb.len() - i).cmp(&(qb.len() - j))
 }
 
+/// 当前版本是否属于预发布通道（含 `-preview` / `-beta` / `-rc` 等预发布标识）。
+fn is_prerelease_version(version: &str) -> bool {
+    parse_version(version).is_some_and(|v| v.pre.is_some())
+}
+
+/// 从发布列表中挑选版本号最高的非草稿发布；正式版通道（`allow_prerelease=false`）
+/// 会跳过预发布条目，预发布通道同时兼容后续预发布版与更高正式版（平滑转正）。
+fn select_latest_release(releases: &[GhRelease], allow_prerelease: bool) -> Option<&GhRelease> {
+    let mut best: Option<(&GhRelease, &str)> = None;
+    for r in releases {
+        if r.draft || (!allow_prerelease && r.prerelease) {
+            continue;
+        }
+        let ver = r.tag_name.trim();
+        let ver = ver.strip_prefix(['v', 'V']).unwrap_or(ver);
+        if parse_version(ver).is_none() {
+            continue;
+        }
+        match best {
+            None => best = Some((r, ver)),
+            Some((_, best_ver)) => {
+                if compare_versions(best_ver, ver) == Some(std::cmp::Ordering::Less) {
+                    best = Some((r, ver));
+                }
+            }
+        }
+    }
+    best.map(|(r, _)| r)
+}
+
 /// 拉取并比较最新版本。永不 panic、永不 Err：失败折算成 has_update=false
-/// + 中文 error（前端静默，不打扰）。
+/// + 中文 error（前端静默，不打扰）。正式版走 `releases/latest`，预发布版走
+/// `releases?per_page=20` 以支持发现后续 preview/rc 及转正正式版。
 async fn fetch_latest_release(current: &str) -> UpdateCheck {
     let client = match update_http_client(current) {
         Ok(c) => c,
         Err(e) => return UpdateCheck::failed(current, e),
     };
+    let prerelease_channel = is_prerelease_version(current);
+    let url = if prerelease_channel {
+        RELEASES_LIST_API
+    } else {
+        RELEASE_API
+    };
     let resp = match client
-        .get(RELEASE_API)
+        .get(url)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -186,9 +231,25 @@ async fn fetch_latest_release(current: &str) -> UpdateCheck {
     if !resp.status().is_success() {
         return UpdateCheck::failed(current, format!("更新服务返回异常状态：{}", resp.status()));
     }
-    let release: GhRelease = match resp.json().await {
-        Ok(r) => r,
-        Err(e) => return UpdateCheck::failed(current, format!("更新信息解析失败：{e}")),
+    let release = if prerelease_channel {
+        let releases: Vec<GhRelease> = match resp.json().await {
+            Ok(r) => r,
+            Err(e) => return UpdateCheck::failed(current, format!("更新信息解析失败：{e}")),
+        };
+        let Some(chosen) = select_latest_release(&releases, true) else {
+            return UpdateCheck::failed(current, "未找到可用的发布版本".into());
+        };
+        GhRelease {
+            tag_name: chosen.tag_name.clone(),
+            html_url: chosen.html_url.clone(),
+            draft: chosen.draft,
+            prerelease: chosen.prerelease,
+        }
+    } else {
+        match resp.json::<GhRelease>().await {
+            Ok(r) => r,
+            Err(e) => return UpdateCheck::failed(current, format!("更新信息解析失败：{e}")),
+        }
     };
     // tag 形如 v0.10.1：去 v 前缀后与当前版本同口径比较
     let latest = release.tag_name.trim();
@@ -403,6 +464,31 @@ pub(crate) struct UpdaterInfo {
     channel: String,
 }
 
+/// 判断 Windows 可执行文件是否适合走便携单文件原地自替换：
+/// - 同目录存在 `uninstall.exe`（NSIS 安装包特征）→ 拒绝，避免破坏卸载器与安装元数据；
+/// - 位于 `Program Files` / `Program Files (x86)` 等受 UAC 保护的全局安装目录 → 拒绝，
+///   改由发布页安装程序升级，避免下载 20+ MB 后因权限不足失败。
+#[cfg(not(feature = "mobile"))]
+fn windows_portable_supported_at(exe: &std::path::Path) -> bool {
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    if dir.join("uninstall.exe").exists() {
+        return false;
+    }
+    for comp in dir.components() {
+        if let std::path::Component::Normal(seg) = comp {
+            let s = seg.to_string_lossy();
+            if s.eq_ignore_ascii_case("Program Files")
+                || s.eq_ignore_ascii_case("Program Files (x86)")
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 #[tauri::command]
 pub(crate) fn updater_info() -> UpdaterInfo {
     let configured = updater_pubkey() != UPDATER_PUBKEY_PLACEHOLDER;
@@ -411,7 +497,21 @@ pub(crate) fn updater_info() -> UpdaterInfo {
     } else if cfg!(target_os = "macos") {
         "plugin"
     } else if cfg!(target_os = "windows") {
-        "portable"
+        #[cfg(not(feature = "mobile"))]
+        {
+            if std::env::current_exe()
+                .ok()
+                .is_some_and(|p| windows_portable_supported_at(&p))
+            {
+                "portable"
+            } else {
+                ""
+            }
+        }
+        #[cfg(feature = "mobile")]
+        {
+            ""
+        }
     } else {
         ""
     };
@@ -466,6 +566,7 @@ pub(crate) async fn updater_install(app: tauri::AppHandle, state: ApiState<'_>) 
         if n > 0 {
             tracing::info!("更新重启：已存 {n} 个会话现场");
         }
+        crate::commands::close_editor().await;
         let closed = state.api.shutdown_all().await;
         if closed > 0 {
             tracing::info!("更新重启：已关闭 {closed} 个会话");
@@ -524,6 +625,11 @@ pub(crate) async fn updater_install(app: tauri::AppHandle, state: ApiState<'_>) 
     )
     .await
     .map_err(|e| WireError::simple("updater_failed", format!("下载/安装失败：{e}")))?;
+    // 下载和安装都成功后才结束会话，避免失败重试中断仍在使用的终端。
+    let saved = state.api.capture_restore_snapshots().await;
+    crate::commands::close_editor().await;
+    let closed = state.api.shutdown_all().await;
+    tracing::info!(saved, closed, "更新完成，准备重启");
     // KI-011：restart 带 RESTART_EXIT_CODE（prevent_exit 对其本就无效），仍显式
     // 置 confirmed，与 quit_app/便携通道共用同一「受控退出」语义。
     crate::confirm_controlled_exit(&app);
@@ -669,6 +775,15 @@ pub(crate) async fn portable_update(
     app: &tauri::AppHandle,
 ) -> std::result::Result<bool, WireError> {
     let err = |kind: &str, msg: String| WireError::simple(kind, msg);
+    let exe =
+        std::env::current_exe().map_err(|e| err("updater_failed", format!("定位自身失败：{e}")))?;
+    if !windows_portable_supported_at(&exe) {
+        return Err(err(
+            "updater_unavailable",
+            "当前为安装版或安装目录受系统保护，不支持便携原地自替换——请从发布页下载新版安装程序"
+                .into(),
+        ));
+    }
     let current = app.package_info().version.to_string();
     // 1. 清单（检测/安装同一端点；改道 env 一并在 check_update 生效）。
     //    安装路径放宽到 30s——用户显式点按，不能拿启动静默探测的 5s 预算。
@@ -775,8 +890,6 @@ pub(crate) async fn portable_update(
     //    （Windows 的 FlushFileBuffers 要求 GENERIC_WRITE 句柄——只读句柄静默
     //    no-op，等于没 fsync），再两步改名。任何一步失败旧包原样在——.old 原地
     //    可回滚，原路径未动。
-    let exe =
-        std::env::current_exe().map_err(|e| err("updater_failed", format!("定位自身失败：{e}")))?;
     use std::io::Write as _;
     let staged = std::path::PathBuf::from(format!("{}.new", exe.display()));
     let backup = std::path::PathBuf::from(format!("{}.old", exe.display()));
@@ -912,6 +1025,47 @@ mod update_check_tests {
         assert!(v2.get("latest").unwrap().is_null());
         assert!(v2.get("url").unwrap().is_null());
         assert!(v2["error"].as_str().unwrap().contains("网络"));
+    }
+
+    /// 预发布/正式版发布挑选矩阵：过滤 draft，正式版不推预发布，预发布既能发现后续
+    /// preview/rc 也能平滑转正到同号或更高正式版。
+    #[test]
+    fn prerelease_release_selection_matrix() {
+        use super::{is_prerelease_version, select_latest_release, GhRelease};
+        assert!(!is_prerelease_version("2.0.0"));
+        assert!(is_prerelease_version("2.1.0-preview.1"));
+        assert!(is_prerelease_version("2.0.0-rc.1"));
+
+        let rel = |tag: &str, draft: bool, prerelease: bool| GhRelease {
+            tag_name: tag.into(),
+            html_url: format!("https://example.invalid/{tag}"),
+            draft,
+            prerelease,
+        };
+        let list = vec![
+            rel("v9.9.9", true, false),           // 草稿必须忽略
+            rel("v2.1.0-preview.2", false, true), // 新预览版
+            rel("v2.1.0-preview.1", false, true), // 旧预览版
+            rel("v2.0.1", false, false),          // 最新正式版
+            rel("not-a-semver", false, false),    // 非法 tag 忽略
+        ];
+        // 正式版通道：忽略 preview，只选 v2.0.1
+        assert_eq!(
+            select_latest_release(&list, false).unwrap().tag_name,
+            "v2.0.1"
+        );
+        // 预发布通道：看到更高的 v2.1.0-preview.2
+        assert_eq!(
+            select_latest_release(&list, true).unwrap().tag_name,
+            "v2.1.0-preview.2"
+        );
+        // 同号正式版发布后：预发布通道平滑转正到 v2.1.0
+        let mut graduated = list;
+        graduated.push(rel("v2.1.0", false, false));
+        assert_eq!(
+            select_latest_release(&graduated, true).unwrap().tag_name,
+            "v2.1.0"
+        );
     }
 }
 
@@ -1057,5 +1211,32 @@ mod portable_update_tests {
         assert_eq!(std::fs::read(&cur).unwrap(), b"old-bytes");
         assert!(staged.exists()); // 暂存未被消费
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Windows 便携自替换安装形态门：普通便携目录放行；NSIS 安装包（同目录含
+    /// uninstall.exe）与 Program Files / Program Files (x86) 拒绝原地换身。
+    #[test]
+    fn windows_portable_install_mode_detection() {
+        use super::windows_portable_supported_at;
+        let portable_dir = tmpdir("portable-ok");
+        assert!(windows_portable_supported_at(
+            &portable_dir.join("TinySSH.exe")
+        ));
+
+        let nsis_dir = tmpdir("nsis-blocked");
+        std::fs::write(nsis_dir.join("uninstall.exe"), b"stub").unwrap();
+        assert!(!windows_portable_supported_at(
+            &nsis_dir.join("TinySSH.exe")
+        ));
+
+        let pf_dir = tmpdir("pf").join("Program Files").join("TinySSH");
+        assert!(!windows_portable_supported_at(&pf_dir.join("TinySSH.exe")));
+        let pf86_dir = tmpdir("pf86").join("program files (x86)").join("TinySSH");
+        assert!(!windows_portable_supported_at(
+            &pf86_dir.join("TinySSH.exe")
+        ));
+
+        let _ = std::fs::remove_dir_all(&portable_dir);
+        let _ = std::fs::remove_dir_all(&nsis_dir);
     }
 }

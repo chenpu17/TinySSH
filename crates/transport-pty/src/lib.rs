@@ -288,6 +288,7 @@ pub struct LocalPtyChannel {
     /// 保活订阅者：broadcast 零接收者时 send 即 Err，读循环会误判「无人听」而
     /// 永久退出（core 订阅晚于 spawn 的窗口内首包即触发——表现为本地终端无
     /// 输出）。常驻 Receiver 后 send 永不因零订阅失败；环形缓冲有界。
+    #[allow(dead_code)]
     keepalive_rx: broadcast::Receiver<Vec<u8>>,
     alive: Arc<AtomicBool>,
     /// spawn 代际（审查二轮 R2-2）：alive 跨 respawn 代际共享，旧读线程 teardown
@@ -304,6 +305,7 @@ pub struct LocalPtyChannel {
     /// 用户指定的 shell 可执行路径（本地终端一等公民轮：设置「本地 Shell」/
     /// 右键指定 shell）。None=默认解析；respawn（重连）复用同一选择。
     shell_override: Option<String>,
+    initial_cwd: Option<String>,
 }
 
 /// 选出用户 shell 并生成集成注入的启动方式。
@@ -344,7 +346,7 @@ __tinyssh_prompt() {
 __tinyssh_preexec() { printf '\033]133;C\007'; }
 PROMPT_COMMAND="__tinyssh_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
 PS1="\[\033]133;B\007\]$PS1"
-PS0="\[\033]133;C\007\]$PS0"
+PS0="\033]133;C\007$PS0"
 "#
     .to_string()
 }
@@ -439,10 +441,6 @@ function global:prompt {
     .to_string()
 }
 
-fn dirs_or_home() -> std::path::PathBuf {
-    dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/"))
-}
-
 /// 注入脚本路径的可移植写法：Windows 路径统一正斜杠——fish 的单引号里反斜杠是
 /// 转义前缀、PowerShell 的 `-Command` 会二次解析，正斜杠两种 shell 都照字面吃。
 fn script_path(p: &std::path::Path) -> String {
@@ -477,9 +475,15 @@ pub fn plan_shell_spawn(shell: &str, tmpdir: &std::path::Path) -> ShellSpawn {
     match base {
         "bash" => {
             let rc = tmpdir.join("bashrc");
-            let existing =
-                std::fs::read_to_string(dirs_or_home().join(".bashrc")).unwrap_or_default();
-            std::fs::write(&rc, format!("{}{}", existing, shell_integration_bash())).ok();
+            let rc_body = format!(
+                "if [ -r \"$HOME/.bashrc\" ]; then . \"$HOME/.bashrc\"; fi\n{}",
+                shell_integration_bash()
+            );
+            if private_rc(&rc, &rc_body).is_err() {
+                return ShellSpawn::Plain {
+                    program: shell.to_string(),
+                };
+            }
             ShellSpawn::Bash {
                 program: shell.to_string(),
                 rcfile: rc,
@@ -488,13 +492,24 @@ pub fn plan_shell_spawn(shell: &str, tmpdir: &std::path::Path) -> ShellSpawn {
         "zsh" => {
             let zdot = tmpdir.join("zdotdir");
             std::fs::create_dir_all(&zdot).ok();
-            let existing =
-                std::fs::read_to_string(dirs_or_home().join(".zshrc")).unwrap_or_default();
-            std::fs::write(
-                zdot.join(".zshrc"),
-                format!("{}\n{}", existing, shell_integration_zsh()),
+            let prelude = r#"if [[ -n ${TINYSSH_ORIG_ZDOTDIR+x} ]]; then
+  export ZDOTDIR="$TINYSSH_ORIG_ZDOTDIR"
+  unset TINYSSH_ORIG_ZDOTDIR
+else
+  unset ZDOTDIR
+fi
+if [[ -r "${ZDOTDIR-$HOME}/.zshrc" ]]; then source "${ZDOTDIR-$HOME}/.zshrc"; fi
+"#;
+            if private_rc(
+                &zdot.join(".zshrc"),
+                &format!("{prelude}\n{}", shell_integration_zsh()),
             )
-            .ok();
+            .is_err()
+            {
+                return ShellSpawn::Plain {
+                    program: shell.to_string(),
+                };
+            }
             ShellSpawn::Zsh {
                 program: shell.to_string(),
                 zdotdir: zdot,
@@ -523,10 +538,30 @@ pub fn plan_shell_spawn(shell: &str, tmpdir: &std::path::Path) -> ShellSpawn {
     }
 }
 
-fn tempfile_dir() -> std::path::PathBuf {
+fn tempfile_dir() -> std::io::Result<std::path::PathBuf> {
     let d = std::env::temp_dir().join(format!("tinyssh-pty-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).ok();
-    d
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&d)?;
+    Ok(d)
+}
+
+fn private_rc(path: &std::path::Path, body: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.create_new(true)
+        .write(true)
+        .open(path)?
+        .write_all(body.as_bytes())
 }
 
 /// 本机会话的隐藏项语义：所有平台认 POSIX 点前缀，Windows 同时认
@@ -561,6 +596,7 @@ pub fn shell_is_integrable(shell: &str) -> bool {
 
 /// PATH 逐目录找可执行文件；`skip` 排除特定目录（System32 的 bash.exe 是 WSL
 /// 启动器，绝不能当 Git Bash）。返回首个命中。
+#[cfg_attr(not(windows), allow(dead_code))]
 fn find_in_path(exe: &str, skip: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
     let path = std::env::var("PATH").ok()?;
     // Windows 路径大小写不敏感：机器 PATH 写的是 ...\system32（小写）而探测
@@ -698,8 +734,9 @@ impl tinyssh_platform_api::LocalTerminal for PortablePty {
         cols: u16,
         rows: u16,
         shell: Option<String>,
+        cwd: Option<String>,
     ) -> Result<(Arc<dyn ChannelHandle>, Option<std::path::PathBuf>)> {
-        let (channel, cleanup) = spawn_local_pty(cols, rows, shell).await?;
+        let (channel, cleanup) = spawn_local_in(cols, rows, shell, cwd).await?;
         Ok((channel as Arc<dyn ChannelHandle>, cleanup))
     }
 }
@@ -711,6 +748,24 @@ pub async fn spawn_local_pty(
     cols: u16,
     rows: u16,
     shell: Option<String>,
+) -> Result<(Arc<LocalPtyChannel>, Option<std::path::PathBuf>)> {
+    spawn_local_in(cols, rows, shell, None).await
+}
+
+fn valid_restore_dir(dir: &str) -> bool {
+    let path = std::path::Path::new(dir);
+    !dir.starts_with(r"\\")
+        && !dir.starts_with("//")
+        && !dir.chars().any(char::is_control)
+        && path.is_absolute()
+        && path.is_dir()
+}
+
+async fn spawn_local_in(
+    cols: u16,
+    rows: u16,
+    shell: Option<String>,
+    cwd: Option<String>,
 ) -> Result<(Arc<LocalPtyChannel>, Option<std::path::PathBuf>)> {
     let (output_tx, _) = broadcast::channel(4096);
     let keepalive_rx = output_tx.subscribe();
@@ -728,6 +783,7 @@ pub async fn spawn_local_pty(
         integration: AtomicBool::new(false),
         project_shell: AtomicBool::new(false),
         shell_override: shell,
+        initial_cwd: cwd,
     });
     channel.respawn().await?;
     let cleanup = channel.tmp.lock().unwrap().clone();
@@ -779,7 +835,7 @@ impl LocalPtyChannel {
         let shell = self.shell_override.clone().unwrap_or_else(|| {
             std::env::var("SHELL").unwrap_or_else(|_| "powershell.exe".to_string())
         });
-        let tmp = tempfile_dir();
+        let tmp = tempfile_dir().map_err(|e| Error::Io(e.to_string()))?;
         let plan = plan_shell_spawn(&shell, &tmp);
 
         let program = match &plan {
@@ -790,6 +846,14 @@ impl LocalPtyChannel {
             ShellSpawn::Plain { program } => program.clone(),
         };
         let mut cmd = CommandBuilder::new(program.as_str());
+        // 目录来自 OSC 7。只作为进程目录传入，禁止按 shell 代码执行或访问 UNC 路径。
+        if let Some(dir) = self
+            .initial_cwd
+            .as_deref()
+            .filter(|dir| valid_restore_dir(dir))
+        {
+            cmd.cwd(dir);
+        }
         match &plan {
             ShellSpawn::Bash { rcfile, .. } => {
                 cmd.arg("--rcfile");
@@ -797,6 +861,11 @@ impl LocalPtyChannel {
                 cmd.arg("-i");
             }
             ShellSpawn::Zsh { zdotdir, .. } => {
+                if let Some(orig) = std::env::var_os("ZDOTDIR") {
+                    cmd.env("TINYSSH_ORIG_ZDOTDIR", orig);
+                } else {
+                    cmd.env_remove("TINYSSH_ORIG_ZDOTDIR");
+                }
                 cmd.env("ZDOTDIR", zdotdir);
             }
             ShellSpawn::Fish { init, .. } => {
@@ -1146,8 +1215,9 @@ impl ChannelHandle for LocalPtyChannel {
         match sig {
             TransportSignal::Interrupt => self.write_bytes(&[0x03]).await,
             TransportSignal::Quit => self.write_bytes(&[0x1c]).await,
-            // 持久 shell 通路不杀 shell 本体
-            TransportSignal::Terminate | TransportSignal::Kill => Ok(()),
+            // portable-pty 无法跨平台精确投递 SIGTERM，避免把软停止变成强杀。
+            TransportSignal::Terminate => Err(Error::Unsupported("本机 PTY 不支持 SIGTERM".into())),
+            TransportSignal::Kill => self.force_close().await,
         }
     }
 
@@ -1214,6 +1284,34 @@ impl ChannelHandle for LocalPtyChannel {
 
     /// 本机「远端」= 本地文件系统（T41 FR-7：本机会话的文件浏览器同样可用）。
     /// kind=条目自身类型（symlink_metadata 语义）；size/mtime 未知为 None（§352）。
+    async fn preview_bytes(&self, path: &str, limit: usize) -> Result<Vec<u8>> {
+        let io = |e: std::io::Error| Error::from_fs_err(path, &e);
+        let invalid =
+            || Error::InvalidInput(format!("只支持不超过 {} MiB 的普通文件", limit >> 20));
+        let meta = tokio::fs::symlink_metadata(path).await.map_err(io)?;
+        if !meta.is_file() || meta.len() > limit as u64 {
+            return Err(invalid());
+        }
+        let mut opts = tokio::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let file = opts.open(path).await.map_err(io)?;
+        let opened = file.metadata().await.map_err(io)?;
+        if !opened.is_file() || opened.len() != meta.len() {
+            return Err(invalid());
+        }
+        let mut bytes = Vec::new();
+        file.take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(io)?;
+        if bytes.len() as u64 != opened.len() {
+            return Err(invalid());
+        }
+        Ok(bytes)
+    }
+
     async fn list_dir(&self, path: &str) -> Result<Vec<session_api::DirEntryS>> {
         let _ = &self; // 无 PTY 依赖，纯 fs
         let mut rd = tokio::fs::read_dir(path)
@@ -1380,8 +1478,22 @@ async fn copy_file(
 mod plan_tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn private_shell_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tmp();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&tmp), 0o700);
+        plan_shell_spawn("bash", &tmp);
+        plan_shell_spawn("zsh", &tmp);
+        for rc in ["bashrc", "zdotdir/.zshrc"] {
+            assert_eq!(mode(&tmp.join(rc)), 0o600);
+        }
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
     fn tmp() -> std::path::PathBuf {
-        tempfile_dir()
+        tempfile_dir().unwrap()
     }
 
     /// 判型表（P1 shell 集成扩面）：四种注入族 + 大小写/`.exe` 归一 + 未知族 Plain。
@@ -1399,6 +1511,7 @@ mod plan_tests {
                 ShellSpawn::Bash { rcfile, .. } => {
                     let body = std::fs::read_to_string(&rcfile).unwrap();
                     assert!(body.contains("__tinyssh_prompt"), "{s}: rcfile 缺注入片段");
+                    std::fs::remove_file(rcfile).unwrap();
                 }
                 other => panic!("{s} 应判为 Bash，得 {}", kind_of(&other)),
             }
@@ -1519,5 +1632,25 @@ mod plan_tests {
             ShellSpawn::PowerShell { .. } => "PowerShell",
             ShellSpawn::Plain { .. } => "Plain",
         }
+    }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::valid_restore_dir;
+
+    #[test]
+    fn restored_cwd_must_be_an_existing_local_directory() {
+        let base =
+            std::env::temp_dir().join(format!("tinyssh restore ' $ {}", uuid::Uuid::new_v4()));
+        let dir = base.to_str().unwrap();
+        assert!(!valid_restore_dir(dir));
+        std::fs::create_dir(&base).unwrap();
+        assert!(valid_restore_dir(dir));
+        assert!(!valid_restore_dir("."));
+        assert!(!valid_restore_dir("//server/share"));
+        assert!(!valid_restore_dir(r"\\server\share"));
+        assert!(!valid_restore_dir(&format!("{dir}\n")));
+        std::fs::remove_dir(&base).unwrap();
     }
 }

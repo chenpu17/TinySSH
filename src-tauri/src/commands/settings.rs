@@ -23,13 +23,30 @@ pub(crate) async fn get_setting(state: ApiState<'_>, key: String) -> CmdResult<O
 }
 
 #[tauri::command]
-pub(crate) async fn set_setting(state: ApiState<'_>, key: String, value: String) -> CmdResult<()> {
+pub(crate) async fn set_setting(
+    app: tauri::AppHandle,
+    state: ApiState<'_>,
+    key: String,
+    value: String,
+) -> CmdResult<()> {
+    if key == "restore.v1" {
+        return Err(WireError::simple(
+            "invalid_input",
+            "退出现场只能由会话管理器保存",
+        ));
+    }
     state
         .api
         .center
         .vault
         .set_setting(&key, &value)
-        .map_err(WireError::from)
+        .map_err(WireError::from)?;
+    #[cfg(target_os = "macos")]
+    if key == "ui.v2.locale" {
+        let _ = install_native_menu(&app, Some(value.as_str()));
+    }
+    let _ = &app;
+    Ok(())
 }
 
 // ---- C8 偏好与主机元数据（R15；经 SessionApi 走 Human 通道与审计）----
@@ -109,12 +126,50 @@ pub(crate) async fn list_recent_hosts(state: ApiState<'_>) -> CmdResult<Vec<Rece
 /// scheme 按 RFC 3986 不分大小写（OSC8 里的 `HTTPS://…` 也放行）。
 #[tauri::command]
 pub(crate) async fn open_url(url: String) -> CmdResult<()> {
-    let scheme_ok = url
-        .split_once("://")
-        .is_some_and(|(s, _)| matches!(s.to_ascii_lowercase().as_str(), "http" | "https"));
-    if !scheme_ok {
-        return Err(WireError::simple("invalid_input", "仅支持 http/https 链接"));
+    let url = browser_url(&url)?;
+    open_browser(url)
+}
+
+fn browser_url(url: &str) -> CmdResult<String> {
+    let invalid = || WireError::simple("invalid_input", "仅支持 http/https 链接");
+    if url
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+        || !url
+            .split_once("://")
+            .is_some_and(|(_, r)| !r.is_empty() && !r.starts_with('/'))
+    {
+        return Err(invalid());
     }
+    let parsed = tauri::Url::parse(url).map_err(|_| invalid())?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(parsed.to_string())
+}
+
+#[test]
+fn validate_browser_urls_without_launching() {
+    for url in ["https://example.com/x?a=1#part", "http://[::1]:8080/"] {
+        assert_eq!(browser_url(url).unwrap(), url);
+    }
+    for url in [
+        "https://",
+        "https:///file",
+        "file:///tmp",
+        "http://user@host",
+        "https://host/\n",
+        "https://a/\\x",
+    ] {
+        assert!(browser_url(url).is_err());
+    }
+}
+
+fn open_browser(url: String) -> CmdResult<()> {
     // Windows 分支（审计 W2）：原实现硬编码 macOS `open`，Windows 上恒失败。
     // rundll32 直调协议处理器，不经 cmd /c start 的引号再解析层。
     #[cfg(target_os = "macos")]

@@ -46,12 +46,12 @@ module.exports = {
     await select("prod-1");
     await id("host-persistent-session").click();
     await page.locator(".tab-active .tab-x").click();
-    await page.getByRole("button", {name:"分离会话",exact:true}).click();
-    const detached = id("host-persistent-session").filter({hasText:"接回"});
+    await page.getByRole("button", {name:"断开连接",exact:true}).click();
+    const detached = id("host-persistent-session").filter({hasText:"已断开"});
     await detached.click();
     await pending();
     await complete(true);
-    await detached.getByText("接回",{exact:true}).waitFor();
+    await detached.getByText("已断开",{exact:true}).waitFor();
     ck.eq("接回失败后未增加会话", await count(), 2);
     await detached.click();
     await pending();

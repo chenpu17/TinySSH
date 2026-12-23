@@ -318,6 +318,14 @@ pub fn snapshot() -> String {
             &mut vm as *mut _ as libc::host_info64_t,
             &mut vmcnt,
         ) == libc::KERN_SUCCESS;
+        // mach_host_self 每次调用都增加一个发送权引用。
+        extern "C" {
+            fn mach_port_deallocate(
+                task: libc::mach_port_t,
+                name: libc::mach_port_t,
+            ) -> libc::c_int;
+        }
+        mach_port_deallocate(libc::mach_task_self_, host);
         if ok_mem && ok_vm {
             let mut pagesize: u64 = 0;
             let mut psz = size_of::<u64>();

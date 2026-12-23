@@ -145,10 +145,11 @@ pub(crate) async fn remove_persistent_ref(
     state: ApiState<'_>,
     host_id: HostId,
     session_id: String,
+    epoch: Option<String>,
 ) -> CmdResult<Vec<RemoteSessionRef>> {
     state
         .api
-        .remove_persistent_ref_record(&host_id, &session_id)
+        .remove_persistent_ref_epoch(&host_id, &session_id, epoch.as_deref())
         .map_err(WireError::from)
 }
 
@@ -163,17 +164,19 @@ pub(crate) async fn persistent_daemon_info() -> CmdResult<PersistentDaemonInfo> 
     })
 }
 
-/// 2.0 显式触发远端持久会话环境探测（仅用户主动打开「启用持久会话」卡片时执行）。
+/// 首次提示只查平台，显式打开管理卡时才执行助手版本查询。
 #[tauri::command]
 pub(crate) async fn probe_persistent_host(
     state: ApiState<'_>,
     sid: SessionId,
+    platform_only: Option<bool>,
 ) -> CmdResult<RemoteDaemonProbe> {
-    state
-        .api
-        .probe_persistent_host(&sid)
-        .await
-        .map_err(WireError::from)
+    if platform_only.unwrap_or(false) {
+        state.api.probe_persistent_platform(&sid).await
+    } else {
+        state.api.probe_persistent_host(&sid).await
+    }
+    .map_err(WireError::from)
 }
 
 /// 2.0 显式用户授权后，下载/导入并严格验签远端助手包，通过 SFTP 原子部署至 `$HOME/.tinyssh/sessiond/`。

@@ -39,9 +39,9 @@ module.exports = {
     await filter.fill(key);
     ck.eq("短 ID 可定位同一会话", await rows.locator("bdi").innerText(), "nginx-log");
     await id("persistent-detach").click();
-    await page.getByRole("button", {name:"分离会话",exact:true}).click();
+    await page.getByRole("button", {name:"断开连接",exact:true}).click();
     const detached = hostRow.filter({hasText:"nginx-log"});
-    await detached.getByText("接回").waitFor({timeout:4000});
+    await detached.getByText("已断开").waitFor({timeout:4000});
     ck.eq("分离其他会话保持当前标签", await page.locator(".tab-active .tab-label").innerText(), names[3]);
     await detached.evaluate(b => { b.click(); b.click(); });
     await page.locator(".tab-active").filter({hasText:"nginx-log"}).waitFor({timeout:4000});

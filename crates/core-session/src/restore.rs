@@ -10,6 +10,7 @@ use session_api::ScreenCheckpoint;
 
 use crate::SessionManager;
 
+#[cfg(test)]
 pub const RESTORE_KV_KEY: &str = "restore.v1";
 
 /// 单快照保留的滚回尾行数：全量 50K 行序列化过重，恢复语义下尾 300 行足够衔接
@@ -46,6 +47,8 @@ pub struct RestoreEntry {
     /// 都恢复成默认 shell 就换了现场。旧快照无此字段。
     #[serde(default)]
     pub local_shell: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_cwd: Option<String>,
     /// 快照时这个面板主视图的稳定 id（前端经 set_view_id 同步到会话句柄）。恢复按
     /// 身份对齐存档面板与快照——同主机分屏两半结构签名全等时，结构认不出谁是谁；
     /// 旧快照/旧前端无此字段，退回结构签名认领。与 tab_name 同生同灭。
@@ -112,6 +115,11 @@ impl SessionManager {
             } else {
                 (None, Vec::new())
             };
+            let local_cwd = if h.kind == "local" {
+                h.current_cwd().await
+            } else {
+                None
+            };
             entries.push(RestoreEntry {
                 persistent: h
                     .channel
@@ -129,6 +137,7 @@ impl SessionManager {
                 } else {
                     None
                 },
+                local_cwd,
                 // 视图身份：前端建会话/恢复后即下发，随快照带走
                 view_id: h.view_id.lock().unwrap().clone(),
                 checkpoint: checkpoint_tail(ck, TAIL_LINES),
@@ -137,18 +146,21 @@ impl SessionManager {
         let kept = guard_entries(entries);
         let n = kept.len();
         let json = serde_json::to_string(&kept).unwrap_or_default();
-        let _ = self.center.vault.set_setting(RESTORE_KV_KEY, &json);
+        let json = zeroize::Zeroizing::new(json);
+        if self.center.vault.store_restore(&json).is_err() {
+            return 0;
+        }
         n
     }
 
     /// 读取快照条目（启动时 FE 拉取，欢迎页恢复入口数据源）。
     /// 损坏 → 空表（不阻断启动；下次受控退出会重写修复）。
     pub async fn read_restore_snapshots(&self) -> Vec<RestoreEntry> {
-        let raw = match self.center.vault.get_setting(RESTORE_KV_KEY) {
+        let raw = match self.center.vault.load_restore() {
             Ok(Some(s)) => s,
             _ => return Vec::new(),
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        serde_json::from_slice(&raw).unwrap_or_default()
     }
 
     /// KI-103：前端标签自定名同步到会话句柄（改名即调，恢复回填后再调一次以保证

@@ -1,15 +1,17 @@
 import { useEffect, useState } from "react";
 import type { RemoteSessionRef, SessionInfo } from "../adapter/wire";
+import { stateLabel } from "../app-data";
 import { t } from "../i18n";
-import { IconChevronDown, IconChevronRight, IconPlus } from "../icons";
+import { IconChevronDown, IconChevronRight } from "../icons";
 import { localForRemote, remoteKey } from "../workspace/persistent";
 import { AgentActivity, agentPhase, phaseText } from "./agent-activity";
 import { SessionSymbol } from "./session-symbol";
 import { noticeText, type AgentNotice, sessionSummary, viewedAgo, type ActiveAgents, type HistoryMap } from "../workspace/session-history";
 
-export function HostPersistent({ remoteAgents, live, notices, activeAgents, history, host, rows, sessions, current, names, pending, onOpen, onDirect, selected }: {
+export function HostPersistent({ remoteAgents, live, resumed, notices, activeAgents, history, host, rows, sessions, current, names, pending, onOpen, onMenu, selected }: {
   host: string;
   live: ReadonlySet<string>;
+  resumed: ReadonlySet<string>;
   history: HistoryMap;
   activeAgents: ActiveAgents;
   remoteAgents: ActiveAgents;
@@ -20,7 +22,7 @@ export function HostPersistent({ remoteAgents, live, notices, activeAgents, hist
   names: Record<string, string>;
   pending: ReadonlySet<string>;
   onOpen: (row: RemoteSessionRef) => void;
-  onDirect?: () => void;
+  onMenu: (row: RemoteSessionRef, x:number, y:number) => void;
   selected: boolean;
 }) {
   const [expanded, setExpanded] = useState<boolean>();
@@ -31,10 +33,10 @@ export function HostPersistent({ remoteAgents, live, notices, activeAgents, hist
     const timer = window.setInterval(() => refreshTime(tick => tick + 1), 60000);
     return () => window.clearInterval(timer);
   }, [open, rows.length]);
-  if (!rows.length && !onDirect) return null;
+  if (!rows.length) return null;
   const now = Date.now();
   return (
-    <div className="host-persistent">
+    <div className="host-session-group host-persistent">
       {rows.length > 0 && <>
         <button type="button" className="ghost hp-group" data-testid="host-persistent-toggle"
           aria-expanded={open} onClick={() => setExpanded(!open)}>
@@ -47,16 +49,18 @@ export function HostPersistent({ remoteAgents, live, notices, activeAgents, hist
           const info = local ? activeAgents.get(local.id) : remoteAgents.get(remoteKey(row));
           const notice = local && notices.get(local.id);
           const agent = info?.name;
-          const phase = local ? agentPhase(local, activeAgents, live, notices) : info?.phase === "done" ? undefined : info?.phase;
+          const phase = local ? agentPhase(local, activeAgents, live, notices, resumed) : info?.phase === "done" ? undefined : info?.phase;
           const { name, viewed, tool } = sessionSummary(row, host, history, local && names[local.id], (info ?? notice)?.project);
           const ago = active ? "" : viewedAgo(viewed, now);
-          const state = local?.persistent_read_only ? t("只读") : local?.state === "Disconnected" ? t("已断开")
-            : phase ? phaseText(phase) : info?.phase === "done" ? t("本轮已完成") : notice ? noticeText(notice) : local?.end_on_close ? t("关闭时结束") : local?.persistent ? t("保持运行") : active ? t("当前会话") : local ? t("已打开") : "";
+          const connection = local ? stateLabel(local.state).text : t("已断开");
+          const activity = phase ? phaseText(phase) : info?.phase === "done" ? t("本轮已完成") : notice ? noticeText(notice) : "";
+          const state = [connection, local?.persistent_read_only && t("只读"), activity].filter(Boolean).join(" · ");
           const busy = pending.has(remoteKey(row));
-          const action = busy ? t("接回中…") : local ? t("切换到标签") : t("接回");
+          const action = busy ? t("接回中…") : local && local.state !== "Disconnected" ? t("切换到标签") : t("继续");
           return <button type="button" key={remoteKey(row)} className="ghost hp-session" data-notice={notice?.kind}
             aria-current={active || undefined} aria-label={[action, name, state, agent && t("{0} 运行中", agent), ago].filter(Boolean).join(" · ")}
-            title={[name, info?.project, phase && phaseText(phase), notice && noticeText(notice), name !== row.name && row.name, row.session_id.slice(0, 8), agent ? t("{0} 运行中", agent) : tool && t("最近使用过 {0}", tool), viewed && t("上次查看 {0}", new Date(viewed).toLocaleString()), action].filter(Boolean).join(" · ")}
+            title={[name, state, info?.project, phase && phaseText(phase), notice && noticeText(notice), name !== row.name && row.name, row.session_id.slice(0, 8), agent ? t("{0} 运行中", agent) : tool && t("最近使用过 {0}", tool), viewed && t("上次查看 {0}", new Date(viewed).toLocaleString()), action].filter(Boolean).join(" · ")}
+            onContextMenu={e=>{e.preventDefault(); e.stopPropagation(); onMenu(row, e.clientX, e.clientY);}}
             disabled={busy} data-testid="host-persistent-session" onClick={() => onOpen(row)}>
             <SessionSymbol name={agent || name} tool={tool} />
             <span className="hp-info">
@@ -65,16 +69,13 @@ export function HostPersistent({ remoteAgents, live, notices, activeAgents, hist
                 {phase && <AgentActivity phase={phase} />}
               </span>
               <span className="hp-meta">
-                <span className="hp-state">{state || action}</span>
+                <span className="hp-state">{busy ? action : state}</span>
                 {agent && !name.includes(agent) ? <span className="hp-agent">{agent}</span> : ago && viewed && <time dateTime={new Date(viewed).toISOString()}>{ago}</time>}
               </span>
             </span>
           </button>;
         })}
       </>}
-      {onDirect && <button type="button" className="ghost hp-direct" data-testid="host-direct" onClick={onDirect}>
-        <IconPlus size={13} />{t("新建普通 SSH")}
-      </button>}
     </div>
   );
 }

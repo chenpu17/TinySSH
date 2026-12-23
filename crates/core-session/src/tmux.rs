@@ -2077,7 +2077,7 @@ impl SessionManager {
         &self,
         sid: &str,
         pane_id: u32,
-    ) -> Result<tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>> {
+    ) -> Result<tokio::sync::mpsc::Receiver<Vec<u8>>> {
         let h = self.get(sid)?;
         let pane = h
             .panes
@@ -2086,12 +2086,12 @@ impl SessionManager {
             .get(&pane_id)
             .cloned()
             .ok_or_else(|| Error::InvalidInput("面板窗格不存在".into()))?;
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = tokio::sync::mpsc::channel(128);
         let mut mux = pane.mux.lock().unwrap();
         let backlog = std::mem::take(&mut mux.backlog);
         mux.backlog_bytes = 0;
-        for chunk in backlog {
-            let _ = tx.send(chunk);
+        if !backlog.is_empty() {
+            let _ = tx.try_send(backlog.into_iter().flatten().collect());
         }
         mux.sub = Some(tx);
         Ok(rx)

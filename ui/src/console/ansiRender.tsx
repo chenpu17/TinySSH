@@ -1,3 +1,4 @@
+import { entities } from "../term-links";
 import type { ReactNode, MouseEvent } from "react";
 import { t } from "../i18n";
 
@@ -24,7 +25,7 @@ function OutputLink({ text, path, open }: { text: string; path?: string; open: (
       className={path ? "sc-path-link" : "sc-link"}
       data-testid={path ? "sc-path-link" : "sc-url-link"}
       data-path={path}
-      title={path ? t("在 SFTP 面板定位 {0}", path) : text}
+      title={path ? t("预览或定位 {0}", text) : text}
       onMouseDown={startLinkSelection}
       onMouseUp={event => { event.currentTarget.tabIndex = 0; }}
       onKeyDown={event => {
@@ -89,68 +90,30 @@ function sgrFgClass(code: number): string | null {
 
 // eslint-disable-next-line no-control-regex
 const ANSI_SGR_RE = /\x1b\[([0-9;]*)m/g;
-// Single-pass matcher: URLs first (highest priority), then Unix/home file paths (e.g. /var/log/nginx/error.log:42 or ~/app/main.rs).
-const ENTITY_RE =
-  /(\bhttps?:\/\/[^\s<>"'`)\]]+)|((?:^|[\s"'(\[:=])((?:~\/(?:[\p{L}\p{M}\p{N}._+-]+\/)*|\/(?:[\p{L}\p{M}\p{N}._+-]+\/)+)[\p{L}\p{M}\p{N}._+-]+(?::\d+(?::\d+)?)?))/gu;
-
-function stripLineColSuffix(rawPath: string): string {
-  return rawPath.replace(/:\d+(?::\d+)?$/, "");
-}
-
-function renderTextWithEntities(
-  text: string,
-  keyPrefix: string,
-  onOpenUrl?: (url: string) => void,
-  onOpenPath?: (path: string) => void,
-): ReactNode {
-  const maybeUrl = text.includes("http://") || text.includes("https://");
-  const maybePath = Boolean(onOpenPath) && (text.includes("/") || text.includes("~/"));
-  if (!maybeUrl && !maybePath) {
-    return text;
-  }
-  const parts: ReactNode[] = [];
-  let last = 0;
-  ENTITY_RE.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  let idx = 0;
-  while ((m = ENTITY_RE.exec(text)) !== null) {
-    if (m[1]) {
-      // URL match
-      if (m.index > last) {
-        parts.push(text.slice(last, m.index));
-      }
-      const url = m[1];
-      parts.push(onOpenUrl
-        ? <OutputLink key={`${keyPrefix}-u-${idx++}`} text={url} open={() => onOpenUrl(url)} />
-        : url);
-      last = m.index + url.length;
-    } else if (m[3] && onOpenPath) {
-      const fullMatch = m[2];
-      const rawPath = m[3];
-      const cleanPath = stripLineColSuffix(rawPath);
-      // Skip device nodes (/dev/...) and trivial two-char matches
-      if (cleanPath.startsWith("/dev/") || cleanPath.length < 4) {
-        continue;
-      }
-      const prefixLen = fullMatch.length - rawPath.length;
-      const pathStart = m.index + prefixLen;
-      if (pathStart > last) {
-        parts.push(text.slice(last, pathStart));
-      }
-      parts.push(
-        <OutputLink key={`${keyPrefix}-p-${idx++}`} text={rawPath} path={cleanPath}
-          open={() => onOpenPath(cleanPath)} />,
-      );
-      last = pathStart + rawPath.length;
+// 先合并同一逻辑行的 SGR 片段再识别链接。普通文本按原有样式拆回去。
+type Run = { end: number; style: string };
+function linkRuns(text: string, runs: Run[], onUrl?: (url: string) => void, onPath?: (path: string) => void) {
+  const out: ReactNode[] = [];
+  let at = 0, run = 0;
+  function plain(end: number) {
+    while (at < end) {
+      while (runs[run] && runs[run].end <= at) run++;
+      const next = Math.min(runs[run]?.end ?? end, end);
+      const part = text.slice(at, next);
+      out.push(runs[run]?.style ? <span key={at} className={runs[run].style}>{part}</span> : part);
+      at = next;
     }
   }
-  if (parts.length === 0) {
-    return text;
+  for (const hit of entities(text)) {
+    const open = hit.url ? onUrl : onPath;
+    if (!open || (!hit.url && hit.path.startsWith("/dev/"))) continue;
+    plain(hit.start);
+    out.push(<OutputLink key={hit.start} text={hit.text} path={hit.url ? undefined : hit.path}
+      open={() => open(hit.text)} />);
+    at = hit.end;
   }
-  if (last < text.length) {
-    parts.push(text.slice(last));
-  }
-  return parts;
+  plain(text.length);
+  return out;
 }
 
 /**
@@ -165,13 +128,14 @@ export function renderAnsiOutput(
   const normalized = raw.replace(/\r\n/g, "\n").replace(/\n$/, "");
   // Fast path: no ESC sequences at all -> linkify URLs & file paths directly.
   if (!normalized.includes("\x1b[")) {
-    return renderTextWithEntities(normalized, "plain", onOpenUrl, onOpenPath);
+    return linkRuns(normalized, [], onOpenUrl, onOpenPath);
   }
 
-  const out: ReactNode[] = [];
+  const runs: Run[] = [];
+  let text = "";
   let style: SgrStyle = { ...DEFAULT_STYLE };
   let last = 0;
-  let segIdx = 0;
+
   ANSI_SGR_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -183,16 +147,8 @@ export function renderAnsiOutput(
     if (style.italic) classes.push("sc-ansi-italic");
     if (style.underline) classes.push("sc-ansi-ul");
     if (style.fg) classes.push(style.fg);
-    const content = renderTextWithEntities(chunk, `s${segIdx}`, onOpenUrl, onOpenPath);
-    if (classes.length === 0) {
-      out.push(<span key={segIdx++}>{content}</span>);
-    } else {
-      out.push(
-        <span key={segIdx++} className={classes.join(" ")}>
-          {content}
-        </span>,
-      );
-    }
+    text += chunk;
+    runs.push({ end: text.length, style: classes.join(" ") });
   };
 
   while ((match = ANSI_SGR_RE.exec(normalized)) !== null) {
@@ -220,7 +176,7 @@ export function renderAnsiOutput(
         style = { ...style, underline: false };
       } else if (code === 39) {
         style = { ...style, fg: null };
-      } else if (code === 38 && (params[i + 1] === 5 || params[i + 1] === 2)) {
+      } else if ((code === 38 || code === 48 || code === 58) && (params[i + 1] === 5 || params[i + 1] === 2)) {
         // Skip extended 256/24-bit sequences cleanly without breaking remaining SGR params.
         i += params[i + 1] === 5 ? 2 : 4;
       } else {
@@ -234,5 +190,5 @@ export function renderAnsiOutput(
   if (last < normalized.length) {
     pushSegment(normalized.slice(last));
   }
-  return out;
+  return linkRuns(text, runs, onOpenUrl, onOpenPath);
 }

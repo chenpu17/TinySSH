@@ -90,6 +90,14 @@ impl SessionManager {
             ));
         }
 
+        let mgr = self
+            .self_weak
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|w| w.upgrade())
+            .ok_or(Error::SessionClosed)?;
+
         let tid = format!("t-{}", uuid::Uuid::new_v4());
         let handle = TransferHandle {
             id: tid.clone(),
@@ -145,13 +153,6 @@ impl SessionManager {
         let gen = h.generation.load(std::sync::atomic::Ordering::SeqCst);
         let remote2 = remote.clone();
         let local2 = local.clone();
-        let mgr = self
-            .self_weak
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|w| w.upgrade())
-            .ok_or(Error::SessionClosed)?;
         tokio::spawn(async move {
             if h2.generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
                 // 交接作废：任务从未开始读写——按 Cancelled 落账（§6.5 人类主权）
@@ -163,7 +164,7 @@ impl SessionManager {
             // 闸先于同目标锁（排队不占锁）；排队中取消/交接即时响应。
             // 先会话后全局：全局许可只发给已持会话槽、即将开跑的任务——避免「全局
             // 许可被卡在会话槽上的任务白占」的队首阻塞（否则单会话多排队会饿死他会话）。
-            let gate_s = tokio::select! {
+            let mut gate_s = tokio::select! {
                 s = h2.xfer_gate_session.clone().acquire_owned() => s,
                 _ = cancel.cancelled() => {
                     mgr.transfer_finish(&tid2, TransferStatus::Cancelled, 0, Some("已取消（排队中）".into()));
@@ -171,7 +172,7 @@ impl SessionManager {
                     return;
                 }
             };
-            let gate_g = tokio::select! {
+            let mut gate_g = tokio::select! {
                 g = mgr.xfer_gate_global.clone().acquire_owned() => g,
                 _ = cancel.cancelled() => {
                     mgr.transfer_finish(&tid2, TransferStatus::Cancelled, 0, Some("已取消（排队中）".into()));
@@ -186,7 +187,7 @@ impl SessionManager {
                 h2.transfers.lock().unwrap().remove(&tid2);
                 return;
             }
-            // R35：目录明确不支持（源侧判别；上传源=本地、下载源=远端）。
+            // R35：目录与非常规特殊文件（FIFO/设备/套接字）明确不支持。
             // NotFound 同样在此如实失败（优于后续 File::open 的含糊 IO 文案）。
             let src_path = if is_upload {
                 local2.display().to_string()
@@ -200,6 +201,12 @@ impl SessionManager {
                     h2.transfers.lock().unwrap().remove(&tid2);
                     return;
                 }
+                Ok(st) if is_upload && st.kind == Some(EntryKind::Other) => {
+                    let msg = format!("仅支持普通文件上传，不支持特殊文件：{src_path}");
+                    mgr.transfer_finish(&tid2, TransferStatus::Failed, 0, Some(msg));
+                    h2.transfers.lock().unwrap().remove(&tid2);
+                    return;
+                }
                 Err(Error::SftpPathNotFound { .. }) => {
                     let msg = format!("源文件不存在：{src_path}");
                     mgr.transfer_finish(&tid2, TransferStatus::Failed, 0, Some(msg.clone()));
@@ -209,6 +216,27 @@ impl SessionManager {
                 _ => {} // 其余 stat 错误不拦截——数据阶段以真实读写错误落账
             }
             let human_path = ctx2.is_human();
+            // 远端上传能力预检：若服务端未声明 hardlink@openssh.com，数据阶段前快速失败，
+            // 避免完整上传 100% 字节后才在提交窗口报错浪费流量。
+            if is_upload {
+                match h2.channel.supports_hardlink_publish().await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let msg = Error::ReplaceUnsupported {
+                            capability: "hardlink".into(),
+                        }
+                        .to_string();
+                        mgr.transfer_finish(&tid2, TransferStatus::Failed, 0, Some(msg));
+                        h2.transfers.lock().unwrap().remove(&tid2);
+                        return;
+                    }
+                    Err(e) => {
+                        mgr.transfer_finish(&tid2, TransferStatus::Failed, 0, Some(e.to_string()));
+                        h2.transfers.lock().unwrap().remove(&tid2);
+                        return;
+                    }
+                }
+            }
             // C6/R34：canonical 目标规划（预检前置）。失败=确未提交，直接失败。
             // 十轮：通道已就绪——补偿清理重启恢复登记的远端 temp（尽力而为，
             // 失败保留登记下次再试；Queued 未起传任务推导的 temp 不存在，连续
@@ -226,7 +254,7 @@ impl SessionManager {
             // 同目标串行（DF6.4）：排队保持 Queued，持锁至终态（统一收尾释放）。
             // 锁内复查交接（排队期间接管=从未开始，按作废落账）。
             let lock = mgr.target_lock(&plan.lock_key);
-            let _guard = lock.lock().await;
+            let mut _guard = lock.lock().await;
             if h2.generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
                 mgr.transfer_finish(&tid2, TransferStatus::Cancelled, 0, Some("接管作废".into()));
                 h2.transfers.lock().unwrap().remove(&tid2);
@@ -262,30 +290,155 @@ impl SessionManager {
                         size: st.size,
                         mtime: st.mtime,
                     });
-                    match SessionManager::conflict_resolve(
-                        &mgr,
-                        &h2,
-                        &tid2,
-                        &cancel2,
-                        human_path,
-                        collision,
-                        is_upload,
-                        &plan.target,
-                        tstat,
-                        "target_exists",
-                        &plan.dir,
-                        &plan.name,
-                        &plan.temp,
-                        "preflight",
-                    )
-                    .await
-                    {
-                        ResolveOutcome::RenameTo(cand) => intent = Some(cand),
-                        ResolveOutcome::Replace(st) => replace_approved = Some(st),
-                        ResolveOutcome::Terminal => {
+                    if human_path {
+                        // 预检阶段尚未写任何临时文件：等待人类裁决（最长 300s）期间释放
+                        // 目标锁与并发闸，避免 2/4 张待决冲突卡饿死其余正常传输；裁决后按
+                        // 全局固定锁序（gate_s → gate_g → target_lock）重取，零死锁风险。
+                        drop(_guard);
+                        drop(gate_g);
+                        drop(gate_s);
+                        let decision = mgr
+                            .transfer_await_decision(
+                                &tid2,
+                                &plan.target,
+                                tstat.clone(),
+                                "target_exists",
+                                &cancel2,
+                            )
+                            .await;
+                        let Some(decision) = decision else {
                             g.done();
                             return;
-                        } // 终态已落（跳过/阻止/结构化失败）
+                        };
+                        match decision {
+                            CollisionDecision::Skip => {
+                                mgr.transfer_finish(&tid2, TransferStatus::Skipped, 0, None);
+                                g.done();
+                                return;
+                            }
+                            CollisionDecision::Overwrite if is_upload => {
+                                let msg = Error::ReplaceUnsupported {
+                                    capability: "target_version_constraint".into(),
+                                }
+                                .to_string();
+                                mgr.transfer_finish(&tid2, TransferStatus::Failed, 0, Some(msg));
+                                g.done();
+                                return;
+                            }
+                            CollisionDecision::Overwrite => {
+                                let Some(st) = tstat else {
+                                    let msg = Error::ReplaceUnsupported {
+                                        capability: "target_version_constraint".into(),
+                                    }
+                                    .to_string();
+                                    mgr.transfer_finish(
+                                        &tid2,
+                                        TransferStatus::Failed,
+                                        0,
+                                        Some(msg),
+                                    );
+                                    g.done();
+                                    return;
+                                };
+                                replace_approved = Some(st);
+                            }
+                            CollisionDecision::KeepBoth => {}
+                        }
+                        // 按原全局顺序重取并发闸与同目标锁
+                        gate_s = tokio::select! {
+                            s = h2.xfer_gate_session.clone().acquire_owned() => s,
+                            _ = cancel2.cancelled() => {
+                                mgr.transfer_finish(&tid2, TransferStatus::Cancelled, 0, Some("已取消（排队中）".into()));
+                                g.done();
+                                return;
+                            }
+                        };
+                        gate_g = tokio::select! {
+                            g_perm = mgr.xfer_gate_global.clone().acquire_owned() => g_perm,
+                            _ = cancel2.cancelled() => {
+                                mgr.transfer_finish(&tid2, TransferStatus::Cancelled, 0, Some("已取消（排队中）".into()));
+                                g.done();
+                                return;
+                            }
+                        };
+                        if h2.generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
+                            drop((gate_g, gate_s));
+                            mgr.transfer_finish(
+                                &tid2,
+                                TransferStatus::Cancelled,
+                                0,
+                                Some("接管作废".into()),
+                            );
+                            g.done();
+                            return;
+                        }
+                        _guard = lock.lock().await;
+                        if h2.generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
+                            drop((_guard, gate_g, gate_s));
+                            mgr.transfer_finish(
+                                &tid2,
+                                TransferStatus::Cancelled,
+                                0,
+                                Some("接管作废".into()),
+                            );
+                            g.done();
+                            return;
+                        }
+                        if cancel2.is_cancelled() {
+                            mgr.transfer_finish(
+                                &tid2,
+                                TransferStatus::Cancelled,
+                                0,
+                                Some("已取消".into()),
+                            );
+                            g.done();
+                            return;
+                        }
+                        if matches!(decision, CollisionDecision::KeepBoth) {
+                            match SessionManager::keep_both_candidate(
+                                &h2, is_upload, &plan.dir, &plan.name,
+                            )
+                            .await
+                            {
+                                Ok(cand) => intent = Some(cand),
+                                Err(e) => {
+                                    mgr.transfer_finish(
+                                        &tid2,
+                                        TransferStatus::Failed,
+                                        0,
+                                        Some(e.to_string()),
+                                    );
+                                    g.done();
+                                    return;
+                                }
+                            }
+                        }
+                    } else {
+                        match SessionManager::conflict_resolve(
+                            &mgr,
+                            &h2,
+                            &tid2,
+                            &cancel2,
+                            human_path,
+                            collision,
+                            is_upload,
+                            &plan.target,
+                            tstat,
+                            "target_exists",
+                            &plan.dir,
+                            &plan.name,
+                            &plan.temp,
+                            "preflight",
+                        )
+                        .await
+                        {
+                            ResolveOutcome::RenameTo(cand) => intent = Some(cand),
+                            ResolveOutcome::Replace(st) => replace_approved = Some(st),
+                            ResolveOutcome::Terminal => {
+                                g.done();
+                                return;
+                            } // 终态已落（跳过/阻止/结构化失败）
+                        }
                     }
                 }
                 Err(Error::SftpPathNotFound { .. }) => {} // 新文件路径
@@ -308,7 +461,16 @@ impl SessionManager {
             });
             let p_tid = tid2.clone();
             let p_mgr = mgr.clone();
+            let p_origin = std::time::Instant::now();
+            let p_last_ms = std::sync::atomic::AtomicU64::new(0);
             let progress = move |done: u64, total: Option<u64>| {
+                let elapsed = p_origin.elapsed().as_millis() as u64;
+                let last = p_last_ms.load(std::sync::atomic::Ordering::Relaxed);
+                let is_end = total.is_some_and(|t| done >= t);
+                if !is_end && last != 0 && elapsed.saturating_sub(last) < 100 {
+                    return;
+                }
+                p_last_ms.store(elapsed.max(1), std::sync::atomic::Ordering::Relaxed);
                 p_mgr.transfer_apply(&p_tid, |t| {
                     t.bytes_done = done;
                     t.total = total;
@@ -334,14 +496,20 @@ impl SessionManager {
             let staged_bytes = match r {
                 Ok(b) => b,
                 Err(Error::Cancelled) => {
-                    // 确未提交：temp 清理（尽力；失败审计留痕不阻塞终态）
-                    SessionManager::cleanup_temp(&h2, is_upload, &plan.temp).await;
+                    // 确未提交：temp 清理（远端清理失败则入补偿队列，后续传输自动补清）
+                    if !SessionManager::cleanup_temp(&h2, is_upload, &plan.temp).await && is_upload
+                    {
+                        mgr.enqueue_pending_remote_temp(&h2, &tid2);
+                    }
                     mgr.transfer_finish(&tid2, TransferStatus::Cancelled, 0, Some("已取消".into()));
                     g.done();
                     return;
                 }
                 Err(e) => {
-                    SessionManager::cleanup_temp(&h2, is_upload, &plan.temp).await;
+                    if !SessionManager::cleanup_temp(&h2, is_upload, &plan.temp).await && is_upload
+                    {
+                        mgr.enqueue_pending_remote_temp(&h2, &tid2);
+                    }
                     mgr.transfer_finish(&tid2, TransferStatus::Failed, 0, Some(e.to_string()));
                     g.done();
                     return;
@@ -510,9 +678,13 @@ impl SessionManager {
                         mgr.transfer_mark_verified(&tid2);
                         if fault::active("post_verified") {}
                         fault::pause("post_verified").await;
-                        // temp 已提交为冗余：清理（失败非致命，审计留痕）
+                        // temp 已提交为冗余：清理（失败非致命；远端清理失败登记到补偿队列，
+                        // 注意须在 keep-both 回写 t.dest 之前快照原 dest 以推导原 temp 名）
                         if let Err(_e) = SessionManager::ns_remove(&h2, is_upload, &plan.temp).await
                         {
+                            if is_upload {
+                                mgr.enqueue_pending_remote_temp(&h2, &tid2);
+                            }
                         }
                         // 覆盖发布留痕（破坏性动作可追责）：记录批准所见 stat——
                         // 与决策卡展示的那份对账
@@ -778,13 +950,14 @@ impl SessionManager {
             let canon = h.channel.resolve_path(Some(&dir)).await?.canonical;
             let dir_c = trim_path_end(&canon, sep).to_string();
             let target = join_path_segment(&dir_c, sep, &name);
+            let temp_name = Self::part_temp_name(tid, &name);
             Ok(StagePlan {
                 dir: dir_c.clone(),
                 name: name.clone(),
                 target: target.clone(),
-                temp: join_path_segment(&dir_c, sep, &format!(".tinyssh-part-{tid}-{name}")),
-                lock_key: if sep == '/' {
-                    format!("r:{target}")
+                temp: join_path_segment(&dir_c, sep, &temp_name),
+                lock_key: if h.kind == "ssh" {
+                    format!("r:{}:{target}", h.host.id)
                 } else {
                     format!("l:{target}")
                 },
@@ -810,10 +983,8 @@ impl SessionManager {
             // PathBuf::join。远端分支（上方）保持 POSIX '/'。
             let dir_c = canon.to_string_lossy().into_owned();
             let target = canon.join(&name).to_string_lossy().into_owned();
-            let temp = canon
-                .join(format!(".tinyssh-part-{tid}-{name}"))
-                .to_string_lossy()
-                .into_owned();
+            let temp_name = Self::part_temp_name(tid, &name);
+            let temp = canon.join(&temp_name).to_string_lossy().into_owned();
             Ok(StagePlan {
                 dir: dir_c.clone(),
                 name: name.clone(),
@@ -824,14 +995,49 @@ impl SessionManager {
         }
     }
 
-    /// C6/R34：temp 清理（确未提交路径专用；尽力而为，失败由调用方审计留痕）。
-    pub(crate) async fn cleanup_temp(h: &Arc<SessionHandle>, is_upload: bool, temp: &str) {
+    /// 分片临时文件名：默认 `.tinyssh-part-{tid}-{name}` 保持可读与兼容；
+    /// 超过 POSIX `NAME_MAX`（255 字节，例如长 UTF-8 中文名）时退化为定长 `.tinyssh-part-{tid}`，
+    /// 避免触发 `ENAMETOOLONG`。
+    pub(crate) fn part_temp_name(tid: &str, name: &str) -> String {
+        let full = format!(".tinyssh-part-{tid}-{name}");
+        if full.len() <= 255 {
+            full
+        } else {
+            format!(".tinyssh-part-{tid}")
+        }
+    }
+
+    /// C6/R34：temp 清理（确未提交路径专用；尽力而为，返回是否已确认清理）。
+    pub(crate) async fn cleanup_temp(h: &Arc<SessionHandle>, is_upload: bool, temp: &str) -> bool {
         if !is_upload {
             // 本地 temp 直接删（不占通路；不存在=幂等）
-            let _ = tokio::fs::remove_file(temp).await;
-            return;
+            return match tokio::fs::remove_file(temp).await {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                Err(_) => false,
+            };
         }
-        let _ = h.channel.remove_file(temp).await;
+        h.channel.remove_file(temp).await.is_ok()
+    }
+
+    /// 将当前未清理成功的远端上传任务登记至补偿清理队列，待下次传输前重试删除。
+    pub(crate) fn enqueue_pending_remote_temp(&self, h: &Arc<SessionHandle>, tid: &TransferId) {
+        let snap = self
+            .transfers
+            .lock()
+            .unwrap()
+            .get(tid)
+            .map(|e| e.task.clone());
+        if let Some(task) = snap {
+            if task.kind == TransferKind::Upload {
+                self.pending_remote_temps
+                    .lock()
+                    .unwrap()
+                    .entry(h.id.clone())
+                    .or_default()
+                    .push((task, 0));
+            }
+        }
     }
 
     /// C6/R34：重启恢复的本地 temp 清理（下载任务确未提交/已确认提交）。temp 名
@@ -845,7 +1051,7 @@ impl SessionManager {
         let Some(name) = dest.file_name().and_then(|n| n.to_str()) else {
             return;
         };
-        let tmp = dir.join(format!(".tinyssh-part-{}-{}", t.id, name));
+        let tmp = dir.join(Self::part_temp_name(&t.id, name));
         if tmp.exists() {
             let _ = std::fs::remove_file(&tmp);
         }
@@ -871,7 +1077,7 @@ impl SessionManager {
         Some(join_path_segment(
             trim_path_end(&canon, sep),
             sep,
-            &format!(".tinyssh-part-{}-{}", t.id, name),
+            &Self::part_temp_name(&t.id, &name),
         ))
     }
 

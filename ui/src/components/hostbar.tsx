@@ -8,6 +8,7 @@ import type {
   AttemptPhase, ErrorPayload, Host, HostDraft, LocalShell, SessionInfo, SshConfigPreview,
 } from "../adapter/wire";
 import { hostMatches, needsHostPassword, phaseText } from "../app-data";
+import { isMobilePlatform } from "../platform";
 import { t } from "../i18n";
 import { SshConfigImportPanel } from "./ssh-import";
 import { SelfMeterSummary } from "../self-meter";
@@ -37,6 +38,7 @@ export interface HostbarProps {
   alerts?: ReadonlySet<string>;
   hints: ReadonlyMap<string, string>;
   actions?: ReactNode;
+  quickSessions?: ReactNode;
   hostSessions: (host: Host, expanded?: boolean) => ReactNode;
   settingsOpen: boolean;
   hostbarWidth: number;
@@ -62,6 +64,7 @@ export interface HostbarProps {
   /** 建连在途 attempt 表（宿主 settleAttempt 维护的本地呈现态；hostAttempt 据此显相位与取消钮） */
   attempts: Record<string, { attemptId: string; hostId: string; phase: AttemptPhase; error: ErrorPayload | null }>;
   // 非受控搜索 + 防抖计时器（归属宿主：卸载清理在彼处）
+  restoreAction?: { count: number; run: () => void };
   hostSearchRef: { current: HTMLInputElement | null };
   hostDebounceRef: { current: number };
   hostQuery: string;
@@ -84,11 +87,11 @@ export interface HostbarProps {
 
 export function Hostbar({
   attentionCount, onAttention, onLayout, byHost, onOpenHost, alerts, waitingHosts, hints,
-  actions, hostSessions, settingsOpen, hostbarWidth, hosts, sessions, activeHostId, hostsLoaded, hostsError,
+  actions, quickSessions, hostSessions, settingsOpen, hostbarWidth, hosts, sessions, activeHostId, hostsLoaded, hostsError,
   matchingHosts, favHosts, otherHosts, allTags, activeTag,
   localHost, localShells, onLocalShell,
   connectingIds, lastFailed, showImport, showAddHost, attempts,
-  hostSearchRef, hostDebounceRef, hostQuery, setHostQuery,
+  restoreAction, hostSearchRef, hostDebounceRef, hostQuery, setHostQuery,
   gripDrag, gripDown, gripMove, gripUp, dispatchRef,
   setTagFilter, setShowImport, setShowAddHost, setEditingHost, setPrefillEntry,
   setHostMenu, createSession,
@@ -127,7 +130,10 @@ export function Hostbar({
   const [disclosure, setDisclosure] = useState(readDisclosure);
   const visible = [...favHosts, ...otherHosts];
   const denseList = hosts.length - Number(!!localHost) >= 8;
-  const expanded = (host: Host) => disclosure.get(host.id) ?? (!denseList || activeHostId === host.id);
+  // 大列表仍收起空闲主机。打开普通终端的主机可直接切换，手动折叠始终优先。
+  const withTerminals = new Set(sessions.filter(s => !s.persistent && s.state !== "Closed").map(s => s.host_id));
+  const expanded = (host: Host) => disclosure.get(host.id) ??
+    (!denseList || activeHostId === host.id || withTerminals.has(host.id));
   const setExpanded = (rows: Host[], open: boolean) => {
     const next = new Map(disclosure);
     const ids = new Set(hosts.map(h => h.id));
@@ -142,6 +148,8 @@ export function Hostbar({
   return (
     <>
       <aside className={"hostbar" + (byHost ? " by-host" : "")} style={{ width: hostbarWidth }} aria-label={t("主机栏")}>
+        {restoreAction && <button type="button" className="ghost hb-restore" data-testid="host-restore-workspace"
+          onClick={restoreAction.run}>{t("恢复上次工作区（{0}）", restoreAction.count)}</button>}
         <div className="hb-top">
           <div className="hb-search">
             <IconSearch size={13} />
@@ -177,6 +185,8 @@ export function Hostbar({
                 // filteredHosts 可能还停留在 150ms 前的查询词
                 const qN = (hostSearchRef.current?.value ?? "").trim().toLowerCase();
                 if (!qN) return;
+                // 建连可能同步打开指纹确认并聚焦取消按钮。禁止同一回车继续激活新焦点。
+                e.preventDefault();
                 const first = matchingHosts(qN)[0];
                 if (first) onOpenHost(first);
                 else if (!activeTag && localHost && hostMatches(localHost, qN)) onOpenHost(localHost);
@@ -188,10 +198,10 @@ export function Hostbar({
               </button>
             )}
           </div>
-          <button className="ghost icon-btn" title={showImport ? t("收起导入") : t("导入 ~/.ssh/config")} aria-label={showImport ? t("收起导入") : t("导入 ~/.ssh/config")}
+          {!isMobilePlatform() && <button className="ghost icon-btn" title={showImport ? t("收起导入") : t("导入 ~/.ssh/config")} aria-label={showImport ? t("收起导入") : t("导入 ~/.ssh/config")}
             onClick={() => { setShowImport(!showImport); setShowAddHost(false); }}>
             {showImport ? <IconChevronUp size={14} /> : <IconImport size={14} />}
-          </button>
+          </button>}
           <button className="ghost icon-btn" title={showAddHost ? t("收起表单") : t("添加主机")} aria-label={showAddHost ? t("收起表单") : t("添加主机")}
             onClick={() => { setShowAddHost(!showAddHost); setShowImport(false); setEditingHost(null); setPrefillEntry(null); }}>
             {showAddHost ? <IconChevronUp size={14} /> : <IconPlus size={14} />}
@@ -239,6 +249,7 @@ export function Hostbar({
           )}
           {/* 新建/编辑主机与快速连接已改居中对话框（用户反馈二轮：220px 侧栏塞不下
               表单）——挂载点移到 App 顶层浮层区，见下方 form-mask 两块 */}
+          {!activeTag && !hostQuery && quickSessions}
           {(!hostsError || hosts.length > 0) && (() => {
             // R20（§4.2）：卡片渲染收敛为局部函数——收藏分组（收藏/其他主机/全部主机）
             // 复用同一卡片形态；组内名称序已在 filteredHosts 派生时排序
@@ -258,7 +269,7 @@ export function Hostbar({
               const activate = () => onOpenHost(h);
               return (
                 <Fragment key={h.id}>
-                <div className="host-card" data-expanded={foldable ? open : undefined}
+                <div className="host-card" data-host-id={h.id} data-expanded={foldable ? open : undefined}
                   data-environment={environmentTag(h.tags)} data-disambiguate={hint ? true : undefined}
                   aria-current={activeHostId === h.id || undefined}
                   tabIndex={0}
@@ -268,7 +279,7 @@ export function Hostbar({
                     e.stopPropagation();
                     setHostMenu({ x: e.clientX, y: e.clientY, hostId: h.id });
                   }}
-                  role="button"
+                  role="group"
                   aria-label={byHost ? openLabel : live.length > 0
                     ? t("主机 {0}（{1}）——Enter 切换到最近会话", h.name, `${h.username}@${h.address}:${h.port}`)
                     : t("主机 {0}（{1}）——Enter 连接", h.name, `${h.username}@${h.address}:${h.port}`)}
@@ -388,7 +399,7 @@ export function Hostbar({
                     {open ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
                   </button>}
                 </div>
-                {!isLocal && open && hostSessions(h, foldable ? disclosure.get(h.id) : undefined)}
+                {open && hostSessions(h, foldable ? disclosure.get(h.id) : undefined)}
                 </Fragment>
               );
             };

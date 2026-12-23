@@ -2,6 +2,7 @@
 // 工具）。识别区（主机名/OSC 标题/状态）、接管双钮、搜索/分屏/tmux 快接（一级
 // 特性 accent 显眼 + 新建会话作曲行）/工具菜单。协作/文件/委托入口已下线（右缘
 // rb-rail 与 ⌘K 是常驻入口，用户反馈入口重复）。
+import { useSyncExternalStore } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import type { AppAction } from "../actions";
 import type { KeyActionId } from "../keymap";
@@ -95,6 +96,12 @@ export interface SessionToolbarProps {
   hasDraft?: boolean;
 }
 
+const filesBreakpoint = window.matchMedia("(max-width: 760px)");
+function watchFilesBreakpoint(update: () => void) {
+  filesBreakpoint.addEventListener("change", update);
+  return () => filesBreakpoint.removeEventListener("change", update);
+}
+
 export function SessionToolbar({
   current, cwd, sid, keyHint, oscTitles,
   searchOpen, splitMenu, splitPanes, toolsOpen, toolsRef,
@@ -117,7 +124,7 @@ export function SessionToolbar({
   // 入口；宽屏（桌面、平板与手机横屏）rb-files 常驻，菜单里再放一项就回到用户反馈
   // 过的「入口重复」。只按宽度判、与 rail 的媒体查询同断点——此前还叠了
   // isMobilePlatform()，移动端宽屏/平板因此同时出现两个入口。
-  const showFilesEntry = window.matchMedia("(max-width: 760px)").matches;
+  const showFilesEntry = useSyncExternalStore(watchFilesBreakpoint, () => filesBreakpoint.matches);
   return (
     <div className="session-toolbar">
       <div className="st-ident" title={[current.host_name, oscTitles[sid!], cwd].filter(Boolean).join(" · ")}>
@@ -143,7 +150,7 @@ export function SessionToolbar({
       {sid && current.kind === "ssh" && onOpenPersistent && !splitPanes && (
         <button
           type="button"
-          className={"ghost st-mode-toggle" + (current.persistent && !current.end_on_close ? " ts-open" : "")}
+          className={"ghost st-mode-toggle" + (current.persistent ? " ts-open" : "")}
           data-testid="persistent-enable-btn"
           data-tool-hint="" aria-label={t("持久会话")}
           onClick={onOpenPersistent}

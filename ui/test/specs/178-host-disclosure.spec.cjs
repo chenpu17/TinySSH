@@ -22,8 +22,15 @@ module.exports = {
     const sid = await active();
     const sessions = () => page.evaluate(async () => (await window.__demoInvoke("list_sessions",{})).map(s => s.id).join(","));
     const before = await sessions();
+    const ordinary = id("host-terminal").filter({hasText:"终端 1"}).and(page.locator('[data-sid="s-demo-0001"]'));
+    ck.eq("持久标签不重复进入普通会话", await id("host-terminal").count(), 2);
+    await ordinary.click();
+    await page.locator('.tab-active[data-sid="s-demo-0001"]').waitFor();
+    await task.click();
+    await page.locator('.tab-active[data-sid="'+sid+'"]').waitFor();
+    ck.eq("普通与持久分组来回切换不新建连接", await sessions(), before);
     await fold.click();
-    ck.eq("收起隐藏整棵会话树", await task.count(), 0);
+    ck.eq("收起隐藏整棵会话树", await task.count() + await ordinary.count(), 0);
     ck.eq("收起不改变当前终端", await active(), sid);
     await fold.click();
     await task.waitFor();

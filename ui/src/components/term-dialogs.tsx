@@ -61,7 +61,8 @@ export function HostKeyDialog({
   if (!hk) return null;
   return (
     <div className="hk-mask hk-top">
-      <div className={"hk-dialog" + (hk.issue === "Changed" ? " hk-danger" : "")} ref={hkDlgRef}>
+      <div className={"hk-dialog" + (hk.issue === "Changed" ? " hk-danger" : "")} ref={hkDlgRef}
+        role="alertdialog" aria-modal="true" aria-label={hk.issue === "Changed" ? t("主机指纹已变更") : t("首次连接确认")}>
         {hk.issue === "Changed" ? (
           <>
             <div className="hk-title hk-warn">⚠ {t("主机指纹已变更")}</div>
@@ -117,7 +118,7 @@ export function AuthPromptDialog({
   if (!ap) return null;
   return (
     <div className="hk-mask hk-top">
-      <div className="hk-dialog" ref={authDlgRef}>
+      <div className="hk-dialog" ref={authDlgRef} role="alertdialog" aria-modal="true" aria-label={t("服务器请求认证输入（双因素）")}>
         <div className="hk-title">{t("服务器请求认证输入（双因素）")}{ap.jump_note ? t("（{0}·跳板机）", ap.jump_note) : ""}</div>
         <div>
           {t("主机")} <b>{ap.host_name}</b> {t("要求完成额外交互认证")}{ap.jump_note ? t("（目标连接须经此跳板转发）") : ""}{t("。请输入服务器要求的验证信息：")}
@@ -248,6 +249,7 @@ export function DropUploadDialog({
   setPendingDropDir,
   hasTrustedCwd,
   pendingDropErr,
+  busy = false,
   onConfirm,
   onCancel,
 }: {
@@ -258,6 +260,7 @@ export function DropUploadDialog({
   setPendingDropDir: (v: string) => void;
   hasTrustedCwd: boolean;
   pendingDropErr: string | null;
+  busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -276,8 +279,9 @@ export function DropUploadDialog({
             style={{ flex: 1 }} aria-label={t("远端目标目录")}
             placeholder={pendingDropDir ? "" : t("远端目录（绝对路径，必填）")}
             value={pendingDropDir}
+            disabled={busy}
             onChange={(e) => setPendingDropDir(e.target.value)}
-            onKeyDown={(e) => { if (isImeComposing(e)) return; if (e.key === "Enter" && pendingDropDir.trim()) onConfirm(); }}
+            onKeyDown={(e) => { if (isImeComposing(e)) return; if (e.key === "Enter" && pendingDropDir.trim() && !busy) onConfirm(); }}
           />
         </div>
         <div className="dim" style={{ marginTop: 6, fontSize: "calc(12px * var(--ui-font-scale))" }} data-testid="drop-files-line">
@@ -293,8 +297,10 @@ export function DropUploadDialog({
           <div className="err" style={{ marginTop: 4, fontSize: "calc(12px * var(--ui-font-scale))" }} data-testid="drop-err">{pendingDropErr}</div>
         )}
         <div className="hk-actions">
-          <button className="ghost" onClick={onCancel}>{t("取消")}</button>
-          <button data-testid="drop-confirm" disabled={!pendingDropDir.trim()} onClick={onConfirm}>{t("上传到此处")}</button>
+          <button className="ghost" disabled={busy} onClick={onCancel}>{t("取消")}</button>
+          <button data-testid="drop-confirm" disabled={busy || !pendingDropDir.trim()} onClick={onConfirm}>
+            {busy ? t("校验中…") : t("上传到此处")}
+          </button>
         </div>
       </div>
     </div>

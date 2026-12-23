@@ -13,6 +13,33 @@ pub(crate) fn safe_dir(path: &str) -> bool {
 }
 
 impl SessionManager {
+    // 持久终端必须同时满足本客户端新建、未重连、仍持有写权和助手确认前台空提示符。
+    // 不根据回放里的 OSC 直接输入，也不向旧版助手或接回的 PTY 写入启动命令。
+    async fn check_fresh_workspace(&self, to: &SessionHandle) -> Result<()> {
+        if !to.channel.is_persistent() {
+            return Ok(());
+        }
+        let invalid = || Error::InvalidInput("请使用新版助手新建可写的空闲终端".into());
+        if !to.project_shell.load(AtomicOrdering::Acquire)
+            || to.transfer_epoch.load(AtomicOrdering::SeqCst) != 0
+            || to.channel.persistent_read_only()
+        {
+            return Err(invalid());
+        }
+        let report = to.channel.persistent_resume_report().ok_or_else(invalid)?;
+        to.channel.verify_persistent_writer().await?;
+        let rows = self.persistent_agents(&to.id).await?.ok_or_else(invalid)?;
+        if !rows.iter().any(|(id, epoch, agent, phase)| {
+            id == &report.session_id
+                && epoch == &report.session_epoch
+                && agent.is_none()
+                && *phase == Some(remote_protocol::messages::AgentStatus::Ready)
+        }) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub async fn enter_workspace_dir(&self, source: &str, sid: &str, path: &str) -> Result<()> {
         let from = self.get(source)?;
         let to = self.get(sid)?;
@@ -23,7 +50,6 @@ impl SessionManager {
             || !safe_dir(path)
             || from.kind != to.kind
             || (to.kind == "local" && cfg!(windows))
-            || to.channel.is_persistent()
             || a.id != b.id
             || a.address != b.address
             || a.port != b.port
@@ -31,6 +57,7 @@ impl SessionManager {
             || a.identity_id != b.identity_id
             || a.jump_host_id != b.jump_host_id
             || a.fingerprint != b.fingerprint
+            || from.jump_chain != to.jump_chain
             || b.startup_command
                 .as_deref()
                 .is_some_and(|s| !s.trim().is_empty())
@@ -39,8 +66,12 @@ impl SessionManager {
         {
             return Err(invalid());
         }
+        self.check_fresh_workspace(&to).await?;
         let mut last = to.last_human_input.lock().await;
-        if last.is_some() || *to.state.lock().await != SessionState::Connected {
+        if last.is_some()
+            || to.transfer_epoch.load(AtomicOrdering::SeqCst) != 0
+            || *to.state.lock().await != SessionState::Connected
+        {
             return Err(invalid());
         }
         let cmd = format!("cd '{path}'\r");
@@ -79,13 +110,16 @@ fn workspace_path_is_data() {
 }
 
 /// 只接受固定动作，不从收藏、终端标题或 IPC 接收可执行文本。
-#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectAction {
     Shell,
     Claude,
     Codex,
     Agy,
+    AgyHub,
+    AgyHistory,
+    AgyConversation(String),
     ClaudeResume,
     CodexResume,
     CodexStatus,
@@ -111,7 +145,7 @@ impl ProjectLaunch {
             return Err(Error::InvalidInput("目录格式不支持，请手动进入".into()));
         }
         let generated;
-        let suffix = match self.action {
+        let suffix = match &self.action {
             ProjectAction::ClaudeStatus
             | ProjectAction::ClaudeResumeStatus
             | ProjectAction::CodexStatus
@@ -132,6 +166,20 @@ impl ProjectLaunch {
             ProjectAction::Claude => " && command claude",
             ProjectAction::Codex => " && command codex",
             ProjectAction::Agy => " && command agy",
+            ProjectAction::AgyHub => " && command agy --hub --hub-port 4400",
+            ProjectAction::AgyHistory => " && command agy conversations list --sort age --limit 20",
+            ProjectAction::AgyConversation(id) => {
+                if !(1..=128).contains(&id.len())
+                    || !id.as_bytes()[0].is_ascii_alphanumeric()
+                    || !id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                {
+                    return Err(Error::InvalidInput("无效的 agy 对话 ID".into()));
+                }
+                generated = format!(" && command agy --conversation {id}");
+                generated.as_str()
+            }
             ProjectAction::ClaudeResume => " && command claude --resume",
             ProjectAction::CodexResume => " && command codex resume",
         };
@@ -180,7 +228,7 @@ impl ProjectLaunch {
 }
 
 impl SessionManager {
-    /// 桌面端显式确认后的一次性启动，仅新建、未输入、未重连的普通通道可用。
+    /// 桌面端显式确认后的一次性启动，仅新建、未输入、未重连的通道可用。
     pub async fn launch_workspace_project(&self, sid: &str, project: ProjectLaunch) -> Result<()> {
         let to = self.get(sid)?;
         let cmd = project.command()?;
@@ -196,8 +244,7 @@ impl SessionManager {
                 "请在启用 Shell 集成的 Bash 或 Zsh 中启动项目".into(),
             ));
         }
-        if to.channel.is_persistent()
-            || !project.matches(&to.host, &to.jump_chain, local)
+        if !project.matches(&to.host, &to.jump_chain, local)
             || to
                 .host
                 .startup_command
@@ -208,6 +255,7 @@ impl SessionManager {
                 "连接身份或启动配置已变化，未启动项目".into(),
             ));
         }
+        self.check_fresh_workspace(&to).await?;
         let bytes = charset::encode(to.host.charset, &cmd);
         let mut last = to.last_human_input.lock().await;
         if *to.state.lock().await != SessionState::Connected {
@@ -268,6 +316,37 @@ fn project_commands_are_closed_and_paths_are_data() {
         "/$(pwd)",
     ] {
         assert!(project(ProjectAction::Agy, path).command().is_err());
+    }
+    for (wire, expected) in [
+        (serde_json::json!("agy_hub"), "agy --hub --hub-port 4400"),
+        (
+            serde_json::json!("agy_history"),
+            "agy conversations list --sort age --limit 20",
+        ),
+        (
+            serde_json::json!({"agy_conversation":"aa23-bb_1"}),
+            "agy --conversation aa23-bb_1",
+        ),
+    ] {
+        let action = serde_json::from_value(wire).unwrap();
+        assert!(project(action, "/tmp")
+            .command()
+            .unwrap()
+            .ends_with(&format!("command {expected}\r")));
+    }
+    for id in [
+        "",
+        "--help",
+        "a b",
+        "x;exit",
+        "a\n",
+        "a'",
+        "$(id)",
+        &"x".repeat(129),
+    ] {
+        assert!(project(ProjectAction::AgyConversation(id.into()), "/tmp")
+            .command()
+            .is_err());
     }
     for bad in ["agy_resume", "codex --last", "claude --continue", "custom"] {
         assert!(serde_json::from_value::<ProjectAction>(serde_json::json!(bad)).is_err());
@@ -365,7 +444,12 @@ fn status_launch_is_ephemeral_and_closed() {
         let line = req.command().unwrap();
         assert!(line.ends_with(&format!("{last}\r")));
         assert_eq!(line.matches("TINYSSH_HOOK_TTY=").count(), 1);
-        assert_eq!(line.matches(&format!("TinySSH;1;{tool};")).count(), 5);
+        assert_eq!(
+            line.matches(&format!("TinySSH;1;{tool};")).count(),
+            if tool == "codex" { 7 } else { 5 }
+        );
+        assert_eq!(line.contains("hooks.PreModelRequest="), tool == "codex");
+        assert_eq!(line.contains("hooks.Interrupt="), tool == "codex");
         assert!(!line.contains("bypass") && !line.contains("hooks.json"));
         assert!(!line.contains('\n') && !line.contains('\x1b'));
         req.path = "/tmp/'; exit".into();

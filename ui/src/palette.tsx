@@ -63,7 +63,15 @@ export function CommandPalette({ open, items, onClose }: {
     if (open) {
       setQ("");
       setSel(0);
-      inputRef.current?.focus({ preventScroll: true });
+      const previous = document.activeElement;
+      const input = inputRef.current;
+      input?.focus({ preventScroll: true });
+      return () => {
+        if (previous instanceof HTMLElement && previous.isConnected &&
+            (document.activeElement === input || document.activeElement === document.body)) {
+          previous.focus({ preventScroll: true });
+        }
+      };
     }
   }, [open]);
 

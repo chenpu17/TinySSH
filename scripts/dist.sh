@@ -5,11 +5,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 echo "== 1/3 前端构建 =="
-npm run build --prefix ui
+npm run build --prefix ui -- --mode native
 
 echo "== 2/3 tauri 打包（release，首次 5-10 分钟）=="
 name=TinySSH
-if [[ $(node -p 'require("./ui/package.json").version') =~ -(beta|rc)\. ]]; then
+if [[ $(node -p 'require("./ui/package.json").version') =~ -(preview|beta|rc)\. ]]; then
   name="TinySSH Beta"
   cargo tauri build --config '{"identifier":"com.tinyssh.app.beta","productName":"TinySSH Beta","bundle":{"icon":["icons/beta/icon.icns","icons/beta/icon.ico","icons/beta/icon.png"]}}'
 else

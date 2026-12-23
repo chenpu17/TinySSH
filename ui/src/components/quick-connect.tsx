@@ -111,11 +111,11 @@ export function QuickConnectForm({ onConnect, onCancel, onBusyChange, remoteErro
       if (!pickedIdentity) { setFormErr(t("请选择凭据库中的已有密钥（或改用密码 / SSH Agent）"), "identity"); identityRef.current?.focus(); return; }
       auth = { Key: { identity_id: pickedIdentity } };
     }
-    const addr = address.trim();
+    const addr = normalizeHostAddress(address);
     const user = username.trim();
     const display: Host = {
       id: "quick-pending",
-      name: p === 22 ? `${user}@${addr}` : `${user}@${addr}:${p}`,
+      name: p === 22 ? `${user}@${addr}` : `${user}@${addr.includes(":") ? "[" + addr + "]" : addr}:${p}`,
       address: addr, port: p, username: user,
       auth_type: authMode === "password" ? "Password" : authMode === "agent" ? "Agent" : "Key",
       identity_id: authMode === "key" ? pickedIdentity : null,

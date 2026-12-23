@@ -30,13 +30,54 @@ pub use wait::{ScreenWaitErr, ScreenWaitOk};
 /// 下一片到达后再交给同一 ANSI 剥离逻辑。
 #[derive(Debug, Default)]
 pub struct AnsiTextDecoder {
+    state: EscapeState,
     carry: Vec<u8>,
 }
 
+// 不缓存 OSC/DCS 正文，任意长度、任意切包下只保存解析状态。
+#[derive(Debug, Default, Clone, Copy)]
+enum EscapeState {
+    #[default]
+    Plain,
+    Esc,
+    Csi,
+    String {
+        osc: bool,
+        escape: bool,
+    },
+}
 impl AnsiTextDecoder {
     pub fn strip(&mut self, input: &[u8]) -> String {
         let mut data = std::mem::take(&mut self.carry);
-        data.extend_from_slice(input);
+        use EscapeState::*;
+        if matches!(self.state, Plain) && !input.contains(&0x1b) {
+            data.extend_from_slice(input);
+        } else {
+            for &b in input {
+                self.state = match (self.state, b) {
+                    (Plain, 0x1b) => Esc,
+                    (Plain, _) => {
+                        data.push(b);
+                        Plain
+                    }
+                    (_, 0x18 | 0x1a) => Plain,
+                    (Esc, b'[') => Csi,
+                    (Esc, b']' | b'P' | b'X' | b'^' | b'_') => String {
+                        osc: b == b']',
+                        escape: false,
+                    },
+                    (Esc | Csi, 0x1b) => Esc,
+                    (Esc, 0x20..=0x2f) => Esc,
+                    (Esc, _) | (Csi, 0x40..=0x7e) => Plain,
+                    (Csi, _) => Csi,
+                    (String { osc: true, .. }, 7) | (String { escape: true, .. }, b'\\') => Plain,
+                    (String { osc, .. }, _) => String {
+                        osc,
+                        escape: b == 0x1b,
+                    },
+                };
+            }
+        }
         let mut split = data.len();
         // 只需检查末尾 4 字节：error_len=None 表示语法合法但未完整，
         // 非法字节（error_len=Some）仍按原规则立即输出 U+FFFD。
@@ -338,5 +379,17 @@ mod tests {
             let combined = dec.sanitize(&split_src[..cut]) + &dec.sanitize(&split_src[cut..]);
             assert_eq!(combined, "\x1b[32m成功\x1b[0m", "cut={cut}");
         }
+    }
+}
+
+#[test]
+fn split_control_strings_never_leak_into_plain_text() {
+    let input =
+        "中\x1b[38;5;66mA\x1b]8;;file:///tmp/private\x1b\\B\x1b]0;title\x07C\x1bPdata\x1b\\文"
+            .as_bytes();
+    for size in 1..=input.len() {
+        let mut d = AnsiTextDecoder::default();
+        let s: String = input.chunks(size).map(|bytes| d.strip(bytes)).collect();
+        assert_eq!(s, "中ABC文");
     }
 }

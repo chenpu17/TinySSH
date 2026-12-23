@@ -10,7 +10,7 @@ pub fn ssh_integration_snippet() -> String {
   __t_preexec(){ printf '\033]133;C\007'; }
   PROMPT_COMMAND="__t_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
   PS1="\[\033]133;B\007\]$PS1"
-  PS0="\[\033]133;C\007\]$PS0"
+  PS0="\033]133;C\007$PS0"
 fi"#;
     let zsh = r#"if [ -n "$ZSH_VERSION" ]; then
   __t_precmd(){ __rc=$?; printf '\033]7;file://%s%s\007' "$HOST" "$PWD"; printf '\033]133;D;%s\007' "$__rc"; printf '\033]133;A\007'; printf '\033]133;B\007'; }

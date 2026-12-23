@@ -135,6 +135,13 @@ fn trim_ansi_tail(buf: &mut String, cap: usize) {
 }
 
 impl BlockTap {
+    // scanner 已认出标记且只交给采集窗标记前的正文。若标记跨包，其前缀仍在
+    // mode_carry 中，不能让后续正文接在这个未闭合的 OSC 或 ESC 后面。
+    fn before_marker(&mut self, data: &[u8]) {
+        self.absorb(data);
+        self.mode_carry.clear();
+    }
+
     /// 追加一段原始输出；跨 feed UTF-8 字符由独立解码状态续接。
     /// 缓冲超上限即保尾裁剪（字符边界对齐，不在多字节中间下刀）。逐次裁
     /// 保证 buf 在任意无锁观察点 ≤ 上限（read_blocks 与 feed 共享屏锁，
@@ -158,6 +165,22 @@ impl BlockTap {
             if tail == b"\x1b" || tail == b"\x1b[" {
                 self.mode_carry.extend_from_slice(tail);
                 break;
+            }
+            // OSC 可能跨三包以上，单包清洗会把中间的 133; 等字节当成正文。
+            // 与 OscScanner 同样限制长度。完整的未知 OSC 仍交给 ANSI 清洗器。
+            if let Some(osc) = tail.strip_prefix(b"\x1b]") {
+                if let Some(end) = osc
+                    .iter()
+                    .enumerate()
+                    .position(|(i, &b)| b == 7 || (b == b'\\' && i > 0 && osc[i - 1] == 0x1b))
+                {
+                    pos = esc + 3 + end;
+                    continue;
+                }
+                if osc.len() <= 4097 {
+                    self.mode_carry.extend_from_slice(tail);
+                    break;
+                }
             }
             let Some(params) = tail.strip_prefix(b"\x1b[") else {
                 continue;
@@ -220,7 +243,12 @@ impl BlockTap {
             return;
         }
         // 两种投影共用跨包解码，避免切在颜色码中间时纯文本残留半截转义序列。
-        let ansi = self.ansi_decoder.sanitize(data);
+        // 老版 Bash 集成的 PS0 带 \[...\]，SOH/STX 可能单独落在 C 后的读包。
+        // 只清理回合的文本与着色投影，不修改原 PTY 数据或终端按键。
+        let mut ansi = self.ansi_decoder.sanitize(data);
+        if ansi.contains(['\x01', '\x02']) {
+            ansi.retain(|ch| !matches!(ch, '\x01' | '\x02'));
+        }
         let text = crate::strip_ansi_inner(ansi.as_bytes(), true);
         if !text.is_empty() {
             self.buf.push_str(&text);
@@ -540,7 +568,7 @@ impl Screen {
                 OscEvent::Cwd { path } => {
                     // cwd 报告可出现在块输出中途：标记前正文归采集窗
                     if let Some(t) = &mut self.block_tap {
-                        t.absorb(&data[last_off..ev_start.max(last_off).min(data.len())]);
+                        t.before_marker(&data[last_off..ev_start.max(last_off).min(data.len())]);
                     }
                     self.cwd = Some(path);
                     self.cwd_ts = Some(now);
@@ -565,7 +593,7 @@ impl Screen {
                     self.saw_prompt = true;
                     // A 在 D 之后 B 之前（尾窗内）：标记前正文归上一块的尾窗
                     if let Some(t) = &mut self.block_tap {
-                        t.absorb(&data[last_off..ev_start.max(last_off).min(data.len())]);
+                        t.before_marker(&data[last_off..ev_start.max(last_off).min(data.len())]);
                     }
                     self.blocks.on_osc(&ev, now, current_line);
                 }
@@ -590,7 +618,7 @@ impl Screen {
                     }
                     // C→D 主窗收口：标记前正文进缓冲；转尾窗（D→B 续采）
                     if let Some(t) = &mut self.block_tap {
-                        t.absorb(&data[last_off..ev_start.max(last_off).min(data.len())]);
+                        t.before_marker(&data[last_off..ev_start.max(last_off).min(data.len())]);
                         t.late_frame = t.buf.trim().is_empty();
                         t.tail_active = true;
                     }
@@ -622,7 +650,9 @@ impl Screen {
                     let close_tap = matches!(&self.block_tap, Some(t) if t.tail_active);
                     if close_tap {
                         if let Some(t) = &mut self.block_tap {
-                            t.absorb(&data[last_off..ev_start.max(last_off).min(data.len())]);
+                            t.before_marker(
+                                &data[last_off..ev_start.max(last_off).min(data.len())],
+                            );
                         }
                         self.blocks.on_osc(&ev, now, current_line);
                         self.attach_block_output();
@@ -630,7 +660,9 @@ impl Screen {
                     } else {
                         // C→D 途中的 B（流序异常）：不收口，正文照采
                         if let Some(t) = &mut self.block_tap {
-                            t.absorb(&data[last_off..ev_start.max(last_off).min(data.len())]);
+                            t.before_marker(
+                                &data[last_off..ev_start.max(last_off).min(data.len())],
+                            );
                         }
                         self.blocks.on_osc(&ev, now, current_line);
                     }
@@ -640,6 +672,9 @@ impl Screen {
                     title,
                     body,
                 } => {
+                    if let Some(t) = &mut self.block_tap {
+                        t.before_marker(&data[last_off..ev_start.max(last_off).min(data.len())]);
+                    }
                     if !self.suppress_side_effects {
                         if self.notices.len() >= MAX_PENDING_NOTICES {
                             self.notices.pop_front();
@@ -776,6 +811,11 @@ impl Screen {
             }
         }
         None
+    }
+
+    /// 取消时捕获可能仍在进行。迟到的清理不得影响后续命令。
+    pub fn cancel_capture(&mut self, exec_id: &str) -> bool {
+        self.capture.take_if(|c| c.exec_id == exec_id).is_some()
     }
 
     pub fn subscribe_capture(&self) -> tokio::sync::broadcast::Receiver<String> {
@@ -1510,7 +1550,7 @@ mod tests {
         }
         let rows = 24u16;
         let mut t = CupTranslator::default();
-        let mut tr = |t: &mut CupTranslator, parts: &[&[u8]]| -> Vec<u8> {
+        let tr = |t: &mut CupTranslator, parts: &[&[u8]]| -> Vec<u8> {
             let mut out = Vec::new();
             for p in parts {
                 match t.translate(p, rows) {
@@ -1602,6 +1642,53 @@ mod tests {
         s.feed(b"\x1b]133;A\x07\x1b]133;B\x07$ ");
         let b = s.blocks.last_blocks(1)[0].clone();
         assert_eq!(b.output, "hello\nworld");
+    }
+
+    #[test]
+    fn fragmented_osc_never_becomes_command_output() {
+        // 实测弱网下 D 标记分成 ESC ] 1、33;、D;0 BEL 三包。逐字节覆盖 OSC 7 和 ST。
+        for body in ["", "33;", "真实输出"] {
+            let frame = format!("\x1b]133;C\x07{body}\x1b]133;D;0\x07\x1b]7;file://host/tmp\x1b\\\x1b]133;A\x07\x1b]133;B\x07");
+            for size in 1..=frame.len() {
+                let mut s = screen();
+                s.feed(b"\x1b]133;A\x07\x1b]133;B\x07$ ");
+                s.register_outgoing(b"cd /tmp\r", BlockSource::Human);
+                for part in frame.as_bytes().chunks(size) {
+                    s.feed(part);
+                }
+                let b = s.blocks.last_blocks(1)[0].clone();
+                assert_eq!(b.output, body, "chunk size {size}");
+                assert_eq!(b.exit_code, Some(0));
+                assert!(b.output_ansi.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn bash_ps0_readline_markers_never_reach_stream_output() {
+        // Bash 5.2 在 PS0 中原样写出 readline 的非打印区边界。旧会话可能仍带旧标记。
+        for (cmd, body, expected) in [
+            ("cd workspace", "", ""),
+            ("printf 0", "0", "0"),
+            ("echo color", "\x1b[32m中文\x1b[0m\r\n", "中文"),
+        ] {
+            let frame = format!("\x01\x1b]133;C\x07\x02{body}\x1b]7;file://host/workspace\x07\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07");
+            for split in 0..=frame.len() {
+                let mut s = screen();
+                s.feed(b"\x1b]133;A\x07\x1b]133;B\x07$ ");
+                s.register_outgoing(format!("{cmd}\r").as_bytes(), BlockSource::Human);
+                s.feed(&frame.as_bytes()[..split]);
+                s.feed(&frame.as_bytes()[split..]);
+                let b = s.blocks.last_blocks(1)[0].clone();
+                assert_eq!(b.output, expected, "split {split}");
+                assert_eq!(b.exit_code, Some(0));
+                assert!(!b
+                    .output_ansi
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains(['\x01', '\x02']));
+            }
+        }
     }
 
     /// Windows ConPTY 流序：D 先到、命令文本整帧落在 D 后 B 前——尾窗兜住，

@@ -6,12 +6,14 @@ type Phase = "output" | "working" | "waiting";
 
 // 进程存在不代表忙，终端静默也不代表等待。只在收到显式提示时才举手。
 export function agentPhase(session: SessionInfo, agents: ActiveAgents, live: ReadonlySet<string>,
-  notices: ReadonlyMap<string, AgentNotice>): Phase | undefined {
+  notices: ReadonlyMap<string, AgentNotice>, resumed: ReadonlySet<string>): Phase | undefined {
   const agent = agents.get(session.id);
   if (!agent || session.state !== "Connected") return;
   if (agent.phase === "waiting") return "waiting";
-  if (agent.phase === "done" || notices.has(session.id)) return;
+  // 未读 BEL/通知不能遮住新一轮的明确工作状态。
   if (agent.phase === "working") return "working";
+  if (agent.name === "Codex" && resumed.has(session.id) && live.has(session.id)) return "output";
+  if (agent.phase === "done" || notices.has(session.id)) return;
   if (live.has(session.id)) return "output";
 }
 

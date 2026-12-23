@@ -23,6 +23,7 @@
 // 远端仍要逐条滚、逐条重绘，甩动时的总工作量并没下降；限速才能把远端从
 // 「永远追赶」里拉出来。DEFAULT 编码走 triggerBinaryEvent，不在本补丁范围
 // （X10 滚轮场景很少）。主终端与 tmux 格子均接入。
+import { getXtermCore } from "./xterm-internals";
 
 /** 滚轮报文默认发送间隔：16ms≈60Hz，与显示刷新同拍（设置可覆盖）。 */
 const WHEEL_INTERVAL_MS = 16;
@@ -121,7 +122,7 @@ export interface WheelBatchOptions {
  * 返回卸载函数（测试/销毁用），恢复原始方法并清掉未发出的报文。
  */
 export function installWheelBatch(term: unknown, opts: WheelBatchOptions = {}): () => void {
-  const core = (term as { _core?: WheelBatchCore })._core;
+  const core = getXtermCore<WheelBatchCore>(term);
   // xterm 6.1 moved the event encoder to the browser-side MouseService and
   // kept it private as _triggerMouseEvent. Older releases exposed the same
   // method as coreMouseService.triggerMouseEvent. Patch whichever service is

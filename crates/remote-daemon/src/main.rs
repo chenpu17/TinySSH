@@ -32,7 +32,10 @@ async fn main() -> ExitCode {
                 }
             };
             let idle = idle_secs.map(Duration::from_secs);
-            let mut config = DaemonConfig::default();
+            let config = DaemonConfig::default();
+            #[cfg(debug_assertions)]
+            let mut config = config;
+            #[cfg(debug_assertions)]
             if let Ok(sh) = std::env::var("TINYSSH_SESSIOND_TEST_SHELL") {
                 if !sh.is_empty() {
                     config.shell_override = Some((sh, vec![]));

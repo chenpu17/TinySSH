@@ -325,6 +325,9 @@ module.exports = {
     await menuAction(page, "prod-2", "编辑主机");
     await page.waitForTimeout(500);
     await page.fill("#ah-address", "10.0.0.55");
+    await page.getByRole("button", { name:"保存修改", exact:true }).click();
+    ck.check("改址不会把原密码自动发送给新目标", await page.locator("#ah-error").isVisible());
+    await page.fill("#ah-password-new", "fixture-password");
     await page.evaluate(() => [...document.querySelectorAll(".add-host-dlg button")].find((b) => b.textContent.trim() === "保存修改").click());
     await page.waitForTimeout(900);
     const tabsBeforeRetry = await page.$$eval(".tab", (t) => t.length);

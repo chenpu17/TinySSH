@@ -46,6 +46,7 @@ pub trait LocalTerminal: Send + Sync + 'static {
         cols: u16,
         rows: u16,
         shell: Option<String>,
+        cwd: Option<String>,
     ) -> Result<(Arc<dyn ChannelHandle>, Option<PathBuf>)>;
 }
 
@@ -94,6 +95,7 @@ impl LocalTerminal for NoLocalTerminal {
         _cols: u16,
         _rows: u16,
         _shell: Option<String>,
+        _cwd: Option<String>,
     ) -> Result<(Arc<dyn ChannelHandle>, Option<PathBuf>)> {
         Err(Error::Unsupported("当前平台不提供本地终端".into()))
     }

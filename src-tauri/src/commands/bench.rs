@@ -5,6 +5,9 @@ use super::*;
 /// SPIKE-1：是否处于基准模式。
 #[tauri::command]
 pub(crate) async fn bench_mode() -> CmdResult<bool> {
+    if !cfg!(debug_assertions) {
+        return Ok(false);
+    }
     let v = std::env::var("TINYSSH_BENCH")
         .map(|x| x == "1")
         .unwrap_or(false);

@@ -1,90 +1,94 @@
 module.exports = {
-  title: "同一托管标签切换保持运行，保留原进程与普通 SSH",
-  async run({page, ck}) {
+  title:"新会话默认持久，关闭时选择，断开与终止分离",
+  async run({page,ck}) {
     page.setDefaultTimeout(6000);
-    const id = key => page.getByTestId(key);
+    await page.setViewportSize({width:960,height:600});
+    const id = key=>page.getByTestId(key);
     const current = page.locator(".tab-active");
     const sid = () => current.getAttribute("data-sid");
     const info = () => page.evaluate(async () => {
       const sid = document.querySelector(".tab-active").dataset.sid;
-      return (await window.__demoInvoke("list_sessions")).find(x => x.id === sid);
+      return (await window.__demoInvoke("list_sessions")).find(x=>x.id===sid);
     });
-    const wait = keep => page.waitForFunction(expected =>
-      document.querySelector('.tab-active [data-testid=tab-retention]')?.getAttribute("aria-pressed") === String(expected),keep);
-    const toggle = current.getByTestId("tab-retention");
-    const close = () => current.locator(".tab-x").click();
-    const refs = () => page.evaluate(() => window.__demoInvoke("list_persistent_refs"));
+    const refs = () => page.evaluate(()=>window.__demoInvoke("list_persistent_refs"));
     const host = page.locator(".host-card-main").filter({hasText:"prod-1"}).first();
-    await page.setViewportSize({width:960,height:600});
-    await page.evaluate(()=>document.documentElement.style.setProperty("--ui-font-scale","1.25"));
+    const rows = id("host-persistent-session");
+    const button = name=>page.getByRole("button",{name,exact:true}).last();
+    const closed = key=>page.locator('.tab[data-sid="'+key+'"]').waitFor({state:"detached"});
+    const close = ()=>current.locator(".tab-x").click();
     await host.click();
+    await id("tabs-by-host").click();
     const original = await sid();
-    await id("persistent-enable-btn").click();
-    await id("direct-retention-info").waitFor();
-    ck.check("直连明确说明保留原标签", (await id("direct-retention-info").innerText()).includes("原标签"));
-    ck.eq("直连无原地开关",await id("keep-running").count(),0);
-    ck.check("授权前可选择托管新标签",await id("managed-default").isChecked());
-    await id("persistent-name").fill("keep-one");
-    await page.locator(".pi-actions .sc-send-btn").click();
-    await wait(true);
-    const first = await sid();
-    ck.check("显式创建默认保持运行",first!==original && !(await info()).end_on_close);
-    ck.eq("原始直连标签仍在",await page.locator('.tab[data-sid="'+original+'"]').count(),1);
     await id("host-new-session").click();
-    await wait(false);
-    const managed = await info();
-    ck.check("新标签已托管，默认关闭时结束",!!managed.persistent && managed.end_on_close);
-    const count = await page.locator(".tabbar .tab").count();
-    await page.evaluate(sid => {
-      window.keepTerm = window.__t_terms.get(sid);
-      return new Promise(resolve=>window.keepTerm.write("RUNNING-ORIGINAL-PROCESS",resolve));
-    },managed.id);
-    await toggle.click();
-    await wait(true);
-    ck.eq("切换不换标签",await sid(),managed.id);
-    ck.eq("接入身份和代次不变",(await info()).persistent.join("/"),managed.persistent.join("/"));
-    ck.eq("不增建终端",await page.locator(".tabbar .tab").count(),count);
-    ck.check("同一个 xterm 与原内容",await page.evaluate(sid => {
-      const t=window.__t_terms.get(sid);
-      return t===window.keepTerm && Array.from({length:t.buffer.active.length},(_,i)=>
-        t.buffer.active.getLine(i).translateToString()).join("").includes("RUNNING-ORIGINAL-PROCESS");
-    }, managed.id));
-    ck.check("旧代次或过期关闭请求不结束任务",await page.evaluate(async s=>{
+    await id("session-offer").waitFor();
+    const direct = await sid();
+    ck.check("首连提示前未安装或新建持久会话",!(await info()).persistent && !(await refs()).length);
+    ck.check("提示不夺取键盘焦点",!await id("session-offer").evaluate(e=>e.contains(document.activeElement)));
+    await page.evaluate(()=>document.documentElement.style.setProperty("--ui-font-scale","1.25"));
+    ck.check("小窗放大后操作可见",await id("offer-enable").evaluate(e=>{
+      const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+10,r.y+10));
+    }));
+    await id("offer-enable").click();
+    await rows.first().waitFor();
+    await page.waitForFunction(old=>document.querySelector(".tab-active")?.dataset.sid!==old,direct);
+    const first = await info();
+    ck.check("创建新持久终端",first.id!==direct && first.persistent && !first.end_on_close);
+    ck.check("当前普通 SSH 未被迁移或关闭",direct!==original && await page.locator('.tab[data-sid="'+direct+'"]').count()===1);
+    ck.eq("不再显示旧保持开关",await id("tab-retention").count(),0);
+    await id("host-new-session").click();
+    await rows.nth(1).waitFor();
+    await page.waitForFunction(old=>document.querySelector(".tab-active")?.dataset.sid!==old,first.id);
+    const second=await info();
+    ck.check("后续新建独立持久终端",second.persistent[0]!==first.persistent[0] && !second.end_on_close);
+    ck.check("旧代次和过期关闭请求被拒绝",await page.evaluate(async s=>{
       const [remoteId,epoch]=s.persistent;
-      for(const [name,args] of [["set_session_retention",{epoch:"stale",keepRunning:false}],
-        ["terminate_attached_session",{epoch,onlyTemporary:true}]]) {
-        try { await window.__demoInvoke(name,{sid:s.id,remoteId,...args}); return false; } catch {}
+      for(const args of [{epoch:"stale"},{epoch,onlyTemporary:true}]) {
+        try {await window.__demoInvoke("terminate_attached_session",{sid:s.id,remoteId,...args});return false;} catch {}
       }
       return true;
-    },managed));
+    },second));
+    await close();
+    await id("remember-detach").check();
+    await button("取消").click();
+    ck.eq("取消保持当前会话",await sid(),second.id);
+    await close();
+    ck.check("取消不保存偏好",!await id("remember-detach").isChecked());
+    await id("remember-detach").check();
+    await id("end-session").click();
+    await closed(second.id);
+    ck.check("只结束目标", (await refs()).length===1 && (await refs())[0].session_id===first.persistent[0]);
+    await rows.click();
+    await close();
+    await id("remember-detach").check();
+    await button("断开连接").click();
+    await closed(first.id);
+    await rows.getByText("已断开").waitFor();
+    await rows.click({button:"right"});
+    await id("session-menu").getByText("重命名会话").click();
+    await id("session-name").fill("保留的 Codex");
+    await id("session-name").press("Enter");
+    await rows.getByText("保留的 Codex").click();
+    await current.filter({hasText:"保留的 Codex"}).waitFor();
+    const again=await info();
+    ck.check("继续保留远端 ID 和代次",again.id!==first.id && again.persistent.join()===first.persistent.join());
+    await close();
+    await closed(again.id);
+    ck.eq("记住的操作仅断开",(await refs()).length,1);
+    await rows.click();
+    await rows.getByText("已连接").waitFor();
     await id("persistent-enable-btn").click();
-    const button=id("keep-running");
-    await button.waitFor();
-    ck.eq("弹窗同步当前标签",await button.getAttribute("aria-checked"),"true");
-    if(process.env.TINYSSH_UI_SHOTS) await page.screenshot({path:process.env.TINYSSH_UI_SHOTS+"/keep.png"});
-    await id("direct-default").check();
-    ck.check("更改新标签偏好不会修改当前标签",await button.getAttribute("aria-checked")==="true");
-    await id("managed-default").check();
-    ck.check("主机托管偏好可恢复",await page.evaluate(()=>JSON.parse(localStorage.getItem("ui.managedHosts.v1")).includes("h-prod1")));
-    await button.click();
-    await wait(false);
+    ck.check("主机偏好和全局关闭偏好均可更改",await id("persistent-default").isChecked() && await id("auto-detach").isChecked());
+    await id("auto-detach").uncheck();
     await page.keyboard.press("Escape");
-    await close();
-    await page.getByText("取消",{exact:true}).last().click();
-    ck.eq("取消不影响任务",await sid(),managed.id);
-    await close();
-    await page.getByRole("button",{name:"终止远端任务",exact:true}).click();
-    await page.locator('.tab[data-sid="'+managed.id+'"]').waitFor({state:"detached"});
-    ck.check("显式结束只清掉本条记录",!(await refs()).some(x=>x.session_id===managed.persistent[0]) && (await refs()).length===1);
-    await page.locator('.tab[data-sid="'+first+'"]').click();
-    await close();
-    await page.getByRole("button",{name:"分离会话",exact:true}).click();
-    await page.locator('.tab[data-sid="'+first+'"]').waitFor({state:"detached"});
-    await id("host-persistent-session").filter({hasText:"keep-one"}).click();
-    await wait(true);
-    ck.check("保持运行的标签关闭后能接回",await sid()!==first && (await refs()).length===1);
+    await rows.click({button:"right"});
+    await id("session-menu").getByText("结束会话").click();
+    await button("终止远端任务").click();
+    await rows.waitFor({state:"detached"});
+    ck.eq("侧栏终止后记录同步移除",(await refs()).length,0);
+    await host.click({button:"right"});
     await id("host-direct").click();
-    await page.waitForFunction(()=>!document.querySelector('.tab-active [data-testid=tab-retention]'));
-    ck.check("显式普通 SSH 永远绕过托管",!(await info()).persistent);
-  },
+    await page.waitForFunction(old=> !old.includes(document.querySelector(".tab-active")?.dataset.sid),[direct,original]);
+    ck.check("显式新建普通 SSH 不改变默认策略",!(await info()).persistent &&
+      await page.evaluate(()=>JSON.parse(localStorage.getItem("ui.persistentHosts")).includes("h-prod1")));
+  }
 };

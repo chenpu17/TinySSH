@@ -38,46 +38,68 @@ impl Editor {
             sync: supports(SYNC),
         })
     }
-    pub(super) async fn read(&self, path: &str) -> Result<TextSnapshot> {
+    pub(super) async fn bytes(
+        &self,
+        path: &str,
+        limit: usize,
+    ) -> Result<(Vec<u8>, FileAttributes)> {
+        let invalid =
+            || Error::InvalidInput(format!("只支持不超过 {} MiB 的普通文件", limit >> 20));
         let s = &self.s;
         let l = sftp_step(s.lstat(path), io).await?.attrs;
-        let size = l.size.filter(|n| *n <= MAX as u64).ok_or_else(invalid)?;
+        let size = l.size.filter(|n| *n <= limit as u64).ok_or_else(invalid)?;
         if !l.file_type().is_file() {
             return Err(invalid());
         }
         let h = sftp_step(s.open(path, OpenFlags::READ, FileAttributes::empty()), io)
             .await?
             .handle;
-        let same = |m: &FileAttributes| {
-            m.size == l.size
-                && m.permissions == l.permissions
-                && m.uid == l.uid
-                && m.gid == l.gid
-                && m.mtime == l.mtime
-        };
-        if !same(&sftp_step(s.fstat(&h), io).await?.attrs) {
-            return Err(changed());
-        }
-        let mut bytes = Vec::with_capacity(size as usize);
-        // 限制异常短读导致的往返次数，单个请求另有超时。
-        let mut reads = 0;
-        while bytes.len() < size as usize {
-            reads += 1;
-            if reads > 256 {
-                return Err(Error::Io("远端连续短读，已停止读取".into()));
-            }
-            let offset = bytes.len() as u64;
-            let len = (size - offset).min(32768) as u32;
-            let chunk = sftp_step(s.read(&h, offset, len), io).await?.data;
-            if chunk.is_empty() || chunk.len() > len as usize {
+        let read_res = async {
+            let same = |m: &FileAttributes| {
+                m.size == l.size
+                    && m.permissions == l.permissions
+                    && m.uid == l.uid
+                    && m.gid == l.gid
+                    && m.mtime == l.mtime
+            };
+            if !same(&sftp_step(s.fstat(&h), io).await?.attrs) {
                 return Err(changed());
             }
-            bytes.extend(chunk);
+            let mut bytes = Vec::with_capacity(size as usize);
+            // 限制异常短读导致的往返次数，单个请求另有超时。
+            let mut reads = 0;
+            while bytes.len() < size as usize {
+                reads += 1;
+                if reads > 256 + limit / 32768 {
+                    return Err(Error::Io("远端连续短读，已停止读取".into()));
+                }
+                let offset = bytes.len() as u64;
+                let len = (size - offset).min(32768) as u32;
+                let chunk = sftp_step(s.read(&h, offset, len), io).await?.data;
+                if chunk.is_empty() || chunk.len() > len as usize {
+                    return Err(changed());
+                }
+                bytes.extend(chunk);
+            }
+            if !same(&sftp_step(s.fstat(&h), io).await?.attrs) {
+                return Err(changed());
+            }
+            Ok(bytes)
         }
-        if !same(&sftp_step(s.fstat(&h), io).await?.attrs) {
-            return Err(changed());
+        .await;
+        match read_res {
+            Ok(bytes) => {
+                sftp_step(s.close(h), io).await?;
+                Ok((bytes, l))
+            }
+            Err(err) => {
+                let _ = sftp_step(s.close(h), io).await;
+                Err(err)
+            }
         }
-        sftp_step(s.close(h), io).await?;
+    }
+    pub(super) async fn read(&self, path: &str) -> Result<TextSnapshot> {
+        let (bytes, l) = self.bytes(path, MAX).await?;
         if bytes.contains(&0) {
             return Err(invalid());
         }
@@ -136,25 +158,40 @@ impl Editor {
         )
         .await?
         .handle;
+        let mut open_handle = Some(h);
         let mut rename_sent = false;
         let result = async {
-            let info = sftp_step(s.fstat(&h), io).await?.attrs;
-            if info.uid != before.uid
-                || info.gid != before.gid
-                || info.permissions.map(|m| m & 0o7777) != Some(0o600)
             {
-                return Err(changed());
+                let h = open_handle.as_deref().expect("handle open");
+                let info = sftp_step(s.fstat(h), io).await?.attrs;
+                // 仅要求属主一致；辅助组（如 www-data/docker）文件新建暂存会先落主 gid，
+                // 通过下方 fsetstat(uid, gid) 还原属组并在关句柄后由 staged 复核。
+                if info.uid != before.uid || info.permissions.map(|m| m & 0o7777) != Some(0o600) {
+                    return Err(changed());
+                }
+                for (i, chunk) in text.as_bytes().chunks(32768).enumerate() {
+                    sftp_step(s.write(h, (i * 32768) as u64, chunk.to_vec()), io).await?;
+                }
+                let mut attrs = FileAttributes::empty();
+                attrs.permissions = Some(before.mode);
+                if info.gid != before.gid {
+                    attrs.uid = before.uid;
+                    attrs.gid = before.gid;
+                }
+                sftp_step(s.fsetstat(h, attrs), io).await.map_err(|e| {
+                    if info.gid != before.gid {
+                        changed()
+                    } else {
+                        e
+                    }
+                })?;
+                if self.sync {
+                    sftp_step(s.fsync(h), io).await?;
+                }
             }
-            for (i, chunk) in text.as_bytes().chunks(32768).enumerate() {
-                sftp_step(s.write(&h, (i * 32768) as u64, chunk.to_vec()), io).await?;
+            if let Some(h) = open_handle.take() {
+                sftp_step(s.close(h), io).await?;
             }
-            let mut attrs = FileAttributes::empty();
-            attrs.permissions = Some(before.mode);
-            sftp_step(s.fsetstat(&h, attrs), io).await?;
-            if self.sync {
-                sftp_step(s.fsync(&h), io).await?;
-            }
-            sftp_step(s.close(h), io).await?;
             let staged = self.read(&temp).await?;
             if staged.text != text
                 || staged.mode != before.mode
@@ -206,6 +243,9 @@ impl Editor {
         .await;
         // 发起替换后暂存路径可能已被复用，保留原件核对提示，不再按路径清理。
         if let Err(error) = result {
+            if let Some(h) = open_handle.take() {
+                let _ = sftp_step(s.close(h), io).await;
+            }
             if !rename_sent && sftp_step(s.remove(&temp), io).await.is_err() {
                 return Err(Error::Io(format!(
                     "{error}，无法确认远端暂存文件已清理，请检查 {temp}"

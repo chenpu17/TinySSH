@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { IconArrowUp, IconClock, IconFolder, IconTerminal, IconChevronRight } from "../icons";
 import { t } from "../i18n";
+import { useStreamCompletion } from "./useStreamCompletion";
 import { isMacPlatform } from "../actions";
 
 export interface CommandComposerProps {
   inert: boolean;
   sessionId: string;
+  local: boolean;
   drafts: Map<string, string>;
+  appendRef?: React.RefObject<((value:string)=>void)|null>;
   /** null 表示使用桌面剪贴板快捷键，粘贴事件则直接提供文本。 */
   onPasteLive: (text: string | null, start: string | null) => void;
   hostName: string;
@@ -97,8 +100,8 @@ function scoreHistoryItem(cmd: string, query: string): number | null {
 
 export function CommandComposer({
   inert,
-  sessionId,
-  drafts,
+  sessionId, local,
+  drafts, appendRef,
   onPasteLive,
   hostName,
   cwd,
@@ -117,6 +120,7 @@ export function CommandComposer({
     else drafts.delete(sessionId);
     updateDraft(value);
   };
+  const historyDraft = useRef("");
   const [histIdx, setHistIdx] = useState<number>(-1);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -127,6 +131,18 @@ export function CommandComposer({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const liveCaptureRef = useRef<HTMLTextAreaElement | null>(null);
   const composing = useRef<HTMLTextAreaElement | null>(null);
+
+  // 仅写当前会话草稿，不向运行中的 PTY 发送输入。
+  useEffect(() => {
+    if (!appendRef) return;
+    appendRef.current = value => {
+      const old = drafts.get(sessionId) ?? "";
+      setDraft(old + (old && !old.endsWith("\n") ? "\n" : "") + value);
+      setHistIdx(-1);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    };
+    return () => { appendRef.current = null; };
+  }, [appendRef, sessionId, drafts]);
 
   // Deduplicated history (most recent first) for Ctrl+R fuzzy search.
   const uniqueRecentHistory = useMemo(() => {
@@ -140,6 +156,9 @@ export function CommandComposer({
     }
     return out;
   }, [history]);
+
+  const completion = useStreamCompletion(sessionId, local, cwd, connected && !running && !inert && !searchOpen,
+    uniqueRecentHistory, text => { setDraft(text); setHistIdx(-1); });
 
   const searchMatches: FuzzyMatch[] = useMemo(() => {
     const q = searchQuery.trim();
@@ -396,6 +415,7 @@ export function CommandComposer({
           </ul>
         </div>
       )}
+      {completion.view}
       <div className="sc-composer-ctx">
         <span className={"sc-ctx-dot " + (connected ? "ok" : "err")} aria-hidden="true" />
         <span className="sc-ctx-host mono">{hostName}</span>
@@ -424,7 +444,14 @@ export function CommandComposer({
               : t("会话未连接，输入已暂停")
           }
           value={draft}
+          aria-autocomplete="list"
+          aria-activedescendant={completion.active}
+          aria-controls={completion.active ? "stream-completion-list" : undefined}
+          onBlur={completion.dismiss}
+          onPointerDown={completion.dismiss}
+          onCompositionStart={completion.dismiss}
           onChange={(e) => {
+            completion.dismiss();
             setDraft(e.target.value);
             setHistIdx(-1);
             const el = e.currentTarget;
@@ -434,6 +461,7 @@ export function CommandComposer({
           onKeyDown={(e) => {
             e.stopPropagation();
             if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (completion.key(e)) { e.preventDefault(); return; }
             if (e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "r") {
               e.preventDefault();
               setSearchQuery(draft.trim());
@@ -446,6 +474,7 @@ export function CommandComposer({
               return;
             }
             if (e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "c") {
+              if (e.currentTarget.selectionStart !== e.currentTarget.selectionEnd) return;
               e.preventDefault();
               if (draft.length > 0) {
                 setDraft("");
@@ -455,10 +484,11 @@ export function CommandComposer({
               }
               return;
             }
-            if (e.key === "ArrowUp" && !draft.includes("\n") && history.length > 0) {
+            if (e.key === "ArrowUp" && (histIdx >= 0 || !draft.includes("\n")) && history.length > 0) {
               const el = e.currentTarget;
-              if (el.selectionStart === 0 && el.selectionEnd === 0) {
+              if (el.selectionStart === el.selectionEnd && (el.selectionStart === 0 || histIdx >= 0)) {
                 e.preventDefault();
+                if (histIdx < 0) historyDraft.current = draft;
                 const nextIdx = histIdx < 0 ? history.length - 1 : Math.max(0, histIdx - 1);
                 setHistIdx(nextIdx);
                 setDraft(history[nextIdx] ?? "");
@@ -470,7 +500,7 @@ export function CommandComposer({
               const nextIdx = histIdx + 1;
               if (nextIdx >= history.length) {
                 setHistIdx(-1);
-                setDraft("");
+                setDraft(historyDraft.current);
               } else {
                 setHistIdx(nextIdx);
                 setDraft(history[nextIdx] ?? "");

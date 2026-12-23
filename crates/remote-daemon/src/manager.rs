@@ -465,6 +465,21 @@ impl DaemonHandle {
         })
     }
 
+    pub(crate) fn detach_on_drop(
+        &self,
+        session_id: Id128,
+        session_epoch: Id128,
+        attachment_id: Id128,
+    ) {
+        let (reply, _) = oneshot::channel();
+        let _ = self.cmd_tx.send(DaemonCmd::Detach {
+            session_id,
+            session_epoch,
+            attachment_id,
+            reply,
+        });
+    }
+
     pub async fn detach(&self, session_id: Id128, session_epoch: Id128, attachment_id: Id128) {
         let (tx, rx) = oneshot::channel();
         let _ = self.cmd_tx.send(DaemonCmd::Detach {

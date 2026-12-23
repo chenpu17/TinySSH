@@ -60,6 +60,12 @@ module.exports={
     await page.waitForTimeout(1300);
     ck.eq("失败只尝试一次",(await calls("remote_editor")).length,5);
     ck.check("冲突后可定位本机副本",await id("edit-reveal").isVisible());
+    await id("edit-retry").click();
+    await id("edit-retry").waitFor({state:"hidden"});
+    const retried=(await calls("remote_editor")).at(-1);
+    ck.check("仅由用户重试并携带原令牌",retried[2]==="retry" && retried[4]==="edit");
+    await id("edit-status").getByText(/回写已暂停/).waitFor();
+    ck.check("重试仍有冲突时不覆盖",await id("edit-reveal").isVisible());
     await id("edit-stop").click();
     await id("edit-status").waitFor({state:"detached"});
     await page.locator(".toast").filter({hasText:"未同步的副本"}).getByTestId("toast-action").click();

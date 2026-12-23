@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { orderedInput } from "../src/adapter/ordered-input.ts";
+
+const input = orderedInput(() => Error("cancelled"));
+const calls = [];
+const gates = [];
+function send(keys, sid="a", pane=undefined) {
+  return input.send(sid, pane, keys, chunk => {
+    calls.push([sid, pane, chunk]);
+    const gate = Promise.withResolvers();
+    gates.push(gate);
+    return gate.promise;
+  });
+}
+const first = send("a");
+const next = [send("中"), send("文"), send("\r"), send("\x1b[A")];
+const other = [send("x","b"), send("y","a",0)];
+assert.deepEqual(calls, [["a",undefined,"a"],["b",undefined,"x"],["a",0,"y"]]);
+gates.splice(0).forEach(g => g.resolve());
+await first;
+await Promise.all(other);
+for (const chunk of ["中文", "\r", "\x1b[A"]) {
+  assert.equal(gates.length, 1);
+  assert.equal(calls.at(-1)[2], chunk);
+  gates.shift().resolve();
+  await Promise.resolve();
+}
+await Promise.all(next);
+const pending = send("start");
+const tail = [send("stop"), send("\r")];
+input.discard("a");
+await Promise.all(tail.map(p=>assert.rejects(p,/cancelled/)));
+const fresh = send("fresh");
+assert.equal(calls.at(-1)[2],"fresh");
+gates.shift().resolve();
+await pending;
+const queued = send("queued");
+assert.equal(gates.length, 1);
+gates.shift().resolve();
+await fresh;
+assert.equal(calls.at(-1)[2],"queued");
+gates.shift().resolve();
+await queued;
+const sibling = send("sibling","a",1);
+const oldPane = send("old","a",0);
+input.discard("a",0);
+const newPane = send("again","a",0);
+assert.equal(calls.at(-1)[2],"again");
+gates.splice(1,1)[0].reject(Error("old error"));
+await assert.rejects(oldPane,/old error/);
+const more = send("more","a",0);
+assert.equal(gates.length,2);
+gates.splice(0).forEach(g=>g.resolve());
+await Promise.all([sibling,newPane]);
+assert.equal(calls.at(-1)[2],"more");
+gates.shift().resolve();
+await more;
+const rejected = [send("new"), send("after"), send("\r")];
+gates.shift().reject(Error("input_unconfirmed"));
+await Promise.all(rejected.map(p => assert.rejects(p,/input_unconfirmed/)));
+assert.equal(calls.at(-1)[2],"new");
+const active = send("1");
+const excess = [send("2"),send("x".repeat(1024*1024)),send("\r")];
+await Promise.all(excess.map(p=>assert.rejects(p,/cancelled/)));
+gates.shift().resolve();
+await active;
+assert.equal(calls.at(-1)[2],"1");
+const failLater = [send("3"),send("4"),send("\r")];
+gates.shift().resolve();
+await failLater[0];
+gates.shift().reject(Error("late"));
+await Promise.all(failLater.slice(1).map(p=>assert.rejects(p,/late/)));
+assert.equal(calls.at(-1)[2],"4");
+console.log("✓ 终端输入顺序、独立通道、控制键、断线、上限和失败后不重发");

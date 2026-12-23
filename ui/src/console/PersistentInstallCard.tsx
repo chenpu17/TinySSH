@@ -29,13 +29,11 @@ export interface PersistentInstallCardProps {
   onPickBundleDir?: () => void;
   busy?: boolean;
   target?: SessionInfo;
-  managed: boolean;
-  retentionBusy: boolean;
-  onRetention: (target: SessionInfo, keep: boolean) => void;
-  onManage: (enabled: boolean) => void;
+  autoDetach: boolean;
+  setAutoDetach: (on: boolean) => void;
   promptState?: PromptState;
   onLaunch: (target: SessionInfo, tool: AlertTool) => void;
-  onAuthorize: (name: string, manageNew: boolean, tool?: AlertTool) => void;
+  onAuthorize: (name: string, tool?: AlertTool) => void;
   hostId: string;
   preferPersistent: boolean;
   setPreferred: (checked: boolean) => void;
@@ -64,7 +62,7 @@ export function PersistentInstallCard({
   onBundleDirChange,
   onPickBundleDir,
   busy = false,
-  target, promptState, onLaunch, managed, retentionBusy, onRetention, onManage, onAuthorize, hostId, preferPersistent, setPreferred, sessions, onAttach, onTerminate,
+  target, promptState, onLaunch, autoDetach, setAutoDetach, onAuthorize, hostId, preferPersistent, setPreferred, sessions, onAttach, onTerminate,
   onDecline, activeSid, onDetach,
 }: PersistentInstallCardProps) {
   const ref = useRef<HTMLDivElement>(null);
@@ -75,7 +73,6 @@ export function PersistentInstallCard({
   const canLaunch = target?.state === "Connected" && activeSid === target.id && !target.persistent_read_only && promptState === "ready";
   const alertHint = t("仅本次启动启用状态提醒，不改配置文件。请在工具内核对信任提示。");
   const [name, setName] = useState("");
-  const [manageOnInstall, setManageOnInstall] = useState(true);
   const [revision, setRevision] = useState(0);
   const [usage, setUsage] = useState<DaemonUsage | null | undefined>();
   const targetSid = target?.id;
@@ -129,16 +126,7 @@ export function PersistentInstallCard({
           <bdi className="dim mono" title={hostName}>{hostName}</bdi>
         </div>
         <div className="pi-body">
-          {target?.persistent ? <div className="pi-retention">
-            <div><strong>{t("当前标签")}</strong>
-              <small>{target.end_on_close ? t("关闭时结束，意外断网仍可接回") : t("关闭标签或退出后，远端任务继续运行")}</small>
-            </div>
-            <button type="button" className="ghost" role="switch" aria-checked={!target.end_on_close}
-              data-testid="keep-running" disabled={busy || retentionBusy || target.state !== "Connected" || target.persistent_read_only}
-              onClick={()=>onRetention(target,!!target.end_on_close)}>
-              {t("保持运行")}<span aria-hidden="true" />
-            </button>
-          </div> : <p className="pi-note" data-testid="direct-retention-info">
+          {!target?.persistent && <p className="pi-note" data-testid="direct-retention-info">
             {t("当前是普通 SSH。新建会话不会接管这里正在运行的程序，请保留原标签。")}
           </p>}
           {target?.persistent && <div className="pi-agent" data-testid="persistent-launch">
@@ -155,20 +143,16 @@ export function PersistentInstallCard({
               </>}
           </div>}
           {legacy && !target?.persistent && <p className="pi-note">{t("带提醒启动需要新版助手，请在任务结束后更新并重启助手")}</p>}
-          {installed && <div className="pi-policy" role="radiogroup" aria-label={t("新标签默认方式")}>
-            <span>{t("新标签默认方式")}</span>
-            <div>
-              <label><input type="radio" name="new-tab-policy" data-testid="direct-default" disabled={busy}
-                checked={!preferPersistent && !managed} onChange={()=>{setPreferred(false);onManage(false);}}/>
-                <span>{t("普通 SSH")}</span></label>
-              <label title={t("关闭时结束，随时可开启「保持运行」")}><input type="radio" name="new-tab-policy" data-testid="managed-default" disabled={busy}
-                checked={!preferPersistent && managed} onChange={()=>{setPreferred(false);onManage(true);}}/>
-                <span>{t("托管 · 关闭时结束")}</span></label>
-              <label><input type="radio" name="new-tab-policy" data-testid="persistent-default" disabled={busy}
-                checked={preferPersistent} onChange={()=>setPreferred(true)}/>
-                <span>{t("保持运行")}</span></label>
-            </div>
-          </div>}
+          {installed && !hostId.startsWith("quick-") && <label className="pi-default">
+            <input type="checkbox" data-testid="persistent-default" disabled={busy} checked={preferPersistent}
+              onChange={e => setPreferred(e.target.checked)} />
+            {t("此主机的新会话默认保持运行")}
+          </label>}
+          {installed && <label className="pi-default">
+            <input type="checkbox" data-testid="auto-detach" disabled={busy} checked={autoDetach}
+              onChange={e => setAutoDetach(e.target.checked)} />
+            {t("所有主机关闭持久标签时直接断开")}
+          </label>}
           {installed && <div className="pi-version" data-testid="helper-version">
             <div title={targetArch}>{t("已安装助手")} <bdi className="mono">{installedVersion ? "v" + installedVersion : t("版本未知")}</bdi></div>
             {!loading && <div className="pi-runtime" data-testid="helper-runtime">
@@ -220,9 +204,9 @@ export function PersistentInstallCard({
                     <div className="pi-row-actions">
                       {local?.persistent_read_only && <small>{t("只读")}</small>}
                       <button type="button" className="ghost pi-attach" disabled={busy || loading} data-testid="persistent-attach"
-                        onClick={() => onAttach(row, local)}>{current ? t("当前会话") : local ? t("切换到标签") : t("接回")}</button>
-                      {local && <button type="button" className="ghost icon-btn" title={t("分离会话")}
-                        aria-label={t("分离会话")} disabled={busy || loading} data-testid="persistent-detach"
+                        onClick={() => onAttach(row, local)}>{current ? t("当前会话") : local ? t("切换到标签") : t("继续")}</button>
+                      {local && <button type="button" className="ghost icon-btn" title={t("断开连接")}
+                        aria-label={t("断开连接")} disabled={busy || loading} data-testid="persistent-detach"
                         onClick={() => onDetach(local)}><IconDetach size={16} /></button>}
                       {local && !local.persistent_read_only && <button className="ghost icon-btn pi-stop" title={t("终止远端任务")}
                         aria-label={t("终止远端任务")} disabled={busy || loading} data-testid="persistent-terminate"
@@ -231,7 +215,7 @@ export function PersistentInstallCard({
                   </div>;
                 })}
             </div>
-            {remote?.length && !failure ? <p className="pi-note">{t("分离后任务继续运行，终止将结束远端任务。")}</p> : null}
+            {remote?.length && !failure ? <p className="pi-note">{t("断开后任务继续运行，结束会话将停止远端任务。")}</p> : null}
           </> : <>
           <p className="pi-desc">
             {t("将在远端用户私有目录部署轻量助手 tinyssh-sessiond，断网或合盖后远端任务与 Claude Code / Codex 会话持续存活。")}
@@ -291,11 +275,7 @@ export function PersistentInstallCard({
               )}
             </div>
           )}
-          {!installed && <label className="pi-default">
-            <input type="checkbox" data-testid="managed-default" disabled={busy} checked={manageOnInstall}
-              onChange={e=>setManageOnInstall(e.target.checked)}/>
-            {t("新标签交给助手托管，随时可开启「保持运行」")}
-          </label>}
+          {!installed && !hostId.startsWith("quick-") && <p className="pi-note">{t("启用后，此主机的新会话默认保持运行。")}</p>}
           {statusMessage && (
             <div className="pi-status mono" data-testid="persistent-install-status">
               {statusMessage}
@@ -304,7 +284,7 @@ export function PersistentInstallCard({
         </div>
         <div className="pi-new">
           <label className="pi-create">
-            {t("新建持久会话")}
+            {t("新建会话")}
             <input value={name} disabled={busy} placeholder={hostName} maxLength={64} data-testid="persistent-name"
               onChange={e => setName(e.currentTarget.value)} />
           </label>
@@ -326,13 +306,13 @@ export function PersistentInstallCard({
             type="button"
             className="sc-send-btn"
             disabled={busy || !canProceed}
-            onClick={() => onAuthorize(name.trim() || hostName, installed ? managed : manageOnInstall, legacy ? undefined : tool || undefined)}
+            onClick={() => onAuthorize(name.trim() || hostName, legacy ? undefined : tool || undefined)}
           >
             {busy
               ? (statusMessage || t("正在校验并启用…"))
               : installed
-                ? t("新建持久会话")
-                : t("授权安装并新建")}
+                ? t("新建会话")
+                : t("安装并启用")}
           </button>
         </div>
       </div>

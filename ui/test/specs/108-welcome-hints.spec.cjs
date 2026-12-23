@@ -113,13 +113,19 @@ module.exports = {
     ck.check("卡片完整落在可视区内（品牌标与提示行都可见）",
       g.mark.top >= 0 && g.hints?.bottom <= g.vh, J({ mark: g.mark, hints: g.hints, vh: g.vh }));
 
-    // ── B. 触屏平台：键盘提示没有意义，整行收起；主行动钮不受影响 ──
+    // ── B. 触屏平台：收起键盘提示和只在桌面可用的本地配置导入 ──
     await page.evaluate(() => { document.documentElement.dataset.platform = "android"; });
-    await page.waitForTimeout(300);
+    // data-platform 变化本身不触发渲染。开合一次主机栏让组件按移动平台更新。
+    await page.getByTestId("rail-hosts").click();
+    await page.getByTestId("rail-hosts").click();
     const m = await welcomeGeo(page);
     ck.check("触屏平台：启动提示整行收起", m.hintsDisplay === "none" && (m.hints?.height ?? 0) === 0, J({ display: m.hintsDisplay, h: m.hints?.height }));
-    ck.check("触屏平台：卡片比桌面再矮至少 25px，四枚主行动钮仍在",
-      m.box.height <= g.box.height - 25 && m.actions.length === 4, J({ desktop: g.box.height, touch: m.box.height }));
+    ck.check("触屏平台：卡片缩短，隐藏桌面配置导入，保留其余操作",
+      m.box.height <= g.box.height - 25 && m.actions.length === 3 &&
+      m.actions.every(a => g.actions.some(b => b.text === a.text)) &&
+      await page.getByTestId("welcome-import-btn").count() === 0 &&
+      await page.locator('.hostbar [title*="ssh/config"]').count() === 0,
+      J({ desktop: g.box.height, touch: m.box.height, actions: m.actions }));
     await page.evaluate(() => { delete document.documentElement.dataset.platform; });
     await page.waitForTimeout(300);
 

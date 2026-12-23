@@ -33,9 +33,10 @@ const openPanel = async (browser, BASE, c, errors, pages) => {
     else localStorage.removeItem("ui.assistBall");
   }, c);
   await p.goto(BASE, { waitUntil: "domcontentloaded" });
+  // 先等桌面 demo 完成初始化，再模拟移动布局，避免平台标记被启动过程覆盖。
+  await p.waitForSelector('.host-card[data-host-id="local"]');
   if (!c.desktop) await p.evaluate(() => { document.documentElement.dataset.platform = "android"; });
-  await p.waitForSelector('.host-card:has(.host-name:text-is("本机"))');
-  const card = await p.$('.host-card:has(.host-name:text-is("本机"))');
+  const card = await p.$('.host-card[data-host-id="local"]');
   await card.hover();
   await p.waitForTimeout(200);
   await (await card.$('.host-connect-btn')).click();

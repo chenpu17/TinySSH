@@ -60,6 +60,9 @@ export function useForegroundAgents(sessions: SessionInfo[], commands: ActiveAge
         pending = false;
       };
       const wake = () => {
+        if (disposed || !supported) return;
+        // 在途查询可能仍返回旧阶段，合并为一次尾随查询，不被常规 8s 定时器覆盖。
+        if (busy) { pending = true; return; }
         window.clearTimeout(timer);
         timer = window.setTimeout(read, Math.max(0, nextRead - performance.now()));
       };

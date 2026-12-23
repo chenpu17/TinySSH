@@ -12,8 +12,8 @@
 // 标签条碍事」：移动端专注态标签条与工具栏默认不渲染，只有助力球面板的「标签与
 // 工具栏」能叫回来——桌面专注模式不受影响。
 const connectLocal = async (page) => {
-  await page.waitForSelector('.host-card:has(.host-name:text-is("本机"))');
-  const card = page.locator('.host-card:has(.host-name:text-is("本机"))');
+  await page.waitForSelector('.host-card[data-host-id="local"]');
+  const card = page.locator('.host-card[data-host-id="local"]');
   await card.hover();
   await page.waitForTimeout(200);
   await card.locator('button[title^="连接"]').click();
@@ -862,8 +862,8 @@ module.exports = {
       }, cfg);
       await p.goto(BASE, { waitUntil: "domcontentloaded" });
       await p.evaluate(() => { document.documentElement.dataset.platform = "android"; });
-      await p.waitForSelector('.host-card:has(.host-name:text-is("本机"))');
-      const localCard = p.locator('.host-card:has(.host-name:text-is("本机"))');
+      await p.waitForSelector('.host-card[data-host-id="local"]');
+      const localCard = p.locator('.host-card[data-host-id="local"]');
       await localCard.hover();
       await p.waitForTimeout(200);
       await localCard.locator('.host-connect-btn').click();

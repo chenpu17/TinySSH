@@ -6,7 +6,7 @@ const { resolveBrowser } = require("./browser.cjs");
 const fs = require("fs");
 
 const BASE = process.env.TINYSSH_UI_BASE || "http://localhost:5183";
-const OUT = "D:/workspace/tiny-ssh/.ux-shots/review";
+const OUT = process.env.SHOT_DIR || require("node:path").resolve(__dirname, "../../.ux-shots/review");
 fs.mkdirSync(OUT, { recursive: true });
 
 const results = [];

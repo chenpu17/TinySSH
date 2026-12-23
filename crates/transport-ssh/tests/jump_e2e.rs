@@ -41,7 +41,7 @@ async fn jump_chain_self_hop_connects_and_gate_order() {
         port,
         username: username.clone(),
         auth_type: session_api::AuthType::Password,
-        secret: secret.clone(),
+        secret: secret.clone().into(),
         host_key_check: Some(counting_gate("target", order.clone())),
         kb_prompt_check: None,
         hops: vec![transport_ssh::JumpHop {
@@ -49,7 +49,7 @@ async fn jump_chain_self_hop_connects_and_gate_order() {
             port,
             username,
             auth_type: session_api::AuthType::Password,
-            secret,
+            secret: secret.into(),
             host_key_check: Some(counting_gate("hop", order.clone())),
             kb_prompt_check: None,
             label: "第1跳(self)".into(),
@@ -106,7 +106,7 @@ async fn jump_auth_failure_attributed_to_hop() {
         port,
         username: username.clone(),
         auth_type: session_api::AuthType::Password,
-        secret,
+        secret: secret.into(),
         host_key_check: None, // 测试：全接受（TOFU 归因由上一用例覆盖）
         kb_prompt_check: None,
         hops: vec![transport_ssh::JumpHop {
@@ -114,7 +114,7 @@ async fn jump_auth_failure_attributed_to_hop() {
             port,
             username,
             auth_type: session_api::AuthType::Password,
-            secret: "definitely-wrong-password".into(),
+            secret: "definitely-wrong-password".to_owned().into(),
             host_key_check: None,
             kb_prompt_check: None,
             label: "第1跳(bad)".into(),

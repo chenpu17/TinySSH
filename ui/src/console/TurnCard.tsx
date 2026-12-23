@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type { BlockInfo } from "../adapter/wire";
 import { IconCopy, IconClipboard, IconRotateCcw, IconSearch, IconChevronRight } from "../icons";
-import { t } from "../i18n";
+import { localeNow, t } from "../i18n";
 import { renderAnsiOutput } from "./ansiRender";
 import { foldOutputLines, formatTurnDuration, isTurnRunning } from "./types";
 
@@ -9,6 +9,7 @@ export interface TurnCardProps {
   block: BlockInfo;
   index: number;
   cwd: string | null;
+  onSwitchClassic?: () => void;
   onCopyCommand: (cmd: string) => void;
   onCopyOutput: (out: string) => void;
   onRerun: (cmd: string) => void;
@@ -16,10 +17,17 @@ export interface TurnCardProps {
   onOpenPath?: (path: string) => void;
 }
 
+const AnsiOutput = memo(function AnsiOutput({
+  text, onOpenUrl, onOpenPath,
+}: Pick<TurnCardProps, "onOpenUrl" | "onOpenPath"> & { text: string; locale: string }) {
+  return renderAnsiOutput(text, onOpenUrl, onOpenPath);
+});
+
 export function TurnCard({
   block,
   index,
   cwd,
+  onSwitchClassic,
   onCopyCommand,
   onCopyOutput,
   onRerun,
@@ -65,6 +73,9 @@ export function TurnCard({
         ? `✗ ${block.exit_code}${duration ? ` · ${duration}` : ""}`
         : duration ?? t("已结束");
 
+  const output = (text: string) => (
+    <AnsiOutput text={text} locale={localeNow()} onOpenUrl={onOpenUrl} onOpenPath={onOpenPath} />
+  );
   const hasOutput = block.output.trim().length > 0;
 
   return (
@@ -151,17 +162,20 @@ export function TurnCard({
           {block.output_truncated && (
             <div className="sc-trunc-note">
               {t("完整输出超出 8 KB 摘要上限，已保留末尾关键输出")}
+              {onSwitchClassic && <button type="button" className="ghost" onClick={onSwitchClassic}>
+                {t("在经典终端查看回滚记录")}
+              </button>}
             </div>
           )}
           {filteredLines !== null ? (
             <pre className="sc-pre">
               {filteredLines.length > 0
-                ? renderAnsiOutput(filteredLines.join("\n"), onOpenUrl, onOpenPath)
+                ? output(filteredLines.join("\n"))
                 : t("无匹配行")}
             </pre>
           ) : folded.folded && !expanded ? (
             <>
-              <pre className="sc-pre">{renderAnsiOutput(folded.headLines.join("\n"), onOpenUrl, onOpenPath)}</pre>
+              <pre className="sc-pre">{output(folded.headLines.join("\n"))}</pre>
               <button
                 type="button"
                 className="ghost sc-fold-bar"
@@ -171,11 +185,11 @@ export function TurnCard({
               >
                 {t("… 省略中间 {0} 行 · 展开全部 {1} 行", folded.omitted, folded.totalLines)}
               </button>
-              <pre className="sc-pre">{renderAnsiOutput(folded.tailLines.join("\n"), onOpenUrl, onOpenPath)}</pre>
+              <pre className="sc-pre">{output(folded.tailLines.join("\n"))}</pre>
             </>
           ) : (
             <>
-              <pre className="sc-pre">{renderAnsiOutput(richOutput, onOpenUrl, onOpenPath)}</pre>
+              <pre className="sc-pre">{output(richOutput)}</pre>
               {folded.folded && expanded && (
                 <button
                   type="button"
@@ -193,11 +207,11 @@ export function TurnCard({
         <div className="sc-turn-empty dim" data-testid="stream-turn-running-empty">
           {t("命令执行中，等待输出…")}
         </div>
-      ) : (
+      ) : block.interactive_screen || block.exit_code !== 0 ? (
         <div className="sc-turn-empty dim">
           {block.interactive_screen ? t("全屏交互已结束") : t("无文本输出")}
         </div>
-      )}
+      ) : null}
     </article>
   );
 }

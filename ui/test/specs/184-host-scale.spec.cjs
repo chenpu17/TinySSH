@@ -30,7 +30,16 @@ module.exports = {
     await id("tabs-by-host").click();
     const visible=()=>tabs.evaluateAll(nodes=>nodes.map(n=>n.dataset.sid).sort().join(","));
     ck.eq("按主机显示全部同机标签",await visible(),created[0].sort().join(","));
+    ck.eq("百台主机下直接列出已有的普通会话",await id("host-terminal").count(),30);
+    const last = created[0].at(-1);
+    await page.locator('.host-terminal[data-sid="'+last+'"]').click();
+    await page.locator('.tab-active[data-sid="'+last+'"]').waitFor();
+    ck.eq("侧栏点击末行不新建会话",(await page.evaluate(()=>window.__demoInvoke("list_sessions"))).length,30);
     await tabs.nth(1).click();
+    ck.check("顶部切换同步定位组内高亮行", await page.locator(".host-terminal[aria-current=true]").evaluate(el=>{
+      const r=el.getBoundingClientRect(),box=el.parentElement.getBoundingClientRect();
+      return r.top>=box.top-1 && r.bottom<=box.bottom+1 && el.scrollWidth<=el.clientWidth+1;
+    }));
     const active=await current();
     await id("host-fold-all").click();
     await query.fill("region-shared");

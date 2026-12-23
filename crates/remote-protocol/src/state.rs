@@ -722,6 +722,16 @@ impl InputPipelineWindow {
         Ok(id)
     }
 
+    /// 仅用于对端在写入账本前明确拒绝的尾帧。未知结果和部分写入禁止回退。
+    pub fn cancel_unsent(&mut self, id: u64) {
+        if self.inflight.back().is_some_and(|(x, _)| *x == id) && self.next_input_id == id + 1 {
+            if let Some((_, bytes)) = self.inflight.pop_back() {
+                self.inflight_bytes -= bytes;
+                self.next_input_id = id;
+            }
+        }
+    }
+
     pub fn on_result(&mut self, res: &InputResult) {
         let id = res.input_id.value();
         if let Some(pos) = self.inflight.iter().position(|(x, _)| *x == id) {
@@ -849,4 +859,16 @@ impl OpLedger {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+}
+
+#[test]
+fn rejected_before_ledger_restores_single_slot_and_sequence() {
+    let mut w = InputPipelineWindow::new(1, 32);
+    let id = w.reserve(10).unwrap();
+    assert!(w.reserve(10).is_err());
+    w.cancel_unsent(id + 1);
+    assert_eq!(w.inflight_bytes(), 10);
+    w.cancel_unsent(id);
+    assert_eq!(w.inflight_bytes(), 0);
+    assert_eq!(w.reserve(32).unwrap(), id);
 }

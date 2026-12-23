@@ -27,7 +27,8 @@ module.exports = {
       window.__t_terms.get("s-demo-0001").input("private-fixture", true);
       window.__t_terms.get("s-demo-0001").input("\r", true);
     });
-    await page.waitForFunction(() => window.pendingInput.length === 2);
+    await page.waitForFunction(() => window.pendingInput.length > 0);
+    ck.eq("正文尚未确认时回车排队", await page.evaluate(() => window.pendingInput.length), 1);
     const other = page.locator('.tab[data-sid]:not([data-sid="s-demo-0001"])').first();
     const otherId = await other.getAttribute("data-sid");
     await other.click();
@@ -46,6 +47,6 @@ module.exports = {
     ck.check("提醒标明原主机和执行风险", text.includes("prod-1") && text.includes("远端可能已执行"));
     ck.check("提示不显示按键和原始错误", !text.includes("fixture"));
     ck.check("迟到结果不切换当前会话", before === otherId && s.target === otherId);
-    ck.check("不重发也不改投其他会话", s.sent.length === 2 && s.sent.every(id => id === "s-demo-0001"));
+    ck.check("正文失败后不发送排队的回车、不重发也不改投其他会话", s.sent.length === 1 && s.sent.every(id => id === "s-demo-0001"));
   },
 };

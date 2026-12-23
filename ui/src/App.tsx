@@ -1,6 +1,11 @@
+import {AgentDesk, type DeskState, type Task} from "./console/AgentDesk";
+import type {ResultItem} from "./console/agent-results";
+import { AgentPreview, type PreviewTarget } from "./console/AgentPreview";
+import { loopback, resolveFile } from "./console/preview-links";
+import { pendingScenes, RestorePrompt, type RestoreChoice } from "./components/restore-prompt";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import {
-  invoke, MkChannel, inTauri, listen, demoAgeOutput, APP_READY_EVENT,
+  invoke, discardInput, MkChannel, inTauri, listen, demoAgeOutput, APP_READY_EVENT,
 } from "./adapter/bridge";
 import { errMsg, isViewConflict, parseWireError } from "./adapter/errors";
 import { MetricsBar } from "./metrics";
@@ -29,12 +34,13 @@ import { installWheelBatch, displayIntervalMs } from "./terminal/wheel-batch";
 import { loadUiFontScale, storeUiFontScale, type UiFontScale } from "./ui-scale";
 import { readActiveSid, persistActiveSid } from "./active-sid";
 import { loadUiDensity, storeUiDensity, type UiDensity } from "./ui-density";
-import { isScrollbackFull, scrollBelow } from "./terminal/scrollback";
+import { installMacPixelScroll, isScrollbackFull, scrollBelow, syncTrimmedScrollback } from "./terminal/scrollback";
 import { isMobilePlatform, markHardwareKeyboard, useHardwareKeyboard } from "./platform";
 import { pageEdgeBg } from "./edge-bg";
 import { useLongPress, swallowClickOnce } from "./touch";
 import { cellAtPoint, wordAt, applyRangeSelection, forgetLinkHoverCell, type CellPos } from "./terminal/touch-select";
 import { patchXtermImeGate } from "./terminal/xterm-ime-gate";
+import { getXtermCellSize } from "./terminal/xterm-internals";
 import {
   MAIN_KEY, defaultLayout, layoutRects, syncLayout, moveTile, resizeAt, equalizeAt, nodeAt, minExtent, dropZone,
   type PaneNode, type PaneTile, type PaneDivider, type DropZone,
@@ -95,7 +101,7 @@ import { isMonitorPaused, setMonitorPaused as setStoreMonitorPaused, setMonEnabl
 import {
   IconSliders, IconPlus, IconX, IconChevronUp, IconChevronDown,
   IconDownload, IconFolder, IconMaximize, IconMinimize,
-  IconServer, IconBlocks, IconGauge, IconPersistent,
+  IconServer, IconBlocks, IconGauge,
   IconCommand, IconLink, IconRoute, IconPalette,
 } from "./icons";
 
@@ -123,7 +129,7 @@ import { LigaturesAddon } from "@xterm/addon-ligatures";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { ImageAddon } from "@xterm/addon-image";
-import { matchPaths, pathLinkProvider } from "./term-links";
+import { directPreview, matchPaths, oscFile, pathLinkProvider, type PathHit } from "./term-links";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { DragDropEvent } from "@tauri-apps/api/webview";
 import "@xterm/xterm/css/xterm.css";
@@ -134,7 +140,7 @@ import {
   ChromePalette, ctrlCharOf, dateLocale, exitText,
   FONT_DEFAULT, FONT_MAX, FONT_MIN, friendlyError, inputBlockedState,
   PALETTES, PALETTE_DEFAULT, pathBasename,
-  runBench, searchOptions, SETTING_AUTO_LOCAL, SETTING_FONT, SETTING_FONT_LEGACY, SETTING_LOCAL_SHELL, SETTING_PALETTE,
+  runBench, searchOptions, startupModeOf, type StartupMode, SETTING_AUTO_LOCAL, SETTING_FONT, SETTING_FONT_LEGACY, SETTING_LOCAL_SHELL, SETTING_PALETTE,
   SETTING_TERM_CURSOR_BLINK, SETTING_TERM_CURSOR_STYLE, SETTING_TERM_FONT_FAMILY,
   SETTING_TERM_LETTER_SPACING, SETTING_TERM_LIGATURES, SETTING_TERM_LINE_HEIGHT,
   SETTING_TERM_SCROLLBACK, SETTING_TERM_WHEEL_RATE,
@@ -147,7 +153,7 @@ import {
   TERM_WHEEL_RATE_DEFAULT, parseTermScrollback, parseTermWheelRate,
   type Appearance, type SettingsCat, type SplitDir, type SplitGroup, type SplitPanes, type TermCursorStyle, type TermWheelRate,
 } from "./app-data";
-import { joinPath, parentPath } from "./path-utils";
+import { joinPath, parentPath, trimPathEnd } from "./path-utils";
 import {
   buildWorkspaceTabs, legacySessionsOf, legacyTabs, sanitizeWorkspaceTabs,
   type ArchiveInput, type ArchivePanelInput, type ArchiveTabInput,
@@ -168,6 +174,7 @@ import { SettingsPanel } from "./components/settings-panel";
 import { ConfirmDialogs, type ConfirmState } from "./components/confirm-dialogs";
 import { BlocksPanel } from "./components/blocks-panel";
 import { Welcome } from "./components/welcome";
+import { SessionMenu, type SessionMenuTarget } from "./components/session-menu";
 import { CtxMenus } from "./components/ctx-menus";
 import { ConnDetail } from "./components/conn-detail";
 import { Hostbar } from "./components/hostbar";
@@ -176,9 +183,11 @@ import { noticeText, resumeOrder, sessionSummary, useSessionHistory } from "./wo
 import { AgentActivity, agentPhase, phaseText as agentPhaseText } from "./components/agent-activity";
 import { SessionSymbol } from "./components/session-symbol";
 import { HostStart } from "./components/host-start";
+import { HostTerminals } from "./components/host-terminals";
 import { HostPersistent } from "./components/host-persistent";
 import { resumeStatus } from "./console/resume";
-import { useSessionRetention, temporary } from "./workspace/useSessionRetention";
+import { SessionOfferBar } from "./components/session-offer";
+import { useSessionRetention, type SessionOffer } from "./workspace/useSessionRetention";
 import { localForRemote, remoteKey } from "./workspace/persistent";
 import { HostSymbol } from "./components/host-symbol";
 import { ToolHint } from "./components/tool-hint";
@@ -291,10 +300,20 @@ export default function App() {
   const tmuxProbedRef = useRef<Set<string>>(new Set());    // 每会话只静默探测一次
   const tmuxPrefsRef = useRef<TmuxPrefs>({ auto: new Set(), declined: {} });
   const [sid, setSid] = useState<string | null>(null);
-  const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [hosts, setHosts] = useState<Host[]>([]);
+  const [locale, setLocaleState] = useState<Locale>(localeNow);
+  useLayoutEffect(() => {
+    document.documentElement.lang = locale === "en" ? "en" : "zh-CN";
+  }, [locale]);
+  const [rawSessions, setSessions] = useState<SessionInfo[]>([]);
+  const [rawHosts, setHosts] = useState<Host[]>([]);
+  // Only the built-in host has a translated display name. Preserve user aliases and snapshot timing.
+  const localName = t("本机");
+  const sessions = useMemo(() => carrySessionsSnapAt(rawSessions, rawSessions.map(s =>
+    s.host_id === "local" ? { ...s, host_name: localName } : s)), [rawSessions, localName]);
+  const hosts = useMemo(() => rawHosts.map(h =>
+    h.id === "local" ? { ...h, name: localName } : h), [rawHosts, localName]);
   const current = sessions.find((x) => x.id === sid);
-  const { history: sessionHistory, rename: renameHistory, activeAgents: commandAgents, notices, completed, armProjectHooks, signalAgent, toggleHooks, hookNotice, beginCommand, endCommand, forget: forgetHistory } = useSessionHistory(current);
+  const { history: sessionHistory, rename: renameHistory, renameRemote, activeAgents: commandAgents, notices, completed, armProjectHooks, signalAgent, toggleHooks, hookNotice, beginCommand, endCommand, forget: forgetHistory } = useSessionHistory(current);
   const {activeAgents, remoteAgents, prompts, refreshAgents} = useForegroundAgents(sessions, commandAgents);
   const sessionOnline = !current || current.state === "Connected" || current.state === "Reconfirming";
   const sessionsRef = useRef<SessionInfo[]>([]);
@@ -310,7 +329,9 @@ export default function App() {
   }, [sessions, retries, manualRetries]);
   // 事件应用：会话状态即时更新（免 3s 轮询盲窗）+ 重连计数推进；
   // 终态（Reconfirming/Disconnected/Connected/Closed）清除本会话在途计数
+  const remoteEnded = useRef<(s: SessionInfo) => void>(()=>{});
   const applyStateEvent = useCallback((ev: SessionStateEvent) => {
+    if (ev.state !== "Connected") discardInput(ev.session_id);
     if (ev.state !== "Connected" && ev.state !== "Degraded") {
       endCommand(ev.session_id);
       const term = termsRef.current.get(ev.session_id)?.term;
@@ -354,6 +375,10 @@ export default function App() {
         if (s) void restoreTmuxRef.current?.(s, undefined, true);
       }, 1200);
     }
+    if (prev?.persistent && ev.state === "Disconnected" && ev.detail === "远端会话已结束") {
+      remoteEnded.current(prev);
+      return;
+    }
     // #46：后台标签掉线不能只有角落里的小圆点——用户盯着当前终端时，不会发现
     // 另一个会话已经死了（反馈里到画面错乱才意识到连接故障）。当前视口内的会话
     // 由 .dead-overlay 就地提示（不重复弹）；这里只报「看不见的那个」。只报最终
@@ -367,10 +392,13 @@ export default function App() {
       });
     }
   }, [endCommand]);
-  // 真实环境：session-state 事件（连接事件同款 transformCallback 通道）
+  // 真实环境：session-state 事件（连接事件同款 transformCallback 通道）；
+  // 广播滞后时收到 session-state-resync，立即整表对账消除轮询盲窗。
   useEffect(() => {
     if (!inTauri) return;
-    return tauriListen(listen<SessionStateEvent>("session-state", (e) => applyStateEvent(e.payload)));
+    const unState = tauriListen(listen<SessionStateEvent>("session-state", (e) => applyStateEvent(e.payload)));
+    const unResync = tauriListen(listen<number>("session-state-resync", () => { void refreshListsRef.current(); }));
+    return () => { unState(); unResync(); };
   }, [applyStateEvent]);
   // demo 环境：300ms 轮询 session_state_feed（无事件通道的兜底，C1 同款双路镜像）
   useEffect(() => {
@@ -594,6 +622,7 @@ export default function App() {
   const [pendingDrop, setPendingDrop] = useState<PendingDropState | null>(null);
   const [pendingDropDir, setPendingDropDir] = useState("");
   const [pendingDropErr, setPendingDropErr] = useState<string | null>(null);
+  const [pendingDropBusy, setPendingDropBusy] = useState(false);
   const dropConfirmBusyRef = useRef(false);
   const dropConfirmRef = useRef<HTMLDivElement | null>(null);
   // 上次下载目录（§356；blob transfers 域持久化，首次=null=核心落系统 Downloads）
@@ -665,6 +694,13 @@ export default function App() {
   // 打开外部链接的唯一入口（KI-063）：失败不再静默吞掉——没有浏览器、被系统拒绝
   // 或链接非法时弹「打开链接失败」，与终端浮条的文案同一句。Android 侧后端已把
   // 隐式 ACTION_VIEW 包成选择器（用户决定用哪个应用打开）。
+  const [desk,setDesk]=useState<DeskState>();
+  const deskPins=useRef(new Map<string,Map<string,ResultItem>>());
+  const [handoff,setHandoff]=useState<{sid:string;identity:string;value:string}>();
+  const nextAgent=useRef<()=>boolean>(()=>false);
+  const [preview, setPreview] = useState<PreviewTarget | null>(null);
+  const openLinkRef = useRef<(origin:string, value:string, url:boolean, base?:string) => void>(() => {});
+  const composerAppend = useRef<((path:string)=>void) | null>(null);
   const openExternal = useCallback((url: string) => {
     if (inTauri) void invoke("open_url", { url }).catch(() => pushToast("err", t("打开链接失败")));
     else window.open(url, "_blank");
@@ -706,13 +742,34 @@ export default function App() {
   // 会话菜单行的「正在输出」静态辉光（KI-144）：只在活跃集合边沿进 React 状态；
   // 标签条仍是命令式属性，不为节拍整树重渲染。
   const [liveSids, setLiveSids] = useState<Set<string>>(() => new Set());
+  const [resumedOutput, setResumedOutput] = useState(() => new Set<string>());
   const [activity] = useState(() => createTabActivity({
+    onResumed: setResumedOutput,
     onIdle: (next) => setIdleMin((prev) => sameJson(prev, next)), // 同值留旧引用，不多渲染一次
     onLive: (ids) => setLiveSids((prev) => {
       if (prev.size === ids.length && ids.every((id) => prev.has(id))) return prev;
       return new Set(ids);
     }),
   }));
+  useEffect(() => {
+    const watch = new Set<string>();
+    for (const [id, agent] of activeAgents) {
+      if (agent.name === "Codex" && (agent.phase === "done" ||
+        (!agent.phase && notices.get(id)?.kind === "attention"))) watch.add(id);
+    }
+    activity.watchResume(watch);
+  }, [activity, activeAgents, notices]);
+  // 接回或链路抖动可能错过唤醒用的 OSC。只在重新出现输出时复核一次，
+  // 按主机合并查询。重绘和回显都不能自行解除等待、完成状态。
+  const previousLive = useRef(liveSids);
+  useEffect(() => {
+    for (const id of liveSids) {
+      if (previousLive.current.has(id)) continue;
+      const phase = activeAgents.get(id)?.phase;
+      if (phase === "waiting" || phase === "done") refreshAgents(id);
+    }
+    previousLive.current = liveSids;
+  }, [activeAgents, liveSids, refreshAgents]);
   // 本地输入的各条路径（主终端 / 格子的 onData、捕获层直发、广播扇出）都在闭包里，
   // 经 ref 报给 activity.keyed，不动各自的依赖表
   const activityRef = useRef(activity);
@@ -1000,6 +1057,7 @@ export default function App() {
   // 十一轮：标签右键菜单——按状态显隐的会话操作（分屏/重连/复制连接/详情/关闭）
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; sid: string } | null>(null);
   // 十一轮续：右键通道补全——主机卡（连接/收藏/编辑/删除）与终端区（复制/粘贴/全选）
+  const [sessionMenu, setSessionMenu] = useState<SessionMenuTarget | null>(null);
   const [hostMenu, setHostMenu] = useState<{ x: number; y: number; hostId: string } | null>(null);
   const [termMenu, setTermMenu] = useState<{ x: number; y: number; sid: string; hasSel: boolean; paneKey?: string } | null>(null);
   // 触屏浮条（KI-052）：终端文字选不中、复制/粘贴无可点入口、链接要修饰键——手机
@@ -1263,16 +1321,16 @@ export default function App() {
   // 「用 … 新开」数据源）与默认选择 id（KV，空串=系统默认 $SHELL/PowerShell 回退）
   const [localShells, setLocalShells] = useState<LocalShell[]>([]);
   const [localShellId, setLocalShellId] = useState("");
-  // 启动自动开本地终端（KV；默认开）：state 只服务设置面板回显；真正建连前
-  // 在 auto-open effect 里直读 KV（与 shell 选择同口径，避开装载竞速）。
-  const [autoLocal, setAutoLocal] = useState(true);
+  // 保留旧版启动偏好。仅显式选择恢复时允许自动重连远端。
+  const [startupMode, setStartupMode] = useState<StartupMode>("ask");
   // i18n 轮：界面语言（App state——变化触发全树重渲染，渲染期 t() 重读模块态；
   // 初值取 t() 模块初值（localStorage），真实域 KV 装载后以此为准覆盖。
   // changeLocale 在 persistSetting 声明之后——deps 数组渲染期求值，先声明会 TDZ）
-  const [locale, setLocaleState] = useState<Locale>(localeNow);
   // R20（C8 消费）：收藏/最近元数据 + 标签筛选 chip
   const [hostMeta, setHostMeta] = useState<HostMeta[]>([]);
-  const [recents, setRecents] = useState<RecentHost[]>([]);
+  const [rawRecents, setRecents] = useState<RecentHost[]>([]);
+  const recents = useMemo(() => rawRecents.map(h =>
+    h.host_id === "local" ? { ...h, host_name: localName } : h), [rawRecents, localName]);
   // 本轮：最近连接右键「从最近连接隐藏」——纯前端偏好（后端列表由 sessions 表
   // 派生，删行会伤会话历史语义）；重连该主机时自动恢复显示
   const [recentsHidden, setRecentsHidden] = useState<string[]>(() => {
@@ -1771,6 +1829,7 @@ export default function App() {
   }, []);
 
   const enableIntegration = useRef<(host: Host, sid: string) => Promise<void>>(async () => {});
+  const restoreStreams = useRef(new Set<string>());
   const [streamOnReady, setStreamOnReady] = useState<string | null>(null);
   const missingMarkers = useCallback((id: string, setting?: boolean) => {
     const session = sessionsRef.current.find(s => s.id === id);
@@ -1797,15 +1856,28 @@ export default function App() {
       pushToast("info", t("未检测到命令标记。请等待提示符出现后重试，或使用支持 Shell 集成的 Bash、Zsh、Fish。"), undefined, 8000);
     }
   }, [hosts, pushToast]);
-  const { activeConsoleMode, streamAltScreen, streamDrafts, marked, blocksActivityRef,
+  const streamSearchRef = useRef<(() => void) | null>(null);
+  const { modes: consoleModes, activeConsoleMode, streamAltScreen, streamDrafts, marked, blocksActivityRef,
     blocksList, blocksBusy, blocksErr, loadBlocks, toggleConsoleMode, switchClassic,
   } = useSessionConsole(sid, sessions, termsRef, rightPanel === "blocks", !!splitPanes, pushToast, missingMarkers);
+  // 流式提交通过命令接口发送。切换时也要清空原始按键/粘贴的广播目标。
+  useLayoutEffect(() => {
+    if (activeConsoleMode !== "stream" || streamAltScreen || splitPanes) return;
+    if (!broadcastOpen && broadcastTargets.length === 0) return;
+    setBroadcastOpen(false);
+    clearBroadcast();
+    pushToast("info", t("流式视图仅向当前会话发送输入，广播已关闭。请切到经典终端使用广播。"));
+  }, [activeConsoleMode, streamAltScreen, splitPanes, broadcastOpen, broadcastTargets.length, clearBroadcast, pushToast]);
   useEffect(() => {
     if (!sid || activeConsoleMode !== "stream") return;
     const term = termsRef.current.get(sid)?.term;
     if (term?.options.vtExtensions?.kittyKeyboard) setExtendedKeys(term, false);
   }, [sid, activeConsoleMode]);
   useEffect(() => {
+    if (sid && !splitPanes && !assembling && restoreStreams.current.has(sid) && streamOnReady !== sid) {
+      setStreamOnReady(sid);
+      return;
+    }
     if (!streamOnReady) return;
     if (sid !== streamOnReady || splitPanes) { setStreamOnReady(null); return; }
     // 只等待这次用户明确发起的新连接，收到真实命令标记后再切换。
@@ -1818,23 +1890,23 @@ export default function App() {
         (await invoke("shell_capability", { sid: streamOnReady }).catch(() => null))?.integration_present);
       if (stopped) return;
       if (ready && term) {
+        restoreStreams.current.delete(streamOnReady);
         setStreamOnReady(null);
         marked.current.add(term);
         if (activeConsoleMode !== "stream") void loadBlocks(true);
       } else if (++tries >= 10) {
+        restoreStreams.current.delete(streamOnReady);
         setStreamOnReady(null);
         pushToast("info", t("未检测到命令标记，已保留经典终端"));
       } else timer = window.setTimeout(check, 400);
     };
     void check();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [streamOnReady, sid, splitPanes, marked, activeConsoleMode, loadBlocks, pushToast]);
+  }, [assembling, streamOnReady, sid, splitPanes, marked, activeConsoleMode, loadBlocks, pushToast]);
   // 2.0 远端存活持久会话稳定身份清单（仅稳定 RemoteSessionRef，绝不含 lease/token）
-  const retention = useSessionRetention(refreshLists, pushToast);
-  const [preferredHosts, setPreferredHosts] = useState<Set<string>>(() => {
-    try { return new Set(JSON.parse(localStorage.getItem("ui.persistentHosts") || "[]")); }
-    catch { return new Set(); }
-  });
+  const retention = useSessionRetention(pushToast);
+  const { preferred: preferredHosts } = retention;
+  const [startupConfigured, setStartupConfigured] = useState(false);
   const [persistentRefs, setPersistentRefs] = useState<RemoteSessionRef[]>([]);
   const [persistentModal, setPersistentModal] = useState<{
     sid: string;
@@ -1862,11 +1934,17 @@ export default function App() {
   }, []);
   useEffect(() => { void refreshPersistentRefs(); }, [sid, refreshPersistentRefs]);
   const dismissPersistentRef = useCallback((ref: RemoteSessionRef) => {
-    void invoke("remove_persistent_ref", { hostId: ref.host_id, sessionId: ref.session_id })
+    void invoke("remove_persistent_ref", { hostId: ref.host_id, sessionId: ref.session_id, epoch:ref.session_epoch })
       .then(() => { forgetHistory(ref); return refreshPersistentRefs(); })
       .catch(e => pushToast("err", friendlyError(e)));
   }, [refreshPersistentRefs, pushToast, forgetHistory]);
+  remoteEnded.current = session => {
+    const row = persistentRefs.find(r => localForRemote([session],r));
+    if (row) dismissPersistentRef(row);
+    pushToast("info", t("远端会话已结束"));
+  };
   const openPersistentModal = useCallback((sess: Pick<SessionInfo,"id" | "host_id" | "host_name">) => {
+    retention.dismiss(sess.host_id);
     setPersistentModal({
       sid: sess.id,
       hostId: sess.host_id,
@@ -1898,12 +1976,13 @@ export default function App() {
           targetArch: t("探测失败"),
         } : cur);
       });
-  }, []);
+  }, [retention.dismiss]);
   // 三个持久入口统一遵守前台导航。列表与存档照常更新，迟到的连接不能接管键盘。
-  const finishPersistentOpen = useCallback(async (id: string, navigation: number) => {
+  const finishPersistentOpen = useCallback(async (id: string, navigation: number, split?: (target: string) => Promise<void>) => {
     await Promise.all([refreshLists(), refreshPersistentRefs()]);
     if (navigation !== focusGenRef.current || document.hidden || !document.hasFocus() ||
       hostKeyQueueRef.current.length || authPromptQueueRef.current.length) return false;
+    if (split) await split(id);
     await attachSessionRef.current(id);
     return true;
   }, [refreshLists, refreshPersistentRefs]);
@@ -1942,19 +2021,37 @@ export default function App() {
       pushToast("err", error instanceof Error ? error.message : friendlyError(error));
     }
   };
-  const confirmPersistentSession = useCallback(async (name: string, manageNew: boolean, tool?: AlertTool) => {
-    if (!persistentModal || persistentModal.busy) return;
+  const confirmPersistentSession = async (name: string, tool?: AlertTool, offer?: SessionOffer, restore = false) => {
+    const target = offer ? {
+      sid:offer.sid, hostId:offer.hostId, hostName:offer.hostName, installed:offer.probe.installed,
+      targetArch:offer.probe.target_os + "/" + offer.probe.target_arch, supported:true, detail:null,
+      targetVersion:offer.probe.target_version, bundleDir:"", statusMessage:null, busy:false,
+    } : persistentModal;
+    if (!target || target.busy || pendingHostsRef.current.has(target.hostId)) return;
+    if (!sessionsRef.current.some(s => s.id === target.sid && s.host_id === target.hostId && s.state === "Connected")) {
+      pushToast("err",t("主机或会话已变更，请重新选择")); return;
+    }
+    pendingHostsRef.current.add(target.hostId);
+    retention.dismiss(target.hostId);
     const navigation = ++focusGenRef.current;
-    setPersistentModal((cur) => cur ? {
-      ...cur,
-      busy: true,
-      statusMessage: cur.installed ? t("正在接入远端持久会话…") : t("正在校验签名并部署远端助手…"),
-    } : cur);
+    setPersistentModal({...target, busy:true,
+      statusMessage:target.installed ? t("正在接入远端持久会话…") : t("正在校验签名并部署远端助手…")});
     try {
-      if (!persistentModal.installed) {
+      if (!target.hostId.startsWith("quick-")) {
+        // 旧标签可能仍指向编辑前的地址。部署只针对当前配置中同一账号的连接。
+        const [snapshot, configured] = await Promise.all([
+          invoke("session_detail",{sid:target.sid}), invoke("list_hosts"),
+        ]);
+        const saved = configured.find(h=>h.id === target.hostId);
+        if (!saved || endpointText(snapshot) !== endpointText(saved) ||
+            (snapshot.fingerprint && saved.fingerprint && snapshot.fingerprint !== saved.fingerprint)) {
+          throw new Error(t("主机或会话已变更，请重新选择"));
+        }
+      }
+      if (!target.installed) {
         const inst = await invoke("install_persistent_daemon", {
-          sid: persistentModal.sid,
-          bundleDir: persistentModal.bundleDir.trim() || null,
+          sid: target.sid,
+          bundleDir: target.bundleDir.trim() || null,
         });
         setPersistentModal((cur) => cur ? {
           ...cur,
@@ -1962,13 +2059,14 @@ export default function App() {
           statusMessage: t("助手 v{0} 已验签部署，正在接入持久会话…", inst.version),
         } : cur);
       }
+      if (offer || !target.installed) retention.configure(target.hostId, true);
       const res = await invoke("open_persistent_session", {
-        hostId: persistentModal.hostId,
+        hostId: target.hostId,
         sessionName: name,
       });
       setPersistentResumeBySid((prev) => ({ ...prev, [res.session_id]: res.report }));
       setPersistentModal(null);
-      retention.configure(persistentModal.hostId, manageNew);
+      if (restore) changeStartup("restore");
       commitTabRename(res.session_id, name, false);
       void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
       const foreground = await finishPersistentOpen(res.session_id, navigation);
@@ -1987,7 +2085,8 @@ export default function App() {
       setPersistentModal((cur) => cur ? { ...cur, busy: false, statusMessage: null } : cur);
       pushToast("err", friendlyError(e));
     }
-  }, [persistentModal, pushToast, finishPersistentOpen, retention.configure, runPersistentTool]);
+    finally { pendingHostsRef.current.delete(target.hostId); }
+  };
   const attachingRef = useRef(new Set<string>());
   const [attaching, setAttaching] = useState<ReadonlySet<string>>(new Set());
   const reattachPersistentRef = useCallback(async (ref: RemoteSessionRef) => {
@@ -1997,8 +2096,14 @@ export default function App() {
     attachingRef.current.add(key);
     setAttaching(new Set(attachingRef.current));
     try {
-      const existing = localForRemote(sessionsRef.current, ref);
-      if (existing) { await attachSessionRef.current(existing.id); return; }
+      // Closed 事件与 React 列表回填之间仍可点到旧标签。以核心此刻的附件为准。
+      const existing = localForRemote(await invoke("list_sessions"), ref);
+      if (navigation !== focusGenRef.current) return;
+      if (existing) {
+        await attachSessionRef.current(existing.id);
+        if (existing.state === "Disconnected") paneReconnectRef.current(existing, "retry");
+        return;
+      }
       const res = await invoke("open_persistent_session", {
         hostId: ref.host_id,
         remoteSessionId: ref.session_id,
@@ -2008,16 +2113,18 @@ export default function App() {
       commitTabRename(res.session_id, sessionHistory[key]?.alias || ref.name, false);
       void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
       setPersistentResumeBySid((prev) => ({ ...prev, [res.session_id]: res.report }));
-      await finishPersistentOpen(res.session_id, navigation);
+      const foreground = await finishPersistentOpen(res.session_id, navigation);
       const status = resumeStatus(res.report.quality);
       pushToast(status.ok ? "ok" : "err", ref.name + " · " + status.text);
+      if (foreground) return res.session_id;
     } catch (e) {
+      void refreshPersistentRefs();
       pushToast("err", friendlyError(e));
     } finally {
       attachingRef.current.delete(key);
       setAttaching(new Set(attachingRef.current));
     }
-  }, [pushToast, finishPersistentOpen, sessionHistory]);
+  }, [pushToast, finishPersistentOpen, sessionHistory, refreshPersistentRefs]);
 
   // 最近失败块（blocks 数组内下标；exit 已知且非 0）——「跳到最近失败」的高亮与跳转目标
   const blocksFailIdx = blocksList.reduce(
@@ -2200,7 +2307,6 @@ export default function App() {
     // 本地终端一等公民轮：探测清单 + 已选默认 shell（失败静默——下拉空、建连走默认解析）
     invoke("list_local_shells").then((v) => setLocalShells(v)).catch(() => {});
     invoke("get_setting", { key: SETTING_LOCAL_SHELL }).then((v) => setLocalShellId(v ?? "")).catch(() => {});
-    invoke("get_setting", { key: SETTING_AUTO_LOCAL }).then((v) => setAutoLocal(v !== "0")).catch(() => {});
     invoke("bench_mode").then((b) => {
       if (b) runBench();
     });
@@ -2246,10 +2352,10 @@ export default function App() {
   // 本地终端一等公民轮：启动即有一个可敲命令的本地终端（真实模式专属——demo 域
   // 豁免：55 个 spec 的初始态是「2 个演示会话+欢迎页」，自动开会全炸；真实链路
   // 由真机验证钉住）。仅一次；先内联读默认 shell（与上方 state 装载无序，读毕再连）。
-  // SSH 恢复仍「点了才连」：恢复入口在欢迎页空态与 ⌘K 面板。
+  // 默认不自动连接 SSH，用户可以在设置中选择恢复。
   // 只属于冷启动：F5/Ctrl+R 重载 WebView 时核心进程与会话都还在，前端却从头挂载——
   // 此前每重载一次就多开一个本机标签。以核心会话表为准（决策时现取，不吃 state
-  // 装载时序）：已有任何未关闭会话即是重载续用，不开、回到重载前的标签；取不到按冷启动处理。
+  // 装载时序）：已有任何未关闭会话即是重载续用，不开、回到重载前的标签；取不到时保留当前页面。
   // 重载前的活动标签记在 localStorage（active-sid.ts）：冷启动不会误吃上次运行的值——
   // 是否回看的是「它是否仍在册」，会话不跨进程重启，陈旧值永远对不上。此前记在
   // sessionStorage，而 Android 的活动重建会换一个全新 WebView，它随旧 WebView 一起
@@ -2266,12 +2372,13 @@ export default function App() {
       persistActiveSid(null);
     }
   }, [sid]);
-  const autoLocalRef = useRef(false);
+  const [startupReady, setStartupReady] = useState(false);
+  const startupRan = useRef(false);
   useEffect(() => {
     // 首载失败（hostsError）不武装：等重试成功、hosts 到位后再走自动开本地终端，
-    // 否则 autoLocalRef 提前置位，之后即使列表恢复也不会再自动开
-    if (!inTauri || !hostsLoaded || hostsError || autoLocalRef.current) return;
-    autoLocalRef.current = true;
+    // 否则 startupRan 提前置位，之后即使列表恢复也不会再自动开
+    if (!inTauri || !startupReady || !hostsLoaded || hostsError || startupRan.current) return;
+    startupRan.current = true;
     void (async () => {
       try {
         const live = ((await invoke("list_sessions")) as SessionInfo[]).filter((s) => s.state !== "Closed");
@@ -2284,13 +2391,23 @@ export default function App() {
           if (reloadSid && !sidRef.current && live.some((s) => s.id === reloadSid)) void attachSession(reloadSid);
           return;
         }
-      } catch { /* 取不到按冷启动处理 */ }
-      // 设置里关掉「启动时自动打开本地终端」就不再起本地 shell；直读 KV 而非
-      // 吃 state——本 effect 与设置装载无序，shell 选择本来也直读 KV。
-      try {
-        const auto = (await invoke("get_setting", { key: SETTING_AUTO_LOCAL })) ?? "1";
-        if (auto === "0") return;
-      } catch { /* 读失败按默认开 */ }
+      } catch { return; } // 会话表未知时绝不重复建连。
+      if (sidRef.current || sessionsRef.current.length || restoringRef.current) return;
+      if (startupMode === "welcome") return;
+      if (startupMode === "restore" && !isMobilePlatform()) {
+        if (remainingScenes.length) await restoreScenes(remainingScenes, true);
+        return;
+      }
+      if (sidRef.current || sessionsRef.current.length || restoringRef.current) return;
+      if (startupMode === "ask" && remainingScenes.length && !isMobilePlatform()) {
+        const choice = await new Promise<RestoreChoice>(resolve => setRestorePrompt({ resolve }));
+        if (sidRef.current || sessionsRef.current.length || restoringRef.current) return;
+        if (choice !== "skip") {
+          if (choice === "always") changeStartup("restore");
+          await restoreScenes(remainingScenes, true);
+          return;
+        }
+      }
       const lh = hosts.find((h) => h.id === "local");
       if (!lh) return;
       try {
@@ -2308,9 +2425,9 @@ export default function App() {
       void createSession(lh, false, undefined, undefined, false);
     })();
     // createSession / attachSession 声明在后（TDZ：deps 数组渲染期求值不可引用）；effect
-    // 体运行时已初始化，闭包捕获安全。autoLocalRef 保证仅首装执行一次。
+    // 体运行时已初始化，闭包捕获安全。startupRan 保证仅首装执行一次。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hostsLoaded, hosts, hostsError]);
+  }, [startupReady, hostsLoaded, hosts, hostsError]);
 
   // 列表轮询：会话状态（断线/重连/重确认）与工作目录自动刷新
   useEffect(() => {
@@ -2453,23 +2570,7 @@ export default function App() {
   useEffect(() => { hostKeyQueueRef.current = hostKeyQueue; }, [hostKeyQueue]);
   useEffect(() => { authPromptQueueRef.current = authPromptQueue; }, [authPromptQueue]);
   useEffect(() => {
-    if (!inTauri) {
-      const t = setInterval(() => {
-        invoke("pending_host_keys")
-          .then((list) => setHostKeyQueue((q) => (q.length ? q : list)))
-          .catch(() => {});
-        invoke("pending_auth_prompts")
-          .then((list) => setAuthPromptQueue((q) => (q.length ? q : list)))
-          .catch(() => {});
-      }, 500);
-      return () => clearInterval(t);
-    }
-    invoke("pending_host_keys")
-      .then((list) => setHostKeyQueue((q) => (q.length ? q : list)))
-      .catch(() => {});
-    invoke("pending_auth_prompts")
-      .then((list) => setAuthPromptQueue((q) => (q.length ? q : list)))
-      .catch(() => {});
+    if (!inTauri) return;
     const unHk = tauriListen(
       listen<PendingHostKey>("hostkey-event", (ev) => {
         const item = ev.payload;
@@ -2484,8 +2585,11 @@ export default function App() {
         setAuthPromptQueue((q) => (q.some((x) => x.id === item.id) ? q : [...q, item]));
       }),
     );
-    return () => { unHk(); unAp(); };
+    const unHkResync = tauriListen(listen<number>("hostkey-resync", () => { void reconcileQueuesRef.current(); }));
+    const unApResync = tauriListen(listen<number>("authprompt-resync", () => { void reconcileQueuesRef.current(); }));
+    return () => { unHk(); unAp(); unHkResync(); unApResync(); };
   }, []);
+  const reconcileQueuesRef = useRef<() => Promise<void>>(async () => {});
   // R23（对账式门队列）：核心侧作废（取消/超时→hk_pending/ap_pending 移除）后 FE
   // 必须消散遮罩——权威列表驱动增删双向对账；近期已决 id 短窗内不回弹（answer
   // invoke 在途窗口的竞态）。真实环境事件管快增、本对账管删；demo 环境全靠对账。
@@ -2512,11 +2616,27 @@ export default function App() {
       });
     } catch { /* 后端不可达：下轮再对账 */ }
   }, []);
+  reconcileQueuesRef.current = reconcileQueues;
+  // 原生空闲时依靠事件唤醒。建连、重连或已有确认框时再对账，防止漏掉取消/超时。
+  // demo 没有推送通道，保留单条轮询链，慢 IPC 不重叠。
+  const gateActive = connectingIds.size > 0 || !!hostKeyQueue.length || !!authPromptQueue.length ||
+    sessions.some(s => s.state === "Reconnecting" || s.state === "Degraded");
   useEffect(() => {
-    const t = setInterval(() => void reconcileQueues(), inTauri ? 1000 : 400);
-    void reconcileQueues();
-    return () => clearInterval(t);
-  }, [inTauri, reconcileQueues]);
+    let stopped = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      await reconcileQueues();
+      if (!stopped && (!inTauri || gateActive)) timer = window.setTimeout(poll, inTauri ? 1000 : 400);
+    };
+    void poll();
+    const checkFocus = () => { if (!gateActive) void reconcileQueues(); };
+    if (inTauri) window.addEventListener("focus", checkFocus);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      window.removeEventListener("focus", checkFocus);
+    };
+  }, [gateActive, reconcileQueues]);
   const answerAuthPrompt = async (id: string, answer: string) => {
     gateDecidedRef.current.set(id, Date.now());
     setAuthPromptQueue((q) => q.filter((x) => x.id !== id));
@@ -2838,6 +2958,45 @@ export default function App() {
     scrimCard.append(scrimState, scrimHint, scrimActions);
     scrim.append(scrimCard);
     el.appendChild(scrim);
+    // 经典终端的裸路径与 OSC 8 共享预览策略，后者的显示文本可能只有文件名。
+    let hoveredFile: PathHit | undefined;
+    const showFile = (hit: PathHit) => {
+      hoveredFile = hit;
+      const session = sessionsRef.current.find(x => x.id === sessionSid);
+      let path = hit.path;
+      if (sessionSid === sidRef.current && sessionCwdRef.current && !path.startsWith("~/")) {
+        try { path = resolveFile(path, sessionCwdRef.current, session?.kind === "local"); }
+        catch { /* 无法确认路径时仅显示原文 */ }
+      }
+      const hint = directPreview(hit) ? t("单击预览文件") : t("按住 Ctrl 或 ⌘ 单击预览文件");
+      const title = [session?.host_name, path, hint].join(" · ");
+      if (term.element) term.element.title = title;
+      return () => {
+        if (hoveredFile !== hit) return;
+        hoveredFile = undefined;
+        if (term.element?.title === title) term.element.removeAttribute("title");
+      };
+    };
+    let leaveOsc: (() => void) | undefined;
+    const wantsPreview = (hit: PathHit, ev: MouseEvent) =>
+      !isMobilePlatform() && ev.button === 0 && !ev.shiftKey && (ev.metaKey || ev.ctrlKey || directPreview(hit));
+    const openWebLink = (ev: MouseEvent, url: string) => {
+      if (!/^https?:\/\//i.test(url) || ev.button !== 0) return;
+      if (isMobilePlatform()) {
+        swallowClickOnce();
+        setTouchBar({ kind: "link", x: ev.clientX, y: ev.clientY, url });
+        return;
+      }
+      if (!(ev.metaKey || ev.ctrlKey)) {
+        const now = Date.now();
+        if (now - linkHintAt > 5000) {
+          linkHintAt = now;
+          pushToast("info", t("链接未打开：按住 {0} 再单击（终端输出可被远端伪造，避免误点）", isMacPlatform() ? "⌘" : "Ctrl"));
+        }
+        return;
+      }
+      openLinkRef.current(sessionSid, url, true);
+    };
     // allowProposedApi：SearchAddon（registerDecoration，⌘F 高亮计数）、
     // WebLinksAddon（registerLinkProvider）与 linkHandler（OSC 8 激活）均为 proposed API
     const term = new Terminal({
@@ -2873,23 +3032,37 @@ export default function App() {
       // OSC 8 超链接激活（T16）：WebLinksAddon 只管裸 URL 正则检测，
       // OSC 8 由核心 linkHandler 路由（不设则核心弹 confirm 对话框）
       linkHandler: {
+        // 默认只向 handler 交付 http(s)，file:///… 会丢失并误用标签文字。
+        allowNonHttpProtocols: !isMobilePlatform(),
+        hover: (_, uri) => {
+          const hit = oscFile(uri);
+          if (hit) leaveOsc = showFile(hit);
+        },
+        leave: () => { leaveOsc?.(); leaveOsc = undefined; },
         activate: (ev, uri) => {
-          // 手机没有 ⌘/Ctrl：点按弹「打开链接/复制链接」浮条（与裸 URL 同一路径），
-          // 不直接拉起浏览器——终端输出可被远端伪造，多一道确认
-          if (isMobilePlatform()) {
-            swallowClickOnce();
-            setTouchBar({ kind: "link", x: ev.clientX, y: ev.clientY, url: uri });
-            return;
-          }
-          openExternal(uri);
+          if (/^https?:\/\//i.test(uri)) return openWebLink(ev, uri);
+          const hit = oscFile(uri);
+          if (!hit || isMobilePlatform() || ev.button !== 0 || ev.shiftKey || term.hasSelection()) return;
+          if (wantsPreview(hit, ev)) openLinkRef.current(sessionSid, uri, false);
+          else pushToast("info", t("按住 Ctrl 或 ⌘ 单击预览文件"));
         },
       },
     });
     // macOS 中文输入法全角标点首击丢失（xterm 5.5.0 去重门缺陷，见 terminal/xterm-ime-gate.ts）
     patchXtermImeGate(term);
     // 远端 TUI 退出后残留鼠标上报：离开备用屏/回到提示符时自动关协议（KI-001 补强）
-    installMouseModeGuard(term);
+    term.loadAddon({ activate() {}, dispose: installMouseModeGuard(term) });
     term.open(el);
+    // xterm 先在 screen 记录按下的链接，再在父节点向 TUI 上报鼠标。
+    // 预览点击只走本地链接，不能再触发 agy 自己的鼠标动作。
+    term.element?.querySelector<HTMLElement>(".xterm-screen")?.addEventListener("mousedown", ev => {
+      if (hoveredFile && wantsPreview(hoveredFile, ev) && term.modes.mouseTrackingMode !== "none") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        term.clearSelection();
+        term.focus();
+      }
+    });
     // Linkifier clears hover on leave but caches the last cell. Returning
     // directly to that cell must evaluate the link again (also on desktop).
     term.element?.querySelector(".xterm-screen")?.addEventListener("mouseleave", () => forgetLinkHoverCell(term));
@@ -2905,11 +3078,12 @@ export default function App() {
       if (text) pasteTextIntoRef.current(term, sessionSid, text);
     }, true);
     // 精确触摸板 1:1 直跟，经典滚轮保留 100ms 补间（见 terminal/scroll.ts）。
-    installAdaptiveSmoothScroll(term, el, isMacPlatform() ? 0 : 100);
+    if (isMacPlatform()) installMacPixelScroll(term);
+    else term.loadAddon({ activate() {}, dispose: installAdaptiveSmoothScroll(term, el, 100) });
     // tmux/全屏 TUI 鼠标上报下的滚轮节流：报文按「设置 → 终端 → 滚轮上报频率」
     // 匀速下发（默认 60 次/秒，可跟随刷新率），甩动只保留最新方向/位置，避免远端
     // copy-mode 排队重绘越滚越滞后（见 terminal/wheel-batch.ts）。
-    installWheelBatch(term, { intervalMs: wheelIntervalMs });
+    term.loadAddon({ activate() {}, dispose: installWheelBatch(term, { intervalMs: wheelIntervalMs }) });
     // 「回到底部」浮钮（主终端）：普通屏 + 视口离开底部时出现，带剩余行数。
     // ALT 备用屏（全屏 TUI）没有可回的历史，不显示；tmux 格子另挂一份更小的。
     const scrollBottom = document.createElement("button");
@@ -2937,6 +3111,7 @@ export default function App() {
     // tmux 格子不提示——远端自己管缓冲，说「本地回滚满」会撒谎。
     let lastScrollbackCheck = 0;
     term.onWriteParsed(() => {
+      syncTrimmedScrollback(term);
       syncScrollBottom();
       const now = Date.now();
       if (now - lastScrollbackCheck < 500) return;
@@ -2981,35 +3156,17 @@ export default function App() {
       }
     });
     term.loadAddon(searchAddon);
-    // 链接识别（T16）：OSC8 超链接 + URL 自动检测；**带修饰键**的单击经 open_url
-    // 打开（仅 http/https）。终端输出是远端可控内容，裸单击即拉起浏览器给了钓鱼面
-    // （主流终端同为 Ctrl/Cmd+单击）；未按修饰键时给一次提示，不静默。
-    term.loadAddon(new WebLinksAddon((ev, url) => {
-      // 手机：点按弹浮条（打开 / 复制链接）。软键盘没有修饰键，裸点直接开又给了
-      // 远端伪造链接的可乘之机——先确认再跳（KI-052）
-      if (isMobilePlatform()) {
-        swallowClickOnce();
-        setTouchBar({ kind: "link", x: ev.clientX, y: ev.clientY, url });
+    term.loadAddon(new WebLinksAddon(openWebLink));
+    term.registerLinkProvider(pathLinkProvider(term, (hit, ev) => {
+      if (ev.button !== 0 || ev.shiftKey || term.hasSelection()) return;
+      if (wantsPreview(hit, ev)) {
+        openLinkRef.current(sessionSid, hit.text, false);
         return;
       }
-      if (!(ev.metaKey || ev.ctrlKey)) {
-        const now = Date.now();
-        if (now - linkHintAt > 5000) {
-          linkHintAt = now;
-          pushToast("info", t("链接未打开：按住 {0} 再单击（终端输出可被远端伪造，避免误点）", isMacPlatform() ? "⌘" : "Ctrl"));
-        }
-        return;
-      }
-      openExternal(url);
-    }));
-    // 可点击路径（P2）：文件路径 + :line:col 识别为链接，点击复制原文——远端路径
-    // 没法在本机打开，复制是最诚实有用的动作（本地会话同语义）；协议前缀让路给
-    // 上一行的网页链接。toast 告知复制了什么。
-    term.registerLinkProvider(pathLinkProvider(term, (text) => {
-      Promise.resolve(inTauri ? clipboard.writeText(text) : navigator.clipboard?.writeText(text))
-        .then(() => pushToast("ok", t("已复制路径 {0}", text)))
+      Promise.resolve(inTauri ? clipboard.writeText(hit.text) : navigator.clipboard?.writeText(hit.text))
+        .then(() => pushToast("ok", t("已复制路径 {0}", hit.text)))
         .catch(() => pushToast("err", t("复制路径失败（权限拒绝或窗口无焦点）")));
-    }));
+    }, showFile));
     // 图片协议（P2）：sixel + iTerm2（OSC 1337）内嵌图渲染，恒开（ghostty/iTerm
     // 语义；ssh 里 cat 图片/带图工具直接可见）。默认存储上限内自动淘汰最旧图。
     const imgAddon = new ImageAddon();
@@ -3358,7 +3515,7 @@ export default function App() {
     // tmux 格子与主终端同一输入法路径（原型已装则幂等跳过）
     patchXtermImeGate(term);
     // tmux 格子同样防残留上报（tmux 自身退出/崩溃时 1003 可能留着）
-    installMouseModeGuard(term);
+    term.loadAddon({ activate() {}, dispose: installMouseModeGuard(term) });
     term.open(body);
     // Linkifier clears hover on leave but caches the last cell. Returning
     // directly to that cell must evaluate the link again (also on desktop).
@@ -3371,9 +3528,9 @@ export default function App() {
       e.stopImmediatePropagation();
       if (text) pasteTextIntoRef.current(term, sid, text, key);
     }, true);
-    installAdaptiveSmoothScroll(term, body, isMacPlatform() ? 0 : 100);
+    term.loadAddon({ activate() {}, dispose: installAdaptiveSmoothScroll(term, body, isMacPlatform() ? 0 : 100) });
     // 面板格子与主终端同一滚轮节流路径（同一频率设置，tmux 鼠标上报时避免远端排重绘）
-    installWheelBatch(term, { intervalMs: wheelIntervalMs });
+    term.loadAddon({ activate() {}, dispose: installWheelBatch(term, { intervalMs: wheelIntervalMs }) });
     // 「回到底部」浮钮（tmux 格子，小号）：视口离开底部才出现。远端 copy-mode 由
     // tmux 接管视口——鼠标上报开着时滚轮直发远端，本地 viewportY 不动，故此处
     // 自然不出现（只看本地真滚过的场景，不谎报远端缓冲）。
@@ -3439,7 +3596,7 @@ export default function App() {
         setTouchBar({ kind: "link", x: ev.clientX, y: ev.clientY, url });
         return;
       }
-      openExternal(url);
+      openLinkRef.current(sid, url, true);
     }));
     term.onSelectionChange(() => {
       if (!copyOnSelectRef.current) return;
@@ -4074,11 +4231,10 @@ export default function App() {
   // null，由调用方决定重试。padEl：被量盒子的内边距来源（.term-session 有留白 padding；
   // ensureSessionTerm 量的是 #term，须改传会话层元素扣掉同一组 padding）
   const fitDimsOf = useCallback((term: Terminal, el: HTMLElement, padEl?: HTMLElement): { cols: number; rows: number } | null => {
-    const core = (term as unknown as { _core?: { _renderService?: { dimensions?: { css?: { cell?: { width?: number; height?: number } } } } } })._core;
-    const dims = core?._renderService?.dimensions;
-    const cw = dims?.css?.cell?.width;
-    const ch = dims?.css?.cell?.height;
-    if (!cw || !ch) return null;
+    const cell = getXtermCellSize(term);
+    if (!cell) return null;
+    const cw = cell.width;
+    const ch = cell.height;
     // clientWidth 含 padding：不扣会把 PTY 算宽 2×padding，attach 后二次校准引重排
     const ps = getComputedStyle(padEl ?? el);
     const padX = (parseFloat(ps.paddingLeft) || 0) + (parseFloat(ps.paddingRight) || 0);
@@ -4517,21 +4673,42 @@ export default function App() {
       .finally(() => { updateCheckBusyRef.current = false; });
   }, [pushToast]);
   // updater 轮：自动更新能力面（demo 域恒 null → 关于卡不出现按钮；?autoupdater
-  // 场景例外）与安装 busy
+  // 场景例外）与安装 busy / 下载进度
   const [updaterCap, setUpdaterCap] = useState<UpdaterInfo | null>(null);
   const [updaterBusy, setUpdaterBusy] = useState(false);
+  const [updaterProgress, setUpdaterProgress] = useState<{ downloaded: number; total?: number | null } | null>(null);
+  useEffect(() => {
+    if (!updaterBusy || !inTauri) return;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    void listen<{ downloaded: number; total?: number | null }>("updater-progress", (ev) => {
+      if (alive && ev.payload && typeof ev.payload.downloaded === "number") {
+        setUpdaterProgress(ev.payload);
+      }
+    }).then((fn) => {
+      if (alive) unlisten = fn;
+      else fn();
+    });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [updaterBusy]);
   const autoUpdate = useCallback(() => {
     if (updaterBusy) return;
     setUpdaterBusy(true);
+    setUpdaterProgress(null);
     // mac：安装完成 app.restart()，不返回；win：换身后受控重启，命令返回 Ok(true)；
     // Ok(false)=已是最新
     invoke("updater_install")
       .then((changed) => {
         setUpdaterBusy(false);
+        setUpdaterProgress(null);
         if (!changed) pushToast("info", t("已是最新版本"));
       })
       .catch((e) => {
         setUpdaterBusy(false);
+        setUpdaterProgress(null);
         pushToast("err", t("自动更新失败：{0}", friendlyError(e)));
       });
   }, [updaterBusy, pushToast]);
@@ -5314,12 +5491,11 @@ export default function App() {
     pasteGuardRef.current = pg;
     writeTerminalPrefs({ paste_guard: pg });
   }, [writeTerminalPrefs]);
-  // 本地终端一等公民轮补充：启动自动开本机终端可关（默认开）。关掉后冷启动
-  // 不再起本地 shell——不用的本机终端（Windows Git Bash 为启动器+真 shell 两进程，
-  // 提示符还会按仓库状态起 git）不必常驻；需要时从本机卡/快捷键手动开。
-  const changeAutoLocal = useCallback((on: boolean) => {
-    setAutoLocal(on);
-    persistSetting(SETTING_AUTO_LOCAL, on ? "1" : "0");
+  // 兼容旧版 0/1，自动重连必须显式选择。
+  const changeStartup = useCallback((mode: StartupMode) => {
+    setStartupConfigured(true);
+    setStartupMode(mode);
+    persistSetting(SETTING_AUTO_LOCAL, mode === "restore" || mode === "ask" ? mode : mode === "local" ? "1" : "0");
   }, [persistSetting]);
   // 十五轮：选中即复制开关（默认关）
   const changeCopyOnSelect = useCallback((on: boolean) => {
@@ -5535,30 +5711,32 @@ export default function App() {
   // 启动读一次存档。不再依赖「当前没有会话」：自动本机占着首屏时清单同样要就位，
   // 命令面板的恢复入口才出得来。tabs 域优先；升级前的库、或新版本从没武装过时
   // 盘上只有 sessions 域——换算成标签结构，入口照常出现。
-  useEffect(() => {
-    let dead = false;
-    invoke("get_workspace")
-      .then((ws) => {
-        if (dead) return;
-        setWsArchive(sanitizeWorkspaceTabs(ws?.tabs ?? null) ?? legacyTabs(ws?.sessions ?? null));
-      })
-      .catch(() => {});
-    return () => { dead = true; };
-  }, []);
-  // 两个恢复入口的下游只认旧形状：由存档派生（主机清单按标签序去重；每主机的组合）
   const lastSessionHosts = useMemo(() => (wsArchive ? legacySessionsOf(wsArchive.tabs).last : []), [wsArchive]);
   const lastWorkspaceCombos = useMemo(() => (wsArchive ? legacySessionsOf(wsArchive.tabs).panes : []), [wsArchive]);
   // —— P3 会话现场恢复：欢迎页「恢复上次现场」数据源（退出快照，vault KV 加密）——
   const [restoreEntries, setRestoreEntries] = useState<RestoreEntry[]>([]);
+  const remainingScenes = useMemo(() => pendingScenes(restoreEntries, hosts, sessions), [restoreEntries, hosts, sessions]);
+  const [restorePrompt, setRestorePrompt] = useState<{ resolve: (choice: RestoreChoice) => void } | null>(null);
   // 恢复进行中的全屏阻断层（用户要求）：恢复是串行建连+重放，中途点击（关标签/
   // 切会话/再点恢复）既没意义也可能搅乱格子重开——罩住吃掉点击，附进度文案。
   // ref 只防重入不重渲染，这里要渲染遮罩所以另立 state；finally 一并清。
   const [restoring, setRestoring] = useState<{ done: number; total: number } | null>(null);
   useEffect(() => {
     let dead = false;
-    invoke("read_restore", {})
-      .then((rs) => { if (!dead) setRestoreEntries(rs); })
-      .catch(() => { if (!dead) setRestoreEntries([]); });
+    void Promise.all([
+      invoke("get_workspace").catch(() => null),
+      invoke("read_restore", {}).catch(() => [] as RestoreEntry[]),
+      Promise.resolve().then(() => inTauri
+        ? invoke("get_setting", { key: SETTING_AUTO_LOCAL })
+        : localStorage.getItem(SETTING_AUTO_LOCAL)).catch(() => null),
+    ]).then(([ws, entries, mode]) => {
+      if (dead) return;
+      setWsArchive(sanitizeWorkspaceTabs(ws?.tabs ?? null) ?? legacyTabs(ws?.sessions ?? null));
+      setRestoreEntries(entries);
+      setStartupConfigured(mode != null);
+      setStartupMode(startupModeOf(mode));
+      setStartupReady(true);
+    });
     return () => { dead = true; };
   }, []);
   const toggleHostbar = useCallback((open: boolean, focusSearch?: boolean) => {
@@ -6160,6 +6338,8 @@ export default function App() {
   const escKeepFocusRef = useRef(false);
   const closeTopOverlayRef = useRef<() => boolean>(() => false);
   closeTopOverlayRef.current = (): boolean => {
+    if (preview) { setPreview(null); return true; }
+    if (desk) { setDesk(undefined); return true; }
     if (projects.open) { projects.close(); return true; }
     if (draftPad.open) { draftPad.close(); return true; }
     // 文件动作菜单 z-index 高于一切遮罩（z200），先关它、且只关它（保留文件面板）。
@@ -6197,6 +6377,7 @@ export default function App() {
     if (queueOpen) { setQueueOpen(false); return true; }
     if (detail || detailErr) { closeDetail(); return true; }
     if (tabMenu) { setTabMenu(null); return true; }
+    if (sessionMenu) { setSessionMenu(null); return true; }
     if (hostMenu) { setHostMenu(null); return true; }
     if (termMenu) { setTermMenu(null); return true; }
     if (recentMenu) { setRecentMenu(null); return true; }
@@ -6343,7 +6524,7 @@ export default function App() {
       // §7.4：表单编辑焦点判定（终端 textarea 不算——终端里 ⌘ 组合照常响应）
       const ae = document.activeElement;
       if (ae?.closest(".draft-pad") && (ev.isComposing || ev.keyCode === 229)) return;
-      if (ev.key === "Escape" && ae?.closest(".session-picker")) return;
+      if (ev.key === "Escape" && (ae?.closest(".session-picker") || ae?.closest(".sc-composer")?.querySelector(".sc-completion"))) return;
       const inForm = !!(ae instanceof HTMLElement &&
         (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT" || ae.isContentEditable) &&
         !ae.classList.contains("xterm-helper-textarea"));
@@ -6355,6 +6536,10 @@ export default function App() {
         hasActiveTab: !!sidRef.current,
         keymap: keymapRef.current,
       });
+      if (!a && !inForm && !ev.isComposing && !ev.repeat && !ev.altKey && ev.shiftKey && (ev.ctrlKey || ev.metaKey) &&
+          ev.code === "Period" && !modalRef.current && !isMobilePlatform() && nextAgent.current()) {
+        ev.preventDefault(); ev.stopPropagation(); return;
+      }
       if (!a) return;
       // 大屏键入焦点（.tw-input，监控墙隐藏输入框）：键入不触发应用动作——
       // Ctrl+W 在 shell 里是 werase 不是关标签、Ctrl+F 是向历史搜索不是开查找
@@ -7144,7 +7329,7 @@ export default function App() {
       await invoke("close_session", { sid: id });
     } catch (e) {
       setConnError({ title: t("关闭会话失败"), detail: errMsg(e) + t("——标签与画面保留，可再次关闭重试") });
-      return; // §6.4 关闭失败：不 dispose、不动标签
+      return false; // §6.4 关闭失败：不 dispose、不动标签
     }
     subscribedRef.current.delete(id);
     const entry = termsRef.current.get(id);
@@ -7214,6 +7399,7 @@ export default function App() {
     // 并按该标签的记忆恢复主视图/格子。
     if (refocus && sidRef.current) requestAnimationFrame(() => focusTermFor(sidRef.current!));
     refreshLists();
+    return true;
   }, [detach, applyPanes, fitTerminal, refreshLists, focusTermFor,
     groupOf, dissolveGroup, focusSession, restoreHostAfterClose]);
 
@@ -7283,7 +7469,7 @@ export default function App() {
       .catch(() => { if (alive) setConfirmImpact(null); });
     return () => { alive = false; };
   }, [confirm]);
-  // R23（§6.4 退出应用）：主窗口关闭=请求退出 → 汇总确认；「结束会话并退出」关全部会话后退出
+  // 主窗口退出先汇总影响，持久会话仅释放本地连接。
   const [quitSummary, setQuitSummary] = useState<{ sessions: SessionInfo[]; forwards: number } | null>(null);
   // §7.4 弹窗 focus trap（调用须在全部相关 state 声明之后；hook 序恒定）
   useDialogFocus(showSettings, settingsPanelRef);
@@ -7352,30 +7538,17 @@ export default function App() {
     if (!quitSummary || quitBusyRef.current) return;
     quitBusyRef.current = true;
     setQuitBusy(true);
-    // 只处理用户确认弹窗中列出的临时附件。逐项核验当前关闭偏好与 writer。
-    const ending = quitSummary.sessions.filter(temporary);
-    if (ending.length) {
-      const results = await Promise.allSettled(ending.map(async s => {
-        const [remoteId,epoch] = s.persistent!;
-        await invoke("terminate_attached_session", {sid:s.id, remoteId, epoch, onlyTemporary:true});
-        await invoke("remove_persistent_ref", {hostId:s.host_id, sessionId:remoteId});
-        await invoke("close_session", {sid:s.id});
-      }));
-      await Promise.allSettled([refreshLists(), refreshPersistentRefs()]);
-      if (results.some(r=>r.status==="rejected")) {
-        quitBusyRef.current = false;
-        setQuitBusy(false);
-        await cancelQuit();
-        pushToast("err", t("部分临时任务未确认结束，已取消退出，请核对远端会话"));
-        return;
-      }
-    }
+    // 应用退出仅释放持久附件。只有用户在单会话确认框明确选择结束才终止 PTY。
     // 受控退出前冲刷标签结构存档：核心随后采集退出快照，两者出自同一拍——
     // 「恢复上次现场」才能拿快照定成员、拿存档补分屏与布局（planSceneRestore）。
     // 防抖补写若还挂着就此结算；写链卡住不得拦住退出（2s 放行）。
     if (wsSaveTimerRef.current !== null) { window.clearTimeout(wsSaveTimerRef.current); wsSaveTimerRef.current = null; }
     try {
-      await Promise.race([persistWorkspace(), new Promise((r) => setTimeout(r, 2000))]);
+      const streamViews = Object.keys(consoleModes).filter(id => consoleModes[id] === "stream")
+        .concat([...restoreStreams.current]).map(id => mainViewIdOf(id)).filter(Boolean);
+      await Promise.race([Promise.allSettled([persistWorkspace(), invoke("set_setting", {
+        key: "ui.v2.restore.streams", value: JSON.stringify(streamViews),
+      })]), new Promise((r) => setTimeout(r, 2000))]);
     } catch { /* 存档失败不拦退出 */}
     // 会话收口已下沉 quit_app（shutdown_all：close_session 同口径 + 卡住强制
     // 摘表的超时预算）——FE 逐个 close 曾可能被悬挂会话卡死在退出前一步。
@@ -7400,6 +7573,30 @@ export default function App() {
     const endpoint = endpoints.get(s.id);
     return endpoint ? endpointText(endpoint) : s.kind === "local" ? s.host_name : "";
   };
+  const sessionIdentity = (s:SessionInfo) => JSON.stringify([s.id,s.created_at,s.host_id,s.persistent,endpoints.get(s.id)]);
+  const previewIdentity = current ? sessionIdentity(current) : "";
+  const deskValid = ()=>!!desk && sidRef.current===desk.sid && desk.identity===previewIdentity && current?.state==="Connected";
+  useLayoutEffect(()=>{
+    if(desk&&!deskValid())setDesk(undefined);
+    const ids=new Set(sessions.filter(s=>s.state==="Connected").map(sessionIdentity));
+    for(const key of deskPins.current.keys())if(!ids.has(key))deskPins.current.delete(key);
+  },[sessions,desk,previewIdentity,endpoints]);
+  const previewValid = () => !!preview && sidRef.current === preview.sid && preview.identity === previewIdentity &&
+    current?.state === "Connected";
+  useLayoutEffect(() => {
+    if (preview && !previewValid()) setPreview(null);
+  });
+  openLinkRef.current = (origin, raw, url, base) => {
+    if (!current || current.id !== origin || origin !== sidRef.current) return;
+    const tunnel = current.kind === "ssh" && loopback(raw);
+    if (url && (isMobilePlatform() || !tunnel && !/^file:\/\/(?:localhost)?\//i.test(raw))) {
+      if (/^https?:\/\//i.test(raw)) openExternal(raw);
+      return;
+    }
+    if (current.state !== "Connected" || isMobilePlatform()) return;
+    setPreview({sid:origin, raw, identity:previewIdentity, host:sessionEndpoint(current) || current.host_name,
+      local:current.kind==="local", cwd:base ?? null});
+  };
   const editor = useRemoteEditor(sid, pushToast);
   const clipImage = useClipboardImage({
     current, endpoint: current ? sessionEndpoint(current) : "",
@@ -7421,6 +7618,18 @@ export default function App() {
       pasteConfirm || osc52Ask || pendingDrop || paletteOpen || persistentModal || monitorOpen || tmuxWallSid),
     identity: JSON.stringify(current && endpoints.get(current.id)) ?? "",
   });
+  useEffect(()=>{
+    if(!handoff)return;
+    setHandoff(undefined);
+    const append=draftPad.appendPath ?? composerAppend.current;
+    if(!current || current.id!==handoff.sid || sidRef.current!==handoff.sid || current.state!=="Connected" ||
+      handoff.identity!==previewIdentity || current.persistent_read_only || current.panes?.length || splitPanes ||
+      broadcastRef.current.length || !append || document.hidden || !document.hasFocus() || document.querySelector("dialog[open]")){
+      pushToast("info",t("目标终端已变化，未加入草稿"));return;
+    }
+    append(handoff.value);
+    pushToast("ok",t("已加入目标草稿，未发送"));
+  },[handoff]);
   const projects = useProjects({
     armProjectHooks,
     refs: persistentRefs, attaching, history: sessionHistory,
@@ -7430,12 +7639,12 @@ export default function App() {
     active: () => sidRef.current, navigation: () => focusGenRef.current,
     blocked: () => modalRef.current || broadcastRef.current.length > 0 || !!splitPanes,
     pick: target => void attachSession(target), toast: pushToast,
-    connect: (h, onDone) => createSession(h, false, undefined, undefined, true, { onDone, newProject: true }, true),
+    connect: (h, onDone) => createSession(h, false, undefined, undefined, true, { onDone, newProject: true }),
   });
-  const dialogModal = !!(projects.open || draftPad.open || editor.modal || clipImage.open || paletteOpen || persistentModal || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
+  const dialogModal = !!(desk || preview || projects.open || draftPad.open || editor.modal || clipImage.open || paletteOpen || persistentModal || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || sessionMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
     || detail || detailErr || showAddHost || showQuickConnect || showSettings
     || !!restoring);
-  const modal = !!(projects.open || draftPad.open || editor.modal || clipImage.open || paletteOpen || persistentModal || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
+  const modal = !!(desk || preview || projects.open || draftPad.open || editor.modal || clipImage.open || paletteOpen || persistentModal || authPromptQueue.length > 0 || hostKeyQueue.length > 0 || confirm || quitSummary || pasteConfirm || osc52Ask || splitMenu || tmuxMenu || tabMenu || sessionMenu || hostMenu || termMenu || recentMenu || pendingDrop || keyCapture
     || detail || detailErr || showAddHost || showQuickConnect || showSettings
     // 大屏覆盖层与 tmux 墙是整幅视觉顶层：不收进模态门的话，Ctrl/⌘F 会在遮罩
     // 后面打开看不见的搜索框并抢焦，Ctrl/⌘W 还会在墙后面弹「关闭会话」确认。
@@ -7504,17 +7713,31 @@ export default function App() {
       noteTerminalFocus(true, t);
     }
   }, [modal, inTauri, noteTerminalFocus]);
-  const requestCloseSession = useCallback((s: SessionInfo) => {
+  const requestCloseSession = (s: SessionInfo, action: "choose" | "detach" | "end" = "choose") => {
     if (s.state === "Disconnected") { void disconnectSid(s.id); return; }
-    if (retention.busy.has(s.id)) return;
-    setConfirm({ kind: "closeSession", sid: s.id, onlyTemporary: temporary(s),
-      terminate: temporary(s) ? s.persistent! : undefined, hostName: tabStateRef.current.names[s.id] ?? s.host_name, persistent: !!s.persistent, paneCount: s.panes?.length ?? 0 });
-  }, [disconnectSid, retention.busy]);
+    const writable = s.persistent && !s.persistent_read_only && s.state === "Connected" ? s.persistent : undefined;
+    if (action === "end" && !writable) return;
+    const ask = () => setConfirm({kind:"closeSession", sid:s.id, hostId:s.host_id,
+      hostName:sessionLabels.get(s.id) || s.host_name, persistent:!!s.persistent,
+      paneCount:s.panes?.length ?? 0, terminate:action === "end" ? writable : undefined,
+      choice:action === "choose" ? writable : undefined });
+    // 自动断开只能跳过无传输、无转发的关闭确认。查询失败时保留人工确认。
+    if (s.persistent && action !== "end" && retention.detach && !transfers.some(x =>
+      (!x.sid || x.sid === s.id) && ["running","queued","committing","cancelling","awaiting"].includes(x.status))) {
+      void Promise.all([invoke("list_forwards",{sid:s.id}), invoke("list_transfers")]).then(([rows,tasks]) => {
+        if (rows.length || tasks.some(x => x.session_id === s.id &&
+          ["Running","Queued","Committing","Cancelling","AwaitingDecision","OutcomeUnknown"].includes(x.status))) ask();
+        else void disconnectSid(s.id);
+      }, ask);
+      return;
+    }
+    ask();
+  };
   const deleteHost = async (id: string) => {
     try {
       await invoke("delete_host", { id });
       projects.removeHost(id);
-      retention.configure(id, false);
+      retention.configure(id, false, true);
       await refreshLists();
     } catch (e) {
       setConnError({ title: t("删除主机失败"), detail: friendlyError(e) });
@@ -7524,25 +7747,29 @@ export default function App() {
   // 后失败并弹「删除失败」，用户明明成功却以为出错。busy 期间二次点击直接丢弃。
   const [confirmBusy, setConfirmBusy] = useState(false);
   const confirmBusyRef = useRef(false);
-  const confirmAction = async () => {
+  const confirmAction = async (action?: "end" | "remember") => {
     if (!confirm || confirmBusyRef.current) return;
     confirmBusyRef.current = true;
     setConfirmBusy(true);
     try {
       if (confirm.kind === "closeSession") {
-        if (confirm.terminate) {
-          const [remoteId, epoch] = confirm.terminate;
+        const terminate = confirm.terminate ?? (action === "end" ? confirm.choice : undefined);
+        if (action === "end" && !terminate) return;
+        if (terminate) {
+          const [remoteId, epoch] = terminate;
           try {
-            await invoke("terminate_attached_session", { sid: confirm.sid, remoteId, epoch, onlyTemporary: confirm.onlyTemporary });
+            await invoke("terminate_attached_session", { sid: confirm.sid, remoteId, epoch });
             pushToast("ok", t("远端已接受终止请求"));
-            const ref = persistentRefs.find(x => x.session_id === remoteId && x.session_epoch === epoch);
-            if (ref) dismissPersistentRef(ref);
+            const ref = persistentRefs.find(x => x.host_id === confirm.hostId && x.session_id === remoteId && x.session_epoch === epoch);
+            if (ref) forgetHistory(ref);
+            await refreshPersistentRefs();
           } catch (e) {
             pushToast("err", friendlyError(e));
             return;
           }
         }
-        await disconnectSid(confirm.sid);
+        const ok = await disconnectSid(confirm.sid);
+        if (ok && confirm.choice && !terminate && action === "remember") retention.rememberDetach(true);
       }
       else if (confirm.kind === "deleteHost") await deleteHost(confirm.id);
       else {
@@ -7623,6 +7850,10 @@ export default function App() {
   const openSearch = useCallback((paneKey?: string) => {
     const owner = sidRef.current;
     if (!owner) return;
+    if (!paneKey && streamSearchRef.current) {
+      streamSearchRef.current();
+      return;
+    }
     const target = terminalFocusTarget(document.activeElement, owner);
     const key = paneKey
       ?? (target.paneId != null ? `${target.sid}:${target.paneId}` : "main");
@@ -7639,7 +7870,7 @@ export default function App() {
 
   // 关闭搜索：清“发起搜索”那个会话的高亮，焦点还给该标签上次落焦的终端/格子
   // （tmux 格子聚焦或最大化时不再被拉回隐藏的主视图）。
-  const closeSearch = useCallback(() => {
+  const closeSearch = useCallback((restoreFocus = true) => {
     setSearchOpen(false);
     // 关闭即清查询与计数：否则重开时输入框与「1/N」还停在上一轮的值，但高亮
     // 已被 clearDecorations 清掉，界面自相矛盾。
@@ -7654,6 +7885,7 @@ export default function App() {
     searchAddonRef.current = null;
     searchTargetKeyRef.current = null;
     searchSidRef.current = null;
+    if (!restoreFocus) return;
     const sid = sidRef.current;
     if (sid) focusTermForRef.current(sid);
     else xtermRef.current?.focus();
@@ -7663,8 +7895,9 @@ export default function App() {
   // （否则搜索框留在屏幕上但已失焦，下一次键入直接进新 shell）。
   useEffect(() => {
     if (!searchOpen) return;
-    if (searchSidRef.current && searchSidRef.current !== sid) closeSearch();
-  }, [sid, searchOpen, closeSearch]);
+    if (streamSearchRef.current) closeSearch(false);
+    else if (searchSidRef.current && searchSidRef.current !== sid) closeSearch();
+  }, [sid, searchOpen, closeSearch, activeConsoleMode, streamAltScreen, splitPanes]);
   // 旧 Esc 浮层链已并入统一 action 分发（closeTopOverlayRef，R13）。
   // 输入控件语义：无浮层时 Esc 原样透传（搜索框自带关闭不变）；
   // 有浮层时浮层优先消费（§7.3）——与旧「INPUT/TEXTAREA 一律不劫持」相比，
@@ -7676,7 +7909,7 @@ export default function App() {
     const title = cur ? `${cur.host_name} — TinySSH` : t("TinySSH — 原生持久 SSH 工作台");
     document.title = title;
     if (inTauri) void getCurrentWindow().setTitle(title).catch(() => {});
-  }, [sid, sessions]);
+  }, [sid, sessions, locale]);
 
   // 指纹确认决定：本地先移除（后端决定即从待决表清掉）；挂起的 create_session 随决定继续或报错
   const decideHostKey = async (item: PendingHostKey, accept: boolean) => {
@@ -7692,7 +7925,8 @@ export default function App() {
   // R21（§6.3）：焦点代际推进——浮层「打开沿」推进（关闭不推进：用户刚回到当前
   // 会话属已知意图，此后完成的连接仍不得从当前会话抢焦点，代际已含开浮层那跳）。
   // 门卡（TOFU/2FA）不入列——它们属于连接自身流程，置位会误伤前台「信任后落终端」
-  const overlayOpen = searchOpen || paletteOpen || broadcastOpen || !!persistentModal || monitorOpen || !!tmuxWallSid || showSettings || showAddHost || showImport
+  // 从首连提示进入的安装进度属于本次建连，自身不能作废已登记的前台导航。
+  const overlayOpen = searchOpen || paletteOpen || broadcastOpen || (!!persistentModal && !persistentModal.busy) || monitorOpen || !!tmuxWallSid || showSettings || showAddHost || showImport
     || toolsOpen || tabsMenuOpen || focusHostMenu || rightPanel !== null || !!confirm || !!pendingDrop;
   const overlayPrevRef = useRef(overlayOpen);
   useEffect(() => {
@@ -7954,7 +8188,10 @@ export default function App() {
       upsertTransfer({ id: tempId, kind: "Upload", name, remote, local: p, status: "running" });
       try {
         const h = await invoke("upload_file", { sid: s, local: p, remote });
-        setTransfers((cur) => cur.map((c) => (c.id === tempId ? { ...c, id: h.id, remote: h.remote, local: h.local } : c)));
+        // transfer-event 可能在 invoke 返回前已写入真实 id：已存在则直接移除占位卡，避免重复 key 与僵尸行
+        setTransfers((cur) => cur.some((x) => x.id === h.id)
+          ? cur.filter((c) => c.id !== tempId)
+          : cur.map((c) => (c.id === tempId ? { ...c, id: h.id, remote: h.remote, local: h.local } : c)));
         noticeTransferStart("Upload", name, h.id);
       } catch (e) {
         setTransfers((cur) => cur.map((c) => (c.id === tempId ? { ...c, status: "failed", error: friendlyError(e) } : c)));
@@ -8007,7 +8244,9 @@ export default function App() {
     upsertTransfer({ id: tempId, kind: "Download", name, remote: rp, local: local ?? "…", status: "running" });
     try {
       const h = await invoke("download_file", { sid: s, remote: rp, local });
-      setTransfers((cur) => cur.map((c) => (c.id === tempId ? { ...c, id: h.id, remote: h.remote, local: h.local } : c)));
+      setTransfers((cur) => cur.some((x) => x.id === h.id)
+        ? cur.filter((c) => c.id !== tempId)
+        : cur.map((c) => (c.id === tempId ? { ...c, id: h.id, remote: h.remote, local: h.local } : c)));
       noticeTransferStart("Download", name, h.id);
     } catch (e) {
       setTransfers((cur) => cur.map((c) => (c.id === tempId ? { ...c, status: "failed", error: friendlyError(e) } : c)));
@@ -8093,6 +8332,29 @@ export default function App() {
       return false;
     }
   }, [loadDir]);
+
+  // 链接回调按会话保持稳定，避免无关状态变化让所有历史回合重新解析 ANSI。
+  const openStreamUrl = useCallback((url: string) => {
+    if (sid) openLinkRef.current(sid, url, true);
+  }, [sid]);
+  const openStreamPath = useCallback((raw: string) => {
+    if (!sid || sid !== sidRef.current) return;
+    if (!raw.startsWith("/") || /\.[^/]+$|:\d+$|#L\d+$/i.test(raw)) {
+      openLinkRef.current(sid, raw, false);
+      return;
+    }
+    const path = raw.replace(/\/+$/, "") || "/";
+    void invoke("sftp_stat", { sid, path }).then(st => {
+      if (sid !== sidRef.current) return;
+      if (!st.is_dir) return openLinkRef.current(sid, raw, false);
+      setRightPanel("files");
+      void navigateTo(path);
+    }).catch(() => {
+      if (sid !== sidRef.current) return;
+      setRightPanel("files");
+      void navigateTo(path.slice(0, path.lastIndexOf("/")) || "/");
+    });
+  }, [sid, navigateTo]);
 
   // R31 §350 返回/前进：栈内存的是已访问 canonical 路径，直接 loadDir（不再入栈）。
   // 只在目标加载成功时提交历史。失败、切会话和被新导航取代都不消费栈。
@@ -8261,6 +8523,26 @@ export default function App() {
     setSftpMenu({ source: sidRef.current, dir: sftpPathRef.current, generation: sftpGenRef.current, name: e.name, x: ev.clientX, y: ev.clientY, isDir: e.is_dir, kind: e.kind });
   }, [sessionOnline]);
   useEffect(() => { if (!sessionOnline) setSftpMenu(null); }, [sessionOnline]);
+  const downloadBatch = useCallback(async (s: string, targets: string[], active: () => boolean = () => true) => {
+    // 0.10.0 轮：另存为模式下批量（>1 个文件）只弹**一次目录选择器**——用户反馈
+    // 「每个文件都要选保存太繁」。取消=整批不发起；单文件仍走逐文件另存（可改名）。
+    // 模式关时维持既有语义：直接落上次下载目录，零对话框。
+    let batchDir: string | null = null;
+    if (sftpSaveAs && targets.length > 1) {
+      try {
+        batchDir = await invoke("pick_save_dir", { defaultDir: downloadDirRef.current });
+      } catch (e) {
+        pushToast("err", t("选择目录失败：{0}", friendlyError(e)));
+        return false;
+      }
+      if (!batchDir) return false; // 用户取消——整批不发起
+    }
+    for (const target of targets) {
+      if (!active()) return false;
+      await downloadRemote(target, { sid: s, local: batchDir ? joinPath(batchDir, pathBasename(target)) : undefined });
+    }
+    return true;
+  }, [downloadRemote, pushToast, sftpSaveAs]);
   const sftpDownloadSelected = useCallback(async () => {
     const s = sidRef.current;
     if (!s || !sftpEntries || sftpSel.size === 0) return;
@@ -8274,22 +8556,7 @@ export default function App() {
       else if (e.kind === "other") skippedOther++;
       else targets.push(joinPath(sftpPathRef.current, n));
     }
-    // 0.10.0 轮：另存为模式下批量（>1 个文件）只弹**一次目录选择器**——用户反馈
-    // 「每个文件都要选保存太繁」。取消=整批不发起；单文件仍走逐文件另存（可改名）。
-    // 模式关时维持既有语义：直接落上次下载目录，零对话框。
-    let batchDir: string | null = null;
-    if (sftpSaveAs && targets.length > 1) {
-      try {
-        batchDir = await invoke("pick_save_dir", { defaultDir: downloadDirRef.current });
-      } catch (e) {
-        pushToast("err", t("选择目录失败：{0}", friendlyError(e)));
-        return;
-      }
-      if (!batchDir) return; // 用户取消——整批不发起
-    }
-    for (const target of targets) {
-      await downloadRemote(target, { sid: s, local: batchDir ? joinPath(batchDir, pathBasename(target)) : undefined });
-    }
+    if (!await downloadBatch(s, targets)) return;
     if (skippedDirs > 0 || skippedOther > 0) {
       const parts: string[] = [];
       if (skippedDirs > 0) parts.push(t("{0} 个目录", skippedDirs));
@@ -8298,7 +8565,7 @@ export default function App() {
         ? t("已开始下载 {0} 个文件；{1}不支持直接下载", targets.length, parts.join(t("、")))
         : t("{0}不支持直接下载——请进入目录选择其中的文件", parts.join(t("、"))));
     }
-  }, [sftpEntries, sftpSel, downloadRemote, pushToast, sftpSaveAs]);
+  }, [sftpEntries, sftpSel, downloadBatch, pushToast]);
 
   // R31 §350 键盘导航：列表容器获焦后方向键移动光标、Home/End 跳端、Enter 激活
   //（目录进入/文件动作菜单）、Space 切换选中；不与筛选输入抢键（各自 onKeyDown 独立）
@@ -8376,6 +8643,9 @@ export default function App() {
     };
     const reference = projects.files.reference(path);
     return {
+      onPreviewFile: !isDir && kind !== "symlink" ? () => {
+        if (valid()) openLinkRef.current(current.id, path, false);
+      } : undefined,
       onDraftPath: draftPad.appendPath ? () => { if (valid()) draftPad.appendPath?.(path); } : undefined,
       onProject: isDir && kind !== "symlink" ? () => { if (valid()) projects.files.fromFolder(path); } : undefined,
       reference: reference && { ...reference, valid },
@@ -8423,11 +8693,17 @@ export default function App() {
   // demo = 800ms 轮询 list_transfers（模拟事件通道的双路镜像，session-state 同工艺）
   useEffect(() => {
     if (!inTauri) return;
-    const un = tauriListen(
+    const unEvent = tauriListen(
       listen<TransferTask>("transfer-event", (e) => applyTransferTask(e.payload)),
     );
+    const unResync = tauriListen(
+      listen<number>("transfer-resync", () => { void refreshTransfers(); }),
+    );
     void refreshTransfers();
-    return un;
+    return () => {
+      unEvent();
+      unResync();
+    };
   }, [inTauri, applyTransferTask, refreshTransfers]);
   useEffect(() => {
     if (inTauri) return;
@@ -8435,29 +8711,51 @@ export default function App() {
     return () => clearInterval(t);
   }, [inTauri, refreshTransfers]);
 
-  // 传输终态 toast（§六）：running → done/failed 迁移时通知；卡片本身仍常显，
-  // 即时失败（未接入会话等）有卡可见不重复 toast；取消是用户主动动作不打扰。
-  // 下载完成附带「打开所在文件夹」（0.10.0 轮，用户需求）：同卡「定位」语义
-  // （reveal_path 资源管理器 /select 选中文件），无有效本地路径（pending/… 占位）不给动作
+  // 传输终态 toast（§六）：从任意非终态（queued/running/committing/awaiting/cancelling）
+  // 迁移到 done/failed/unknown 时通知；卡片本身仍常显，即时失败（prev=undefined）有卡可见不重复 toast；
+  // 取消是用户主动动作不打扰。上传落盘到当前正在浏览的目录时自动刷新文件面板。
   const prevTransferStatus = useRef<Map<string, string>>(new Map());
   useEffect(() => {
+    let shouldRefreshDir = false;
     for (const tv of transfers) {
       const prev = prevTransferStatus.current.get(tv.id);
+      const wasActive = prev === "queued" || prev === "running" || prev === "committing"
+        || prev === "awaiting" || prev === "cancelling";
       // 终态先撤开始提示（#44）：完成/失败 toast 取代「开始上传/下载」，两条不叠。
       // 只认登记过的 id——旧卡早已终态，不能让新发起的那笔被误撤。
       if ((tv.status === "done" || tv.status === "failed" || tv.status === "cancelled"
-        || tv.status === "skipped" || tv.status === "interrupted")
+        || tv.status === "skipped" || tv.status === "interrupted" || tv.status === "unknown")
         && startNoticeIdsRef.current.delete(tv.id)) clearStartNotice();
-      if (prev === "running" && tv.status === "done") {
-        pushToast("ok", t("传输完成：{0}", tv.name),
-          tv.kind === "Download" && !tv.local.startsWith("pending") && tv.local !== "…"
-            ? { label: t("打开所在文件夹"), title: t("在文件管理器中显示下载的文件"), run: () => { void locateTransfer(tv); } }
-            : undefined);
+      if (wasActive && tv.status === "done") {
+        const action = tv.kind === "Download" && !tv.local.startsWith("pending") && tv.local !== "…"
+          ? { label: t("打开所在文件夹"), title: t("在文件管理器中显示下载的文件"), run: () => { void locateTransfer(tv); } }
+          : tv.kind === "Upload" && tv.sid && tv.sid === sidRef.current
+            ? { label: t("查看文件"), title: t("在文件面板打开目标目录"), run: () => { void locateTransfer(tv); } }
+            : undefined;
+        pushToast("ok", t("传输完成：{0}", tv.name), action);
+        if (tv.kind === "Upload" && tv.sid === sidRef.current && rightPanelRef.current === "files" && sftpPathRef.current) {
+          const uploadedDir = parentPath(tv.remote);
+          if (uploadedDir && trimPathEnd(uploadedDir) === trimPathEnd(sftpPathRef.current)) {
+            shouldRefreshDir = true;
+          }
+        }
       }
-      if (prev === "running" && tv.status === "failed") pushToast("err", t("传输失败：{0}——{1}", tv.name, tv.error ?? t("未知错误")));
+      if (wasActive && tv.status === "failed") {
+        pushToast("err", t("传输失败：{0}——{1}", tv.name, tv.error ?? t("未知错误")));
+      }
+      if (wasActive && tv.status === "unknown") {
+        pushToast("err", t("传输结果未知：{0}——请打开传输队列核实", tv.name), {
+          label: t("查看队列"),
+          title: t("打开传输队列核实结果"),
+          run: () => setQueueOpen(true),
+        });
+      }
       prevTransferStatus.current.set(tv.id, tv.status);
     }
-  }, [transfers, pushToast, locateTransfer, clearStartNotice]);
+    if (shouldRefreshDir && sftpPathRef.current) {
+      void loadDir(sftpPathRef.current);
+    }
+  }, [transfers, pushToast, locateTransfer, clearStartNotice, loadDir]);
 
   // R33 §354 拖放落点分区：文件面板落点=直接上传到正在浏览的目录（不确认）；
   // 其余落点（终端等）=目标确认卡。物理像素→逻辑像素后与面板实测矩形求交，
@@ -8476,13 +8774,19 @@ export default function App() {
       void startUploads(paths, undefined);
       return;
     }
+    const activeSession = sessionsRef.current.find((x) => x.id === s);
+    if (activeSession && activeSession.state !== "Connected") {
+      pushToast("err", t("当前会话未连接，请先重连后再上传"));
+      return;
+    }
     const rp = rightPanelRef.current;
     let zone: "panel" | "term" = "term";
     if (pos && rp === "files") {
       const r = taskPanelRef.current?.getBoundingClientRect();
       if (r && pos.x >= r.left && pos.x <= r.right && pos.y >= r.top && pos.y <= r.bottom) zone = "panel";
     }
-    if (zone === "panel") { void startUploads(paths, sftpPathRef.current || undefined, s); return; }
+    // 面板打开且已定位具体浏览目录时直接上传；若面板尚未加载目录则退回确认卡，避免静默落到未知目录
+    if (zone === "panel" && sftpPathRef.current) { void startUploads(paths, sftpPathRef.current, s); return; }
     // 可信目标=该会话 session_cwd（shell 集成上报，与定位钮同源）；不可信而面板可见
     // 且正在浏览 → 以浏览目录预填；不可见面板旧路径一律不借用（§354）——面板关闭时
     // 即使曾浏览过也不预填，留空必填
@@ -8570,6 +8874,7 @@ export default function App() {
     const dir = pendingDropDir.trim();
     if (!dir) return;
     dropConfirmBusyRef.current = true;
+    setPendingDropBusy(true);
     setPendingDropErr(null);
     try {
       const r = await invoke("sftp_resolve_path", { sid: pd.sid, path: dir });
@@ -8579,6 +8884,7 @@ export default function App() {
       setPendingDropErr(friendlyError(e));
     } finally {
       dropConfirmBusyRef.current = false;
+      setPendingDropBusy(false);
     }
   }, [pendingDrop, pendingDropDir, startUploads]);
 
@@ -8657,7 +8963,7 @@ export default function App() {
       if (!valid()) return;
       await createSession({ ...latest, shell_integration: true }, false, undefined, undefined, true, {
         onDone: target => { if (target && target === sidRef.current) setStreamOnReady(target); },
-      }, true);
+      });
     } catch (e) { pushToast("err", friendlyError(e)); }
   };
   const openHere = async (source: SessionInfo, host: Host, split: boolean) => {
@@ -8691,7 +8997,7 @@ export default function App() {
       }
       pushToast("info", t("新终端未就绪，已保留默认目录"));
     };
-    await createSession(host, split, undefined, source.local_shell ?? undefined, true, { onDone }, true);
+    await createSession(host, split, undefined, source.local_shell ?? undefined, true, { onDone });
   };
   const createSession = async (
     host: Host,
@@ -8699,7 +9005,7 @@ export default function App() {
     draft?: HostDraft,
     localShellPath?: string,
     localNew = true,
-    observer?: { newProject?: boolean; onAttempt?: (attemptId: string) => void; onDone?: (sid: string | null) => void; viewId?: string | null; configurePersistent?: boolean },
+    observer?: { restoring?: boolean; localCwd?: string; newProject?: boolean; onAttempt?: (attemptId: string) => void; onDone?: (sid: string | null) => void; viewId?: string | null },
     direct = false,
   ) => {
     if (!draft && needsHostPassword(host)) {
@@ -8717,31 +9023,25 @@ export default function App() {
       return false;
     }
     pendingHostsRef.current.add(lockId);
-    const managed = retention.managed.has(host.id);
-    const keep = preferredHosts.has(host.id);
-    if (!observer && !direct && !draft && !intoSplit && host.id !== "local" && (keep || managed)) {
+    if (!observer?.restoring && !direct && !draft && host.id !== "local" && preferredHosts.has(host.id)) {
       const navigation = ++focusGenRef.current;
+      setRecentHidden(host.id, false);
+      setConnError(null);
       try {
         const res = await invoke("open_persistent_session", { hostId: host.id, sessionName: host.name });
-        if (!keep) {
-          // 先建立可恢复的连接。设置失败仍展示原标签，绝不静默改开另一个终端。
-          try {
-            await invoke("set_session_retention", { sid: res.session_id, remoteId: res.report.session_id,
-              epoch: res.report.session_epoch, keepRunning: false });
-          } catch {
-            pushToast("err", t("未能设为临时会话，已保留远端任务"));
-          }
-        }
         setPersistentResumeBySid(prev => ({ ...prev, [res.session_id]: res.report }));
         wsArmRef.current();
         void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
-        const foreground = await finishPersistentOpen(res.session_id, navigation);
+        const foreground = await finishPersistentOpen(res.session_id, navigation, intoSplit ? enterSplitWith : undefined);
+        observer?.onDone?.(foreground ? res.session_id : null);
         const status = resumeStatus(res.report.quality);
         if (!status.ok) pushToast("err", host.name + " · " + status.text);
         else if (!foreground) pushToast("ok", t("已连接 {0}", host.name));
         return true;
       } catch (e) {
-        pushToast("err", friendlyError(e));
+        observer?.onDone?.(null);
+        setConnError({title:t("无法新建持久会话 · {0}", host.name),
+          detail:friendlyError(e) + " " + t("未改用普通 SSH。可右键主机新建普通 SSH，再检查助手。")});
         return false;
       } finally { pendingHostsRef.current.delete(lockId); }
     }
@@ -8768,6 +9068,7 @@ export default function App() {
         }
       }
       // 新一次 draft 提交：清掉上一次关窗留下的取消意图（否则会误杀本次）
+      if (observer?.restoring) opts = { ...opts, new_session: true, restoring: true, local_cwd: observer.localCwd };
       if (draft) quickCancelRequestedRef.current = false;
       const a = await (draft
         ? invoke("begin_connection_draft", { draft, opts: {} })
@@ -8810,6 +9111,9 @@ export default function App() {
           // 挂起状态，非已退役的预武装模式）：这条连接就是副格，建好即进分屏
           await enterSplitWith(final.session_id);
           await attachSession(final.session_id);
+          if (!direct && !draft && !observer) {
+            void retention.suggest(host, final.session_id, () => sidRef.current === final.session_id);
+          }
           if (localNew) askKeepaliveNotifPermission();
           observer?.onDone?.(final.session_id);
           pushToast("ok", t("已连接 {0}（{1}侧分屏）", host.name, splitDirRef.current === "tb" ? t("下") : t("右")));
@@ -8833,8 +9137,8 @@ export default function App() {
           pushToast("ok", t("已连接 {0}", host.name));
         } else if (focusGenRef.current === gen0 && !document.hidden && document.hasFocus() && !gatesBusy) {
           await attachSession(final.session_id);
-          if (observer?.configurePersistent && sidRef.current === final.session_id && document.hasFocus()) {
-            openPersistentModal({id:final.session_id,host_id:host.id,host_name:host.name});
+          if (!direct && !draft && !observer && localNew) {
+            void retention.suggest(host, final.session_id, () => sidRef.current === final.session_id);
           }
           if (localNew) askKeepaliveNotifPermission();
           pushToast("ok", t("已连接 {0}", host.name));
@@ -8948,13 +9252,13 @@ export default function App() {
   const restoringRef = useRef(false);
   const restoreCancelRef = useRef(false);
   const restoreAttemptsRef = useRef<Set<string>>(new Set());
-  const runRestore = async (plan: RestorePlan, mode: "scene" | "workspace"): Promise<Set<RestoreEntry> | null> => {
+  const runRestore = async (plan: RestorePlan, mode: "scene" | "workspace" | "startup"): Promise<Set<RestoreEntry> | null> => {
     if (restoringRef.current) return null;
     restoringRef.current = true;
     setAssembling(true);
     restoreCancelRef.current = false;
     wsSuspendRef.current++;
-    const masked = mode === "scene";
+    const masked = mode !== "workspace";
     const panels = plan.tabs.flatMap((tab) => tab.panels);
     const total = planPanelCount(plan);
     let busy = 0; // 在飞面板数
@@ -8985,7 +9289,7 @@ export default function App() {
     // 每条恢复直接持有 attempt ID：普通连接 20s 无进展即取消；门等待不计时；取消恢复
     // 会结算在途 attempt，不留下迟到会话（KI-104）。
     // shell：本机面板建会话时选的 shell（存档/快照按标签记）；null = 默认解析
-    const restoreConnect = async (host: Host, shell: string | null, viewId: string | null): Promise<{ sid: string | null; timedOut: boolean }> => {
+    const restoreConnect = async (host: Host, shell: string | null, viewId: string | null, localCwd?: string): Promise<{ sid: string | null; timedOut: boolean }> => {
       let attemptId: string | null = null;
       let closed = false;
       let resolveSid: (sid: string | null) => void = () => {};
@@ -8996,6 +9300,7 @@ export default function App() {
         resolveSid(sid);
       };
       void createSession(host, false, undefined, shell ?? undefined, true, {
+        restoring: true, localCwd,
         onAttempt: (id) => {
           attemptId = id;
           restoreAttemptsRef.current.add(id);
@@ -9065,6 +9370,7 @@ export default function App() {
         if (!status.ok) pushToast("err", (title || hostId) + " · " + status.text);
         return { sid: res.session_id, timedOut: false };
       } catch (e) {
+        void refreshPersistentRefs();
         pushToast("err", friendlyError(e));
         return { sid: null, timedOut: false };
       }
@@ -9175,7 +9481,7 @@ export default function App() {
           progress();
           const r = spec.persistent
             ? await restorePersistent(hostId, spec.persistent, spec.title, spec.viewId)
-            : await restoreConnect(host, spec.shell, spec.viewId);
+            : await restoreConnect(host, spec.shell, spec.viewId, spec.content?.local_cwd);
           busy--;
           if (!r.sid || r.timedOut || restoreCancelRef.current) {
             // 超时/取消时核心已经（或将）结算取消；若恰逢已 Ready，cancel_connection 的
@@ -9258,10 +9564,19 @@ export default function App() {
         }
         applyPanes();
         fitTerminal();
+        try {
+          const saved: unknown = JSON.parse(await invoke("get_setting", { key: "ui.v2.restore.streams" }) ?? "[]");
+          if (Array.isArray(saved)) for (const spec of panels) {
+            const id = sidOf(spec);
+            if (id && spec.viewId && saved.includes(spec.viewId)) restoreStreams.current.add(id);
+          }
+        } catch { /* 旧记录默认经典视图 */ }
         const { panel, emptyHost } = restoreDestination(plan, live, byHost ? visitsRef.current : null);
         const target = panel && sidOf(panel);
         const gatesBusy = hostKeyQueueRef.current.length > 0 || authPromptQueueRef.current.length > 0;
-        const mayFocus = focusGenRef.current === navGen && !document.hidden && document.hasFocus() && !gatesBusy;
+        // 冷启动可能早于窗口获得焦点。只在应用内部选中上次标签，不激活系统窗口。
+        const mayFocus = focusGenRef.current === navGen && !gatesBusy &&
+          (mode === "startup" || (!document.hidden && document.hasFocus()));
         if (mayFocus && emptyHost && roaming) {
           detach(true);
           setSelectedHost(emptyHost);
@@ -9336,8 +9651,8 @@ export default function App() {
   };
   // 入口一：欢迎页「恢复上次现场」——成员以退出快照为准（按钮上的条数就是它），
   // 结构（分屏的另一半、布局、标签序）向工作空间存档借
-  const restoreScenes = async (entries: RestoreEntry[]) => {
-    const consumed = await runRestore(planSceneRestore(wsArchive, entries), "scene");
+  const restoreScenes = async (entries: RestoreEntry[], startup = false) => {
+    const consumed = await runRestore(planSceneRestore(wsArchive, entries), startup ? "startup" : "scene");
     if (consumed) setRestoreEntries((cur) => cur.filter((e) => !consumed.has(e)));
   };
   // 入口二：「重连上次会话」——照存档逐标签重建，不带滚回内容
@@ -9858,10 +10173,12 @@ export default function App() {
     for (const s of sessions) {
       next.set(s.id, s.state);
       const was = prev.get(s.id);
+      if (was !== s.state && s.state !== "Connected") discardInput(s.id);
       if (was && was !== "Disconnected" && s.state === "Disconnected" && s.kind === "ssh" && s.id !== sidRef.current) {
         lost.push(s.host_name);
       }
     }
+    for (const id of prev.keys()) if (!next.has(id)) discardInput(id);
     prevSessionStatesRef.current = next;
     if (lost.length) pushToast("err", t("后台会话已断开：{0}", lost.join(t("、"))));
   }, [sessions, pushToast]);
@@ -9937,13 +10254,12 @@ export default function App() {
       });
     }
     // 本地终端一等公民轮：启动自动开本地终端占据首屏后，恢复枢纽收进面板常驻可达
-    //（「点了才连」语义不变，TOFU/双因素照旧）。门控用组件级 remoteOpen——
-    // 本地 PTY 标签不算「有会话」，否则自动开让空态恒假，恢复入口永不出现。
-    if (!remoteOpen && restoreEntries.length > 0) {
+    //（「点了才连」语义不变，TOFU/双因素照旧）。仅过滤已经打开的现场，其他主机仍可恢复。
+    if (remainingScenes.length > 0) {
       items.push({
-        id: "restore-scene", group: t("连接"), title: t("恢复上次现场（{0}）", restoreEntries.length),
+        id: "restore-scene", group: t("连接"), title: t("恢复上次现场（{0}）", remainingScenes.length),
         hint: t("受控退出时的屏幕快照——恢复走完整建连流程"), keywords: "恢复 现场 快照 restore",
-        run: () => { void restoreScenes(restoreEntries); },
+        run: () => { void restoreScenes(remainingScenes); },
       });
     }
     if (!remoteOpen && lastSessionHosts.length > 0) {
@@ -10131,7 +10447,7 @@ export default function App() {
       keywords: "标签 常驻 隐藏 自动 专注",
       run: () => { setZenStrip(!zenStripAuto); pushToast("ok", zenStripAuto ? t("专注模式标签条已改为常驻") : t("专注模式标签条已改为自动隐藏（顶缘浮标唤出）")); },
     });
-    items.push({
+    if (!isMobilePlatform()) items.push({
       id: "import-sshconfig", group: t("应用"), title: t("导入 ~/.ssh/config"),
       run: () => { if (focusMode) applyFocus(false); if (!hostbarOpen) toggleHostbar(true); setShowImport(true); setShowAddHost(false); setEditingHost(null); setPrefillEntry(null); },
     });
@@ -10317,6 +10633,30 @@ export default function App() {
   );
 
   const desktopLayout = wideDesktop && !isMobilePlatform() && !focusMode;
+  // 侧栏按完整标签顺序列出会话，跨主机分屏的两个成员可各自直达。
+  const ordinaryByHost = useMemo(() => {
+    const groups = new Map<string, SessionInfo[]>();
+    if (!desktopLayout) return groups;
+    for (const entry of displayTabEntries(tabEntries)) {
+      for (const session of entry.kind === "group" ? entry.members : [entry.session]) {
+        if (session.persistent || session.state === "Closed") continue;
+        const key = session.host_id.startsWith("quick-") ? "quick-" : session.host_id;
+        const group = groups.get(key);
+        if (group) group.push(session);
+        else groups.set(key, [session]);
+      }
+    }
+    return groups;
+  }, [desktopLayout, tabEntries]);
+  const ordinaryTerminals = (hostId: string, title: string) => {
+    const rows = ordinaryByHost.get(hostId);
+    return rows && <HostTerminals title={title} rows={rows} current={sid} labels={sessionLabels}
+      agents={activeAgents} notices={notices} live={liveSids} resumed={resumedOutput} endpoint={sessionEndpoint}
+      onSelect={target => {
+        if (byHost) setRightPanel(null);
+        void attachSession(target).catch(e => pushToast("err", errMsg(e)));
+      }} />;
+  };
   const dockActions = desktopLayout && hostbarOpen;
   const [streamMetrics, setStreamMetrics] = useState(false);
   const reading = desktopLayout && current && !splitPanes && activeConsoleMode === "stream" && !streamAltScreen;
@@ -10383,8 +10723,46 @@ export default function App() {
       onOpenSettings={() => dispatchRef.current({ id: "settings" })}
     />
   );
+  const agentTasks:Task[]=[];
+  for(const s of sessions){
+    const notice=notices.get(s.id);
+    const agent=activeAgents.get(s.id)??notice;
+    if(!agent)continue;
+    const phase=agentPhase(s,activeAgents,liveSids,notices,resumedOutput);
+    const attention=s.state==="Connected" && (phase==="waiting"||(!phase&&notice?.kind==="attention"));
+    const status=s.state!=="Connected"?stateLabel(s.state).text:phase?agentPhaseText(phase):
+      notice?noticeText(notice):agent.phase==="done"?t("本轮已完成"):t("状态未知");
+    agentTasks.push({id:s.id,label:[...new Set([s.host_name,sessionLabels.get(s.id),agent.project].filter(Boolean))].join(" · "),
+      agent:agent.name,status,attention,pick:()=>void attachSession(s.id)});
+  }
+  for(const ref of persistentRefs){
+    if(localForRemote(sessions,ref))continue;
+    const key=remoteKey(ref),agent=remoteAgents.get(key);
+    if(!agent)continue;
+    agentTasks.push({id:key,label:[hosts.find(h=>h.id===ref.host_id)?.name,sessionHistory[key]?.alias||ref.name].filter(Boolean).join(" · "),
+      agent:agent.name,status:agent.phase==="waiting"?t("等待输入"):t("已分离"),attention:agent.phase==="waiting",
+      disabled:attaching.has(key),detached:true,pick:()=>void reattachPersistentRef(ref)});
+  }
+  agentTasks.sort((a,b)=>Number(b.attention)-Number(a.attention));
+  nextAgent.current=()=>{
+    const rows=agentTasks.filter(task=>task.attention&&!task.detached);
+    if(!rows.length)return false;
+    rows[(rows.findIndex(task=>task.id===sid)+1)%rows.length].pick();
+    return true;
+  };
+  const openDesk=()=>{
+    if(!current||current.state!=="Connected")return;
+    const term=termsRef.current.get(current.id)?.term;
+    const sel=window.getSelection();
+    const selected=sel?.anchorNode?.parentElement?.closest(".sc-pre")&&sel.focusNode?.parentElement?.closest(".sc-pre") ? sel.toString() : term?.getSelection()??"";
+    if(!deskPins.current.has(previewIdentity))deskPins.current.set(previewIdentity,new Map());
+    setDesk({sid:current.id,identity:previewIdentity,tab:selected?"handoff":"results",selection:selected,cwd:currentCwd??"",term});
+  };
   const taskRail = (
     <div className="rb-rail" data-testid="rb-rail" aria-label={t("任务面板视图")}>
+      {!isMobilePlatform() && current && <button className="rail-btn" data-testid="agent-desk-open"
+        disabled={current.state!=="Connected"} title={t("Agent 工作台")} aria-label={t("Agent 工作台")}
+        onMouseDown={e=>e.preventDefault()} onClick={openDesk}><IconBlocks size={17}/></button>}
       <button className={"rail-btn" + (rightPanel === "files" ? " ts-open" : "")} data-testid="rb-files"
         data-tool-hint="" aria-label={t("文件面板")} aria-pressed={rightPanel === "files"}
         onClick={() => setRightPanel(rightPanel === "files" ? null : "files")}><IconFolder size={17} /></button>
@@ -10460,6 +10838,8 @@ export default function App() {
       + (focusMode && mobileChrome ? " m-chrome-open" : "")
       + (focusMode && focusMetrics ? " focus-metrics" : "")
       + (focusMode && inTauri && isMacPlatform() && !nativeFullscreen ? " focus-windowed" : "")}>
+      {restorePrompt && <RestorePrompt entries={remainingScenes} allowAlways={true}
+        choose={choice => { setRestorePrompt(null); restorePrompt.resolve(choice); }} />}
       {!isMobilePlatform() && <ToolHint />}
       {/* 标题区 38（§4.2）：整行拖拽区；红绿灯安全区由 .native-chrome 留白；可交互控件不在拖拽链上 */}
       <Titlebar
@@ -10475,6 +10855,8 @@ export default function App() {
           /* 主机栏（拆分⑤出仓 components/hostbar.tsx，零语义变更）：搜索防抖、
              标签筛选、收藏分组卡片、导入面板挂载点、设置钮与宽度抓手 */
           <Hostbar
+            restoreAction={!restoring && remainingScenes.length > 0 && sessions.length > 0 && !isMobilePlatform()
+              ? { count: remainingScenes.length, run: () => void restoreScenes(remainingScenes) } : undefined}
             onLayout={desktopLayout ? switchLayout : undefined}
             attentionCount={desktopLayout ? attentionSessions.length + detachedWaiting.length : 0}
             onAttention={() => { setAttentionOnly(true); setTabsMenuOpen(true); }}
@@ -10483,12 +10865,17 @@ export default function App() {
             alerts={notices.size ? new Set([...bellSids, ...notices.keys()]) : bellSids}
             hints={hints}
             actions={dockActions ? workspaceActions : undefined}
+            quickSessions={ordinaryTerminals("quick-", t("快速连接"))}
             hostSessions={(h, expanded) => {
-              const preferred = preferredHosts.has(h.id) || retention.managed.has(h.id);
+              if (h.id === "local") return ordinaryTerminals(h.id, t("本地终端"));
               const rows = (!sid && byHost && h.id === scopeId ? resumeRows : persistentRefs).filter(r => r.host_id === h.id);
-              return <HostPersistent remoteAgents={remoteAgents} live={liveSids} notices={notices} activeAgents={activeAgents} history={sessionHistory} host={h.name} rows={rows} names={tabNames} current={sid} sessions={sessions}
-                selected={expanded || !byHost || h.id === scopeId} pending={attaching} onOpen={reattachPersistentRef}
-                onDirect={preferred ? () => void createSession(h, false, undefined, undefined, true, undefined, true) : undefined} />;
+              return <>
+                {ordinaryTerminals(h.id, t("普通 SSH"))}
+                <HostPersistent remoteAgents={remoteAgents} live={liveSids} resumed={resumedOutput} notices={notices}
+                  activeAgents={activeAgents} history={sessionHistory} host={h.name} rows={rows} names={tabNames} current={sid} sessions={sessions}
+                  selected={expanded || !byHost || h.id === scopeId} pending={attaching} onOpen={row=>void reattachPersistentRef(row)}
+                  onMenu={(row, x, y) => setSessionMenu({row,x,y})} />
+              </>;
             }}
             settingsOpen={showSettings}
             hostbarWidth={hostbarWidth} hosts={hosts} activeHostId={scopeId ?? current?.host_id}
@@ -10708,7 +11095,7 @@ export default function App() {
               const memberState = group
                 ? members.map((m) => `${tabNames[m.id] ?? m.host_name} ${stateLabel(m.state).text}`).join(" · ")
                 : agent ? st.text + " · " + t("{0} 运行中", agent) : st.text;
-              const phases = members.map(m => agentPhase(m, activeAgents, liveSids, notices));
+              const phases = members.map(m => agentPhase(m, activeAgents, liveSids, notices, resumedOutput));
               const phase = phases.includes("waiting") ? "waiting" : phases.find(Boolean);
               const memberStatusText = [memberState, phase && agentPhaseText(phase), project, !agent && notice?.name, notice && noticeText(notice)].filter(Boolean).join(" · ");
               // 十四轮：标签自定名（复制标签页后同名标签的区分），无则回退主机名。
@@ -10977,16 +11364,6 @@ export default function App() {
                   ) : (
                     <span className="tab-label">{e.collapsed ? shortLabel : label}</span>
                   )}
-                  {!group && !e.collapsed && repSession.persistent && !repSession.persistent_read_only &&
-                    <button type="button" className="ghost tab-retention" data-testid="tab-retention"
-                      aria-label={t("关闭标签后保持运行")} aria-pressed={!repSession.end_on_close}
-                      title={repSession.end_on_close ? t("关闭时结束 · 点击保持运行") : t("保持运行 · 点击改为关闭时结束")}
-                      disabled={repSession.state !== "Connected" || retention.busy.has(repSession.id)}
-                      onPointerDown={ev=>ev.stopPropagation()} onMouseDown={ev=>{ ev.preventDefault();ev.stopPropagation(); }}
-                      onKeyDown={ev=>ev.stopPropagation()}
-                      onClick={ev=>{ev.stopPropagation();void retention.change(repSession,!!repSession.end_on_close);}}>
-                      <IconPersistent size={14}/>
-                    </button>}
                   {members.some(x => x.persistent_read_only) && <span className="tab-count">{t("只读")}</span>}
                   {group && <span className="tab-count" aria-hidden="true">{members.length}</span>}
                   {/* R27（§7.4）：关闭改真按钮——键盘 Tab 可达、focus-visible 可见、
@@ -11140,6 +11517,12 @@ export default function App() {
           {desktopLayout && sessionToolbar}
           {desktopLayout && taskRail}
         </div>
+        {retention.offer && current?.id === retention.offer.sid && current.state === "Connected" &&
+          !persistentModal && !preferredHosts.has(current.host_id) &&
+          <SessionOfferBar key={current.id} offer={retention.offer}
+            restore={startupConfigured ? startupMode === "restore" : null}
+            enable={auto => void confirmPersistentSession(current.host_name, undefined, retention.offer, auto && !startupConfigured)}
+            dismiss={never => retention.dismiss(current.host_id, never)} />}
         {connError && (
           <div className="conn-error">
             <div>
@@ -11151,12 +11534,74 @@ export default function App() {
         )}
         {/* R23/P1 危险确认对话框群（拆分③出仓 components/confirm-dialogs.tsx） */}
         {clipImage.view}
+        {desk && current && deskValid() && <AgentDesk source={desk} host={current.host_name} local={current.kind==="local"}
+          valid={deskValid} close={()=>setDesk(undefined)} tasks={agentTasks} pins={deskPins.current.get(desk.identity)!}
+          git={projects.gitRoute && desk.cwd ? {route:projects.gitRoute,path:desk.cwd}:undefined}
+          download={(paths, active) => {
+            const names = paths.map(path => pathBasename(path).normalize().toLowerCase());
+            if (new Set(names).size !== paths.length) throw Error(t("所选文件重名，请分开下载"));
+            return downloadBatch(desk.sid, paths, active);
+          }}
+          open={(raw,url,base)=>{if(deskValid()){setDesk(undefined);openLinkRef.current(desk.sid,raw,url,base??desk.cwd)}}}
+          targets={sessions.filter(s=>s.id!==desk.sid&&s.state==="Connected"&&!s.persistent_read_only&&!s.panes?.length&&!groupOf(s.id)).map(s=>({
+            id:s.id,identity:sessionIdentity(s),label:[s.host_name,sessionLabels.get(s.id),activeAgents.get(s.id)?.name,sessionEndpoint(s)].filter(Boolean).join(" · "),
+            different:s.host_id!==current.host_id || !endpoints.get(s.id) || JSON.stringify(endpoints.get(s.id))!==JSON.stringify(endpoints.get(current.id))}))}
+          transfer={async (id,identity,value)=>{
+            if(!deskValid()||broadcastRef.current.length){pushToast("info",t("目标终端已变化，未加入草稿"));return}
+            setDesk(undefined);
+            await attachSession(id);
+            setHandoff({sid:id,identity,value});
+          }}/>}
+        {preview && previewValid() && <AgentPreview
+          target={preview} valid={previewValid} toast={pushToast}
+          canUpload={()=>previewValid()&&!preview.local&&!broadcastRef.current.length&&
+            !sessionsRef.current.find(s=>s.id===preview.sid)?.persistent_read_only} open={openExternal}
+          close={() => setPreview(null)}
+          follow={path => openLinkRef.current(preview.sid,path,false)}
+          folder={path => {
+            if (!previewValid()) return;
+            setPreview(null); setRightPanel("files"); void navigateTo(path);
+          }}
+          append={!splitPanes && !current?.panes?.length ? value => {
+            if (!previewValid()) return;
+            const append = draftPad.appendPath ?? composerAppend.current;
+            if (!append) return;
+            setPreview(null);
+            append(value);
+          } : undefined}
+          started={port => {
+            void refreshForwards();
+            pushToast("ok", t("本地转发已启动：{0}", "127.0.0.1:"+port));
+          }}
+          cleanupError={() => pushToast("err", t("请在端口转发面板检查未关闭的转发"))}
+        />}
         {draftPad.view}
         {projects.view}
+        {sessionMenu && (() => {
+          const {row} = sessionMenu;
+          const local = localForRemote(sessions,row);
+          const {name} = sessionSummary(row, hosts.find(h=>h.id===row.host_id)?.name ?? "",sessionHistory,
+            local ? sessionLabels.get(local.id) : undefined);
+          return <SessionMenu target={sessionMenu} local={local} name={name} close={()=>setSessionMenu(null)}
+            open={()=>void reattachPersistentRef(row)} forget={()=>dismissPersistentRef(row)}
+            rename={value => local ? commitTabRename(local.id,value) : renameRemote(row,value)}
+            detach={()=>local && requestCloseSession(local,"detach")}
+            end={async ()=>{
+              if (local) return requestCloseSession(local,"end");
+              const id = await reattachPersistentRef(row);
+              if (!id) return;
+              const attached = localForRemote(await invoke("list_sessions").catch(()=>[]),row);
+              if (attached?.id === id && sidRef.current === id && !attached.persistent_read_only) {
+                requestCloseSession(attached,"end");
+              } else pushToast("info",t("请先接回可写会话"));
+            }} />;
+        })()}
         <ConfirmDialogs
           confirm={confirm} setConfirm={setConfirm}
           closeConfirmRef={closeConfirmRef} confirmImpact={confirmImpact} confirmAction={confirmAction}
           confirmBusy={confirmBusy} quitBusy={quitBusy}
+          transferCount={runningTransfers}
+          autoRestore={startupMode === "restore" && !isMobilePlatform()}
           quitSummary={quitSummary} sessionLabels={sessionLabels} setQuitSummary={setQuitSummary}
           quitConfirmRef={quitConfirmRef} confirmQuit={confirmQuit} cancelQuit={cancelQuit}
           delHostRef={delHostRef} delIdentRef={delIdentRef}
@@ -11237,10 +11682,8 @@ export default function App() {
           {!sid && workspaceHost ? (
             <HostStart projects={projects.list} onProjects={projects.show} host={workspaceHost} rows={resumeRows.filter(r => r.host_id === workspaceHost.id)}
               history={sessionHistory} attaching={attaching} connecting={connectingIds.has(workspaceHost.id)}
-              managed={retention.managed.has(workspaceHost.id)} preferred={preferredHosts.has(workspaceHost.id)} resume={r=>void reattachPersistentRef(r)}
-              connect={mode=>void createSession(workspaceHost, false, undefined, undefined, true,
-                mode==="persistent" && !preferredHosts.has(workspaceHost.id) ? {configurePersistent:true} : undefined,
-                mode==="direct")} />
+              preferred={preferredHosts.has(workspaceHost.id)} resume={r=>void reattachPersistentRef(r)}
+              connect={()=>void createSession(workspaceHost)} />
           ) : !sid && (
             /* 欢迎页（拆分⑤出仓 components/welcome.tsx，零语义变更） */
             <Welcome
@@ -11248,7 +11691,8 @@ export default function App() {
               onSelectSession={(id) => void attachSession(id)}
               sid={sid} sessions={sessions} hosts={hosts}
               lastSessionHosts={lastSessionHosts} recents={recents} recentsHidden={recentsHidden}
-              restoreEntries={restoreEntries} onRestoreScene={(e) => void restoreScenes(e)}
+              // 空工作区由欢迎页过滤已删除主机并披露跳过数，有活动会话时还要去重。
+              restoreEntries={sessions.length ? remainingScenes : restoreEntries} onRestoreScene={(e) => void restoreScenes(e)}
               onReconnectLast={() => void restoreLastWorkspace()}
               hasWorkspacePanes={lastWorkspaceCombos.length > 0}
               focusMode={focusMode} hostbarOpen={hostbarOpen}
@@ -11442,7 +11886,8 @@ export default function App() {
           })()}
           {current && !splitPanes && activeConsoleMode === "stream" && (
             <StreamConsole
-              key={current.id}
+              key={"stream:" + current.id}
+              searchRef={streamSearchRef}
               inert={(modal && !clipImage.open) || panelCoversTerm}
               drafts={streamDrafts.current}
               session={current}
@@ -11455,8 +11900,8 @@ export default function App() {
                   {search}
                   <button type="button" className="ghost" data-testid="stream-metrics"
                     aria-pressed={!collapseStatus} disabled={statusRequired}
-                    title={t("资源监控")} onClick={() => setStreamMetrics(v => !v)}>
-                    <IconGauge size={14} />{current.end_on_close ? t("关闭时结束") : current.persistent ? t("保持运行") : sbLeft} · {stateLabel(current.state).text}
+                    title={collapseStatus ? t("显示底部状态栏") : t("隐藏底部状态栏")} onClick={() => setStreamMetrics(v => !v)}>
+                    <IconGauge size={14} />{current.persistent ? t("持久会话") : sbLeft} · {stateLabel(current.state).text}
                   </button>
                 </div>
               ))}
@@ -11488,28 +11933,9 @@ export default function App() {
               onCopyText={(text, label) => {
                 void copyBlock(text, label);
               }}
-              onOpenUrl={openExternal}
-              onOpenPath={(rawPath) => {
-                setRightPanel("files");
-                const sidNow = current.id;
-                const clean = rawPath.replace(/\/+$/, "") || "/";
-                const parentDir = (() => {
-                  const idx = clean.lastIndexOf("/");
-                  if (idx <= 0) return "/";
-                  return clean.slice(0, idx);
-                })();
-                void (async () => {
-                  try {
-                    const st = await invoke("sftp_stat", { sid: sidNow, path: clean });
-                    const targetDir = st.is_dir ? clean : parentDir;
-                    const ok = await navigateTo(targetDir);
-                    if (ok) pushToast("ok", t("已在文件面板定位：{0}", targetDir));
-                  } catch {
-                    const ok = await navigateTo(parentDir);
-                    if (ok) pushToast("ok", t("已在文件面板定位：{0}", parentDir));
-                  }
-                })();
-              }}
+              appendRef={composerAppend}
+              onOpenUrl={openStreamUrl}
+              onOpenPath={openStreamPath}
               onInterrupt={() => {
                 void invoke("send_keys", { sid: current.id, keys: "\x03" }).catch(e => { warnUnconfirmed(current.id, e); });
               }}
@@ -11518,29 +11944,19 @@ export default function App() {
           )}
           {persistentModal && (
             <PersistentInstallCard
-              key={persistentModal.sid} activeAgents={activeAgents} history={sessionHistory}
+              key={"persistent:" + persistentModal.sid} activeAgents={activeAgents} history={sessionHistory}
               target={sessions.find(s=>s.id===persistentModal.sid)}
-              retentionBusy={retention.busy.has(persistentModal.sid)}
-              onRetention={retention.change}
-              managed={retention.managed.has(persistentModal.hostId)}
-              onManage={enabled => retention.configure(persistentModal.hostId, enabled)}
               preferPersistent={preferredHosts.has(persistentModal.hostId)}
-              setPreferred={enabled => {
-                const next = new Set(preferredHosts);
-                if (enabled) next.add(persistentModal.hostId); else next.delete(persistentModal.hostId);
-                setPreferredHosts(next);
-                try { localStorage.setItem("ui.persistentHosts", JSON.stringify([...next])); } catch { /* private mode */ }
-              }}
+              setPreferred={enabled => retention.configure(persistentModal.hostId, enabled)}
+              autoDetach={retention.detach} setAutoDetach={retention.rememberDetach}
               hostId={persistentModal.hostId}
               sessions={sessions}
               activeSid={sid}
-              onDetach={local => { setPersistentModal(null); requestCloseSession({ ...local, end_on_close: false }); }}
+              onDetach={local => { setPersistentModal(null); requestCloseSession(local, "detach"); }}
               onAttach={(ref) => { setPersistentModal(null); void reattachPersistentRef(ref); }}
-              onTerminate={(local, name) => {
-                if (!local.persistent || local.persistent_read_only) return;
+              onTerminate={local => {
                 setPersistentModal(null);
-                setConfirm({ kind: "closeSession", sid: local.id, hostName: name, persistent: true,
-                  paneCount: 0, terminate: local.persistent });
+                requestCloseSession(local,"end");
               }}
               hostName={persistentModal.hostName}
               targetArch={persistentModal.targetArch}
@@ -11569,7 +11985,7 @@ export default function App() {
               busy={persistentModal.busy}
               promptState={prompts.get(persistentModal.sid)}
               onLaunch={launchInCurrent}
-              onAuthorize={(name, manage, tool) => void confirmPersistentSession(name, manage, tool)}
+              onAuthorize={(name, tool) => void confirmPersistentSession(name, tool)}
               onDecline={() => setPersistentModal(null)}
             />
           )}
@@ -11619,6 +12035,7 @@ export default function App() {
             toggleSessionLog={toggleSessionLog} openSessionLogFolder={openSessionLogFolder}
             openSessionDetail={openSessionDetail} requestCloseSession={requestCloseSession}
             hostMenu={hostMenu} setHostMenu={setHostMenu}
+            openDirect={h=>void createSession(h,false,undefined,undefined,true,undefined,true)}
             recentMenu={recentMenu} setRecentMenu={setRecentMenu}
             openHere={openHere} createSession={createSession} toggleFavorite={toggleFavorite}
             setEditingHost={setEditingHost} setPrefillEntry={setPrefillEntry}
@@ -11702,6 +12119,7 @@ export default function App() {
             setPendingDropDir={setPendingDropDir}
             hasTrustedCwd={!!sessionCwdRef.current}
             pendingDropErr={pendingDropErr}
+            busy={pendingDropBusy}
             onConfirm={confirmDropUpload}
             onCancel={() => setPendingDrop(null)}
           />
@@ -11733,6 +12151,7 @@ export default function App() {
               onExportDiagnostics={exportDiagnostics}
               updaterCap={updaterCap}
               updaterBusy={updaterBusy}
+              updaterProgress={updaterProgress}
               onAutoUpdate={autoUpdate}
               checkBusy={checkBusy}
               onCheckUpdate={checkUpdateNow}
@@ -11772,8 +12191,8 @@ export default function App() {
               changeOsc52Policy={changeOsc52Policy}
               localShells={localShells}
               localShellId={localShellId}
-              autoLocal={autoLocal}
-              onChangeAutoLocal={changeAutoLocal}
+              startupMode={startupMode}
+              onChangeStartup={changeStartup}
               locale={locale} onChangeLocale={changeLocale}
               onChangeLocalShell={(id) => { setLocalShellId(id); persistSetting(SETTING_LOCAL_SHELL, id); }}
               termFont={termFont}

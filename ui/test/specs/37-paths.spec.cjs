@@ -31,8 +31,8 @@ module.exports = {
     ck.check("Windows 盘符路径 + :line", h.length === 1 && h[0].path === "C:\\Users\\chen\\a.rs" && h[0].line === 3, JSON.stringify(h));
     h = await m("跑 ./x.ts 和 ../y/z.ts 两个");
     ck.check("显式相对路径两条各一", h.length === 2 && h[0].path === "./x.ts" && h[1].path === "../y/z.ts", JSON.stringify(h));
-    h = await m("单一文件名 readme.md 不算");
-    ck.check("单文件名不识别", h.length === 0, JSON.stringify(h));
+    h = await m("打开 readme.md");
+    ck.check("支持常见文档文件名", h.length === 1 && h[0].path === "readme.md", JSON.stringify(h));
     h = await m("错误在src/a.rs:2 位置");
     ck.check("CJK 前缀不吞匹配（边界检查放行非 ASCII 词字符）", h.length === 1 && h[0].start === 3, JSON.stringify(h));
     h = await m("宏展开 \\r\\t 不是路径");
@@ -125,6 +125,15 @@ module.exports = {
     await page.waitForTimeout(250);
     ck.eq("宽字符与组合字符后路径末位仍可点击",await page.evaluate(()=>navigator.clipboard.readText()),"src/other.rs:7");
 
+
+    await page.keyboard.down(process.platform==="darwin" ? "Meta" : "Control");
+    await page.mouse.click(end.x,end.y);
+    await page.keyboard.up(process.platform==="darwin" ? "Meta" : "Control");
+    await page.getByTestId("preview-code").waitFor({timeout:4500});
+    ck.eq("修饰键打开经典终端行号预览",await page.locator("[data-current]").getAttribute("data-line"),"7");
+    await page.getByTestId("preview-reference").click();
+    ck.check("引用进入同一经典终端草稿", (await page.getByTestId("draft-text").inputValue()).endsWith("/src/other.rs:7"));
+    await page.keyboard.press("Escape");
 
     // ── 宽字符对齐（provider 视角）：CJK 行里路径列号正确 ──
     const wide = await page.evaluate(() => {

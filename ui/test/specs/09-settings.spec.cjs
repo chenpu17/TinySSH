@@ -146,19 +146,13 @@ module.exports = {
     });
     await page.waitForTimeout(200);
 
-    // 本地终端补充：启动自动打开开关（默认开；关闭写 KV）
-    const autoLocal = await page.evaluate(() => {
-      const el = document.querySelector('[data-testid="auto-local-toggle"]');
-      return el ? { checked: el.checked } : null;
-    });
-    ck.check("启动自动开本地终端开关在场且默认开", !!autoLocal && autoLocal.checked, JSON.stringify(autoLocal));
-    await page.evaluate(() => document.querySelector('[data-testid="auto-local-toggle"]')?.click());
-    await page.waitForTimeout(300);
-    ck.check("关闭启动自动开本地终端写 KV",
-      await page.evaluate(() => localStorage.getItem("ui.v2.terminal.auto_local") === "0"), "");
-    // 复位默认（本 spec 域隔离，habit 上收干净）
-    await page.evaluate(() => document.querySelector('[data-testid="auto-local-toggle"]')?.click());
-    await page.waitForTimeout(200);
+    const startup = page.getByTestId("startup-mode");
+    ck.eq("默认有现场时询问", await startup.inputValue(), "ask");
+    for (const [mode, raw] of [["welcome", "0"], ["restore", "restore"], ["local", "1"], ["ask", "ask"]]) {
+      await startup.selectOption(mode);
+      ck.eq("保存启动方式 " + mode,
+        await page.evaluate(() => localStorage.getItem("ui.v2.terminal.auto_local")), raw);
+    }
 
     // 切到凭据分区
     await page.click("[data-testid=settings-cat-credentials]");

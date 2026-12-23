@@ -51,7 +51,8 @@ impl SessionLogFile {
     /// 64KB 或距上次冲刷 ≥500ms 才 flush（其余由 pump 静默 tick 兜底）。
     pub fn append(&mut self, data: &str) -> std::io::Result<()> {
         if self.rotate_at > 0 && self.written >= self.rotate_at {
-            let _ = std::fs::rename(&self.path, self.path.with_extension("old.log"));
+            self.writer.flush()?;
+            std::fs::rename(&self.path, self.path.with_extension("old.log"))?;
             let file = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -131,12 +132,15 @@ pub(crate) fn split_tmux_exec_out(text: &str) -> Option<(String, i32)> {
 }
 
 /// 组装 tmux 专窗执行命令（tmux 联动二核心一行）：
-/// `{ <cmd> 2>&1; echo "$?" > <rc>.tmp; } | tee <out>; mv <rc>.tmp <rc>`。
+/// 用户命令交给独立的 sh，避免尾注释、exit 等吞掉返回码写入。
 /// 语义三件事：①`2>&1` 合流（窗口里用户看到全量输出）；②`tee` 落盘副本供
 /// 收割、窗格实时可见（旁观价值所在）；③rc 经 `.tmp` 写入、`mv` 在 tee 退出
 /// **之后**发生——`mv` 的原子出现即「输出已完整」的完成信号，无竞态窗口。
 pub(crate) fn tmux_window_shell(cmd: &str, out: &str, rc: &str) -> String {
-    format!("{{ {cmd} 2>&1; echo \"$?\" > {rc}.tmp; }} | tee {out}; mv {rc}.tmp {rc}")
+    format!(
+        "umask 077; {{ sh -c {} 2>&1; echo \"$?\" > {rc}.tmp; }} | tee {out}; mv {rc}.tmp {rc}",
+        sh_single_quote(cmd)
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -185,7 +189,7 @@ impl PaneOpenError {
 pub struct PaneMux {
     pub backlog: VecDeque<Vec<u8>>,
     pub backlog_bytes: usize,
-    pub sub: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+    pub sub: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
 }
 
 /// 一条面板通道（core 侧）：transport 交互通道 + 解码后输出分发。
@@ -238,13 +242,30 @@ impl TmuxPane {
 
     /// 解码后输出推送（面板泵唯一写入口）：直播优先；订阅者消失回落积压；
     /// 积压超限淘汰最旧。
-    pub fn push_decoded(&self, data: &[u8]) {
+    pub async fn push_decoded(&self, data: &[u8]) -> bool {
+        let tx = self.mux.lock().unwrap().sub.clone();
+        if let Some(tx) = tx {
+            // 慢消费者有界等待。换装期间重新检查订阅者，不能向旧格子续发。
+            let ready = tokio::time::timeout(Duration::from_secs(2), tx.reserve()).await;
+            let mut mux = self.mux.lock().unwrap();
+            if mux.sub.as_ref().is_some_and(|v| v.same_channel(&tx)) {
+                match ready {
+                    Ok(Ok(permit)) => {
+                        permit.send(data.to_vec());
+                        return true;
+                    }
+                    Ok(Err(_)) => mux.sub = None,
+                    Err(_) => return false, // 同上游 Lagged，重建画面，不能默丢字节
+                }
+            }
+        }
         let mut mux = self.mux.lock().unwrap();
         if let Some(tx) = &mux.sub {
-            if tx.send(data.to_vec()).is_ok() {
-                return;
+            match tx.try_send(data.to_vec()) {
+                Ok(()) => return true,
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => mux.sub = None,
+                Err(_) => return false,
             }
-            mux.sub = None; // 订阅者已消失 → 回落积压
         }
         mux.backlog.push_back(data.to_vec());
         mux.backlog_bytes += data.len();
@@ -254,6 +275,7 @@ impl TmuxPane {
                 None => break,
             }
         }
+        true
     }
 }
 
@@ -640,7 +662,7 @@ impl SessionHandle {
 
     /// Shell 模式执行（现场延续；边界 = OSC 133 命令块）。
     async fn run_shell(
-        &self,
+        self: &Arc<Self>,
         actor: &Actor,
         exec_id: &ExecId,
         cmd: &str,
@@ -767,6 +789,11 @@ impl SessionHandle {
             s.register_outgoing(text.as_bytes(), source_of(actor));
             s.subscribe_capture()
         };
+        let mut guard = ShellCaptureGuard {
+            handle: self,
+            id: exec_id,
+            keep: false,
+        };
         self.channel
             .write(&crate::charset::encode(self.host.charset, &text))
             .await?;
@@ -792,6 +819,7 @@ impl SessionHandle {
                 }
             } => { r?; }
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                guard.keep = true;
                 return Err(Error::ExecTimeout); // 命令继续在远端跑（人类可见），不谎报已停
             }
             _ = cancel.cancelled() => return Err(Error::Cancelled),
@@ -809,7 +837,7 @@ impl SessionHandle {
             });
             (raw, exit)
         };
-        self.running.lock().unwrap().remove(exec_id);
+        drop(guard);
         self.live_execs.lock().unwrap().remove(exec_id);
 
         let cap = opts.output_cap.unwrap_or(DEFAULT_OUTPUT_CAP);
@@ -1120,11 +1148,11 @@ impl SessionHandle {
                 position: pos as u32,
             });
         }
-        self.pending.lock().unwrap().push(exec_id.clone());
-        let _slot = self.exec_slot.lock().await;
-        self.queue_waiters.fetch_sub(1, Ordering::SeqCst);
-        self.pending.lock().unwrap().retain(|e| e != &exec_id);
         let _cancel_guard = CancelOnDrop(exec_id.clone(), cancel.clone(), &self.live_execs);
+        self.pending.lock().unwrap().push(exec_id.clone());
+        let queued = QueuedExec(self, &exec_id);
+        let _slot = self.exec_slot.lock().await;
+        drop(queued);
 
         let started = Instant::now();
         if cancel.is_cancelled() {
@@ -1976,9 +2004,41 @@ impl SessionHandle {
     }
 }
 
+// 取消等待、写入失败和任务被丢弃都要撤销本地捕获，不向 PTY 注入控制键。
+struct ShellCaptureGuard<'a> {
+    handle: &'a Arc<SessionHandle>,
+    id: &'a ExecId,
+    keep: bool,
+}
+impl Drop for ShellCaptureGuard<'_> {
+    fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
+        self.handle.running.lock().unwrap().remove(self.id);
+        if let Ok(mut screen) = self.handle.screen.try_lock() {
+            screen.cancel_capture(self.id);
+        } else if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let h = self.handle.clone();
+            let id = self.id.clone();
+            runtime.spawn(async move {
+                h.screen.lock().await.cancel_capture(&id);
+            });
+        }
+    }
+}
+
 /// RAII：exec 管线退出时若仍登记 live token，则移除。
 /// 兜底审批拒绝/作废/超时等异常路径，防 live_execs 泄漏
 /// （run_shell 超时故意保留 running——命令确实仍在远端跑，接管时如实上报）。
+struct QueuedExec<'a>(&'a SessionHandle, &'a ExecId);
+impl Drop for QueuedExec<'_> {
+    fn drop(&mut self) {
+        self.0.queue_waiters.fetch_sub(1, Ordering::SeqCst);
+        self.0.pending.lock().unwrap().retain(|e| e != self.1);
+    }
+}
+
 struct CancelOnDrop<'a>(
     ExecId,
     CancellationToken,
@@ -2022,12 +2082,39 @@ mod tests {
         assert_eq!(sh_single_quote(""), "''");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn tmux_output_is_private_and_comment_cannot_hide_status() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = tmux_window_shell(
+            "printf '%s' ok; exit 7 # trailing comment",
+            "output",
+            "status",
+        );
+        let result = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        for (name, value) in [("output", "ok"), ("status", "7\n")] {
+            let path = dir.path().join(name);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), value);
+            assert_eq!(
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+    }
+
     #[test]
     fn tmux_window_shell_orders_rc_after_tee() {
         // 完成信号的正确性全押在顺序上：rc 走 .tmp、mv 在 tee 之后——
         // mv 出现即 tee 已退出、输出文件完整（无竞态窗口）。
         let s = tmux_window_shell("make -j4", "/tmp/.t.out", "/tmp/.t.rc");
-        assert!(s.starts_with("{ make -j4 2>&1;"));
+        assert!(s.starts_with("umask 077; { sh -c 'make -j4' 2>&1;"));
         assert!(s.contains("echo \"$?\" > /tmp/.t.rc.tmp;"));
         assert!(s.contains("| tee /tmp/.t.out;"));
         assert!(s.ends_with("; mv /tmp/.t.rc.tmp /tmp/.t.rc"));

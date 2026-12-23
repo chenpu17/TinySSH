@@ -9,7 +9,7 @@ const OK = "[data-testid=sftp-mkdir-ok]";
 const ANDROID_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
 
 const connect = async (page) => {
-  const card = await page.$('.host-card:has(.host-name:text-is("本机"))');
+  const card = await page.$('.host-card[data-host-id="local"]');
   await card.hover();
   await page.waitForTimeout(250);
   await (await card.$(".host-connect-btn")).click();
@@ -273,9 +273,7 @@ module.exports = {
         noParent: await call("/var/log/nope", "x"),
         relative: await call("relative", "x"),
         emptyDir: await call("", "x"),
-        // 绝对目录判定的口径（与 core-session r29 用例同一批样本）：相对路径带斜杠也
-        // 不算绝对；Windows 形态（规范路径 / 盘符 / UNC）算绝对——演示树里没有这些
-        // 目录，应落到「父目录不存在」而不是入口拒绝；只带盘符的 C:foo 照拒
+        // 演示树模拟 POSIX 通路，应与会话层一样拒绝盘符及 UNC。
         relSlash: await call("a/b", "x"),
         driveOnly: await call("C:", "x"),
         driveRel: await call("c:rel", "x"),
@@ -298,8 +296,7 @@ module.exports = {
     ck.eq("只带盘符 C:：判路径无效", mirror.driveOnly.kind, "invalid_input");
     ck.eq("盘符相对路径 c:rel：判路径无效", mirror.driveRel.kind, "invalid_input");
     for (const [label, v] of [["\\\\?\\ 规范路径", mirror.winVerbatim], ["盘符路径", mirror.winDrive], ["UNC 路径", mirror.winUnc]]) {
-      ck.check(`Windows 形态的绝对目录（${label}）：入口放行，演示树里没有 → 父目录不存在`,
-        v.kind === "sftp_path_not_found", JSON.stringify(v));
+      ck.eq(`POSIX 通路拒绝 Windows 目录（${label}）`, v.kind, "invalid_input");
     }
     ck.check("符号链接也算占位（lstat 语义，不跟随）", mirror.symlink.kind === "invalid_input" && (mirror.symlink.message ?? "").includes("目标已存在，未创建：/var/log/nginx/latest"), JSON.stringify(mirror.symlink));
     ck.check("目录带尾斜杠：拼出的全路径不出现双斜杠，建出来的是目录",
@@ -389,7 +386,7 @@ module.exports = {
     await mp.goto(BASE, { waitUntil: "networkidle" });
     await mp.waitForSelector(".hostbar", { timeout: 30000 });
     await mp.waitForTimeout(600);
-    await (await mp.$('.host-card:has(.host-name:text-is("本机"))')).tap();
+    await (await mp.$('.host-card[data-host-id="local"]')).tap();
     await mp.waitForTimeout(1400);
     await mp.tap(".session-toolbar button:has-text('工具')");
     await mp.waitForTimeout(400);

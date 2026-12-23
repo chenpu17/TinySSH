@@ -156,7 +156,7 @@ export function useClipboardImage(props: Props) {
     const text = await (inTauri ? readText().catch(() => "") : navigator.clipboard.readText());
     if (epoch !== latest.current.generation() || owner !== document.activeElement) return "";
     if (!text && inTauri && owner instanceof HTMLTextAreaElement && owner === document.activeElement &&
-        owner.matches(".xterm-helper-textarea, .sc-live-input")) await ref.current(owner);
+        owner.matches(".xterm-helper-textarea, .sc-live-input, .sc-composer-input")) await ref.current(owner);
     return text;
   };
   const close = () => { locked.current = false; setPending(null); };

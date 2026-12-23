@@ -896,3 +896,30 @@ async fn metrics_and_npu_probe_over_sshd() {
     assert_eq!(npu.trim(), "NO_NPU", "容器无 npu-smi 应返回标记: {:?}", npu);
     m.close_session(&human(), sid).await.unwrap();
 }
+
+#[tokio::test]
+async fn local_preview_file_limits() {
+    let m = manager().await;
+    let sid = m
+        .create_session(
+            &human(),
+            CreateSessionReq {
+                host_id: "local".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("文 档.md");
+    let file = path.to_str().unwrap();
+    std::fs::write(file, b"# hello").unwrap();
+    assert_eq!(m.preview_file(&sid, file).await.unwrap(), b"# hello");
+    assert!(m.preview_file(&sid, "./file").await.is_err());
+    assert!(m
+        .preview_file(&sid, dir.path().to_str().unwrap())
+        .await
+        .is_err());
+    std::fs::write(file, vec![1; (1 << 20) + 1]).unwrap();
+    assert!(m.preview_file(&sid, file).await.is_err());
+    m.close_session(&human(), sid).await.unwrap();
+}

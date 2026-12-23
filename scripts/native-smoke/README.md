@@ -1,6 +1,8 @@
-# 原生冒烟工具（T40 起）
+# 原生冒烟工具（历史探针）
 
-配合 `src-tauri/src/main.rs` 的 `TINYSSH_SMOKE` dev harness 使用（同 `TINYSSH_AUTOCONNECT` 模式，默认关闭）。
+2.1 桌面验证使用 [desktop-smoke.mjs](../ci/desktop-smoke.mjs) 和 [desktop-workspace.sh](../ci/desktop-workspace.sh)。下方记录用于维护旧探针。内置 MCP、审批和审计已退役，T43、T44 和 R41b 不再适用。
+
+配合 `src-tauri/src/lib.rs` 的 `TINYSSH_SMOKE` dev harness 使用（同 `TINYSSH_AUTOCONNECT` 模式，默认关闭）。
 
 ## 组件
 
@@ -36,4 +38,4 @@ cargo tauri dev
 2. **page-load Finished 早于 React 挂载**：注入时 `querySelector` 查不到按钮（`?.click()` 空转）。脚本必须先轮询等待目标按钮出现再交互。
 3. **窗口遮挡 + 位置漂移**：cargo tauri dev 每次重启窗口重新居中（坐标基线失效）；且被遮挡窗口的行为异常（点击落在叠在上面的窗口上——曾把浏览器 demo 页误当 app 驱动）。每次重启后用 AppleScript `set frontmost to true` + 重新截图标定；CGWindowList（Quartz）是窗口存在性/标题的权威来源，System Events 偶发枚举失败。
 4. **坐标映射**：浏览器 demo 的 bbox ≠ 真机 WKWebView 布局（字体度量差异，实测偏差可达 ~100pt）。真机点击必须用真机截图标定。
-5. **Rust `format!` 转义**：内嵌 JS 的 `{{`/`}}` 转义极易漏（曾漏一个 `)` 致整个脚本语法错误静默不执行）。生成脚本落盘 `/tmp/t40_smoke/last_smoke_script.js` 供 `node --check` 校验。
+5. **Rust `format!` 转义**：内嵌 JS 的 `{{`/`}}` 转义极易漏（曾漏一个 `)` 致整个脚本语法错误静默不执行）。2.1 不再把含测试私钥的脚本写到临时目录，语法检查使用占位数据。

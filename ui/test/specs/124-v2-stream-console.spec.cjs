@@ -231,11 +231,11 @@ module.exports = {
       "持久会话显式授权卡弹出并展示探测平台、未安装 CTA 与非侵入承诺",
       cardState.text.includes("linux/x86_64") &&
         cardState.text.includes("无需 root") &&
-        cardState.cta.includes("授权安装并新建"),
+        cardState.cta.includes("安装并启用"),
       JSON.stringify(cardState),
     );
 
-    // 10. 点击「授权安装并新建」执行 install_persistent_daemon → open_persistent_session 闭环
+    // 10. 点击「安装并启用」执行 install_persistent_daemon → open_persistent_session 闭环
     await page.click('[data-testid="persistent-install-card"] .sc-send-btn');
     await page.waitForTimeout(600);
     const cardClosed = await page.evaluate(
@@ -254,8 +254,8 @@ module.exports = {
       };
     });
     ck.check(
-      "已安装主机再次打开卡片显示「已安装」与「新建持久会话」",
-      secondCard.text.includes("已安装") && secondCard.cta.includes("新建持久会话"),
+      "已安装主机再次打开卡片显示「已安装」与「新建会话」",
+      secondCard.text.includes("已安装") && secondCard.cta.includes("新建会话"),
       JSON.stringify(secondCard),
     );
     await page.click('[data-testid="persistent-install-card"] .pi-actions button.ghost');

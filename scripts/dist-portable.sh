@@ -16,7 +16,7 @@ command -v nasm >/dev/null 2>&1 || {
 }
 
 echo "== 1/3 前端构建 =="
-npm run build --prefix ui
+npm run build --prefix ui -- --mode native
 
 echo "== 2/3 release 构建（首次 10-20 分钟）=="
 # 必须带 custom-protocol（只有 tauri build 会自动加，裸 cargo 不会）：否则

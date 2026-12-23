@@ -13,7 +13,7 @@
     "test:tabs": "node test/tab-performance.mjs",
     "test:isolated": "node test/isolated.mjs",
     "capture:readme": "node test/capture-readme.cjs",
-    "test": "node test/path-utils.cjs && node test/wcag-themes.mjs && node test/workspace-model.cjs && node test/run.cjs"
+    "test": "node test/ordered-input.mjs && node test/keymap-cfg.mjs && node test/semantic-hues.mjs && node test/shortcuts-keys.mjs && node test/path-utils.cjs && node test/wcag-themes.mjs && node test/workspace-model.cjs && node test/run.cjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",
@@ -24,10 +24,12 @@
     "@xterm/addon-search": "^0.16.0",
     "@xterm/addon-unicode11": "^0.9.0",
     "@xterm/addon-web-links": "^0.12.0",
-    "@xterm/addon-webgl": "^0.20.0-beta.331",
-    "@xterm/xterm": "^6.1.0-beta.338",
+    "@xterm/addon-webgl": "0.20.0-beta.331",
+    "@xterm/xterm": "6.1.0-beta.338",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@types/react": "^19.3.0",

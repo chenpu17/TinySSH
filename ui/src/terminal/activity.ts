@@ -88,6 +88,8 @@ const sameRecord = (a: Record<string, number>, b: Record<string, number>): boole
 };
 
 export interface TabActivity {
+  /** 只跟踪需要在上一轮完成后重新识别输出的会话，不保存输出内容。 */
+  watchResume: (ids: Set<string>) => void;
   /** 本地输入正发往这个会话的 PTY（键盘、粘贴、广播扇出、控制字符接管）：随后的回显
    *  不算输出（见文件头）。只影响此刻看得到的终端。 */
   keyed: (sid: string) => void;
@@ -107,6 +109,7 @@ export function createTabActivity(opts: {
   /** 会话菜单行的「正在输出」静态辉光（KI-144）：只在活跃集合的边沿（输出起/停）回调，
    *  不逐拍进 React。标签条仍是命令式属性；这里服务的是没有标签条的移动端切换菜单。 */
   onLive?: (sids: string[]) => void;
+  onResumed?: (sids: Set<string>) => void;
 }): TabActivity {
   const lastOut = new Map<string, number>(); // sid → 最近一次输出的时刻（Date.now 口径）
   const lastKey = new Map<string, number>(); // sid → 最近一次本地输入的时刻（回显窗口的起点）
@@ -195,13 +198,26 @@ export function createTabActivity(opts: {
     }
     : null;
 
+  // 过滤完成事件本身的尾帧、单次重绘及本机回显。仅在持续收到新帧时报告输出。
+  const watching = new Map<string, { first: number; last: number }>();
+  let resumed = new Set<string>();
   const api: TabActivity = {
+    watchResume: ids => {
+      for (const id of watching.keys()) if (!ids.has(id)) watching.delete(id);
+      for (const id of ids) if (!watching.has(id)) watching.set(id, { first: 0, last: 0 });
+    },
     keyed: (sid) => {
       lastKey.set(sid, Date.now());
     },
     note: (sid, visible) => {
       if (visible && Date.now() - (lastKey.get(sid) ?? 0) < ECHO_MS) return;
-      lastOut.set(sid, Date.now());
+      const now = Date.now();
+      lastOut.set(sid, now);
+      const sample = watching.get(sid);
+      if (sample) {
+        if (!sample.last || now - sample.last > LIVE_HOLD_MS) sample.first = now;
+        sample.last = now;
+      }
       remoteFed.delete(sid); // 帧到了，这个会话从此归帧记账
       wake(sid);
     },
@@ -266,6 +282,16 @@ export function createTabActivity(opts: {
         if (sids.size !== liveSidsNow.size || [...sids].some((id) => !liveSidsNow.has(id))) {
           liveSidsNow = sids;
           opts.onLive([...sids]);
+        }
+      }
+      if (opts.onResumed && (watching.size || resumed.size)) {
+        const next = new Set<string>();
+        for (const [id, {first,last}] of watching) {
+          if (last - first >= 400 && i.now - last < LIVE_HOLD_MS) next.add(id);
+        }
+        if (next.size !== resumed.size || [...next].some(id => !resumed.has(id))) {
+          resumed = next;
+          opts.onResumed(next);
         }
       }
       recomputeIdle(i);

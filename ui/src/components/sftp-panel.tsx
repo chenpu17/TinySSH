@@ -9,6 +9,7 @@ import * as clipboard from "@tauri-apps/plugin-clipboard-manager";
 import type { CollisionDecision, DirEntryS } from "../adapter/wire";
 import { fmtBytes, dateLocale, isImeComposing, friendlyError, type TransferCard } from "../app-data";
 import { t } from "../i18n";
+import { isMobilePlatform } from "../platform";
 import { clampIntoView } from "./ctx-menus";
 import { useLongPress } from "../touch";
 import { joinPath, parentPath, pathBreadcrumbs, pathIsRoot, pathSeparator } from "../path-utils";
@@ -151,9 +152,13 @@ export function FilesPanel({
                     disabled={!sftpPath || sftpLoading}
                     onClick={() => setMkdirOpen((v) => !v)}
                   ><IconFolderPlus size={13} /></button>
-                  <button className="ghost" title={t("上传本地文件到当前目录（原生文件选择器，可多选）")} aria-label={t("上传")}
+                  <button className="ghost"
+                    title={isMobilePlatform()
+                      ? t("移动端暂不支持从系统文件选择器上传")
+                      : t("上传本地文件到当前目录（原生文件选择器，可多选）")}
+                    aria-label={t("上传")}
                     data-testid="sftp-upload-btn"
-                    disabled={!sftpPath || sftpLoading}
+                    disabled={isMobilePlatform() || !sftpPath || sftpLoading}
                     onClick={() => void pickAndUpload()}
                   ><IconUpload size={13} /></button>
                   <button className={"ghost" + (byPathOpen ? " ts-open" : "")} data-tool-hint="" aria-label={t("按路径下载")}
@@ -521,12 +526,14 @@ export function TransferQueueDrawer({
                         </div>
                         <div className="row" style={{ gap: 6, marginTop: 4 }}>
                           <button className="ghost" data-testid="cf-skip" onClick={() => { void decideCollision(t2, "skip"); }}>{t("跳过")}</button>
-                          {/* 覆盖语义按方向分流（2026-10-30）：下载=替换本地文件（复检 CAS
-                              护栏：目标在裁决后已变化会重新询问）；上传=远端无原子替换原语维持阻止 */}
-                          <button className="ghost" data-testid="cf-overwrite" title={t2.kind === "Download"
-                            ? t("用远端这份文件替换本地同名文件——覆盖后本地的旧内容不可恢复；提交前会复核目标未变化，若已变化会重新询问")
-                            : t("外部进程可能改动目标且无法验证版本——覆盖发布将被阻止，原文件零改动")}
-                            onClick={() => { void decideCollision(t2, "overwrite"); }}>{t("覆盖")}</button>
+                          {/* 覆盖语义按方向分流：下载=替换本地文件（复检 CAS 护栏）；
+                              上传=远端无原子替换原语，直接禁用并明示原因，避免用户误点导致任务失败 */}
+                          <button className="ghost" data-testid="cf-overwrite"
+                            disabled={t2.kind === "Upload"}
+                            title={t2.kind === "Download"
+                              ? t("用远端这份文件替换本地同名文件——覆盖后本地的旧内容不可恢复；提交前会复核目标未变化，若已变化会重新询问")
+                              : t("远端 SFTP 暂不支持原子版本校验覆盖，请选择「跳过」或「两个都要」（原文件零改动）")}
+                            onClick={() => { if (t2.kind !== "Upload") void decideCollision(t2, "overwrite"); }}>{t("覆盖")}</button>
                           <button className="ghost" data-testid="cf-keepboth" onClick={() => { void decideCollision(t2, "keepboth"); }}>{t("两个都要")}</button>
                         </div>
                       </div>
@@ -589,6 +596,7 @@ export function TransferQueueDrawer({
 // （下载/另存为对目录无意义，隐去）。
 interface SftpFileMenuProps {
   onDraftPath?: () => void;
+  onPreviewFile?: () => void;
   onProject?: () => void;
   reference?: { root: string; relative: string; valid: () => boolean };
   preview?: (path:string)=>void;
@@ -606,7 +614,7 @@ interface SftpFileMenuProps {
   loadDir: (p: string) => Promise<boolean>;
 }
 export function SftpFileMenu({
-  onDraftPath, onProject, reference, preview, sftpMenu, sftpMenuRef, winW, sftpPathRef, setSftpMenu, onOpen, downloadRemote, pushToast, sid, loadDir,
+  onPreviewFile, onDraftPath, onProject, reference, preview, sftpMenu, sftpMenuRef, winW, sftpPathRef, setSftpMenu, onOpen, downloadRemote, pushToast, sid, loadDir,
 }: SftpFileMenuProps) {
   const [delArm, setDelArm] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -697,6 +705,8 @@ export function SftpFileMenu({
               )}
               {!sftpMenu.isDir && (
                 <>
+                  {onPreviewFile && <button role="menuitem" data-testid="sftp-read-preview" disabled={busy}
+                    onClick={() => { setSftpMenu(null); onPreviewFile(); }}>{t("文件预览")}</button>}
                   {preview && sftpMenu.kind !== "symlink" && <button role="menuitem" data-testid="sftp-menu-preview"
                     onClick={() => { const path=joinPath(sftpPathRef.current,sftpMenu.name); setSftpMenu(null); preview(path); }}
                   >{t("预览与编辑文本…")}</button>}

@@ -188,10 +188,6 @@ async fn scenario() -> Result<(), String> {
     Ok(())
 }
 
-mod tokio_util_like {
-    pub use session_api::transport::tokio_util_sync::CancellationToken;
-}
-
 /// T20：下载中途取消——真实 SFTP 传输中触发 CancellationToken，
 /// 断言返回 Cancelled 且本地未落完整文件（上传回路对称，同一循环实现）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -635,7 +631,7 @@ async fn ssh_agent_auth_connects() {
     std::env::set_var("SSH_AUTH_SOCK", &sock);
     let mut t = target();
     t.auth_type = session_api::AuthType::Agent;
-    t.secret = String::new();
+    t.secret = String::new().into();
     let channel = match transport_ssh::SshChannel::connect(t, 120, 32).await {
         Ok(c) => c,
         Err(e) => {

@@ -5,6 +5,7 @@
 // 行号是**缓冲区行**（`buffer.active.viewportY + 屏内行`）——`term.select()` 的
 // row 参数就是缓冲区行，不是视口行；滚动过后两者不相等。
 import type { Terminal } from "@xterm/xterm";
+import { clearXtermLinkHoverCell, getXtermCellSize } from "./xterm-internals";
 
 export interface CellPos {
   /** cell 列（0 基；宽字符占 2 格） */
@@ -18,17 +19,6 @@ export interface CellSpan extends CellPos {
   len: number;
 }
 
-/** 渲染单元格尺寸（xterm 5.5/6 无公开 `dimensions`，走 `_core` 私有路径——与
- *  官方 addon-fit、本仓 fitDimsOf 同源）。未就绪（隐藏会话/首帧）返回 null。 */
-function cellDimsOf(term: Terminal): { w: number; h: number } | null {
-  const core = (term as unknown as {
-    _core?: { _renderService?: { dimensions?: { css?: { cell?: { width?: number; height?: number } } } } };
-  })._core;
-  const w = core?._renderService?.dimensions?.css?.cell?.width;
-  const h = core?._renderService?.dimensions?.css?.cell?.height;
-  return w && h ? { w, h } : null;
-}
-
 /** 屏幕坐标 → 缓冲区格子。落在屏幕外或尺寸未就绪返回 null。 */
 export function cellAtPoint(
   term: Terminal,
@@ -36,12 +26,12 @@ export function cellAtPoint(
   clientX: number,
   clientY: number,
 ): CellPos | null {
-  const dims = cellDimsOf(term);
+  const dims = getXtermCellSize(term);
   if (!dims) return null;
   const r = screenEl.getBoundingClientRect();
   if (clientX < r.left || clientY < r.top || clientX >= r.right || clientY >= r.bottom) return null;
-  const vrow = Math.max(0, Math.min(term.rows - 1, Math.floor((clientY - r.top) / dims.h)));
-  const col = Math.max(0, Math.min(term.cols - 1, Math.floor((clientX - r.left) / dims.w)));
+  const vrow = Math.max(0, Math.min(term.rows - 1, Math.floor((clientY - r.top) / dims.height)));
+  const col = Math.max(0, Math.min(term.cols - 1, Math.floor((clientX - r.left) / dims.width)));
   return { col, row: term.buffer.active.viewportY + vrow };
 }
 
@@ -49,13 +39,10 @@ export function cellAtPoint(
  *  格子**时重新识别链接（`Linkifier._handleMouseMove`）；触屏没有真实的悬停指针，
  *  浏览器给每次点按补发的 mousemove 都落在所点的格子上——取消链接浮条后不点别处、
  *  直接再点同一个链接，它认为「没动」而不重新识别，点了没反应。手指落下时清掉这份
- *  记忆，补发的 mousemove 就总被当成一次新的移入。走 `_core` 私有路径（与
- *  cellDimsOf 同例），上游内部布局变了就静默退化成原行为。 */
+ *  记忆，补发的 mousemove 就总被当成一次新的移入。经 `xterm-internals` 统一适配，
+ *  上游内部布局变了就静默退化成原行为。 */
 export function forgetLinkHoverCell(term: Terminal): void {
-  const linkifier = (term as unknown as {
-    _core?: { _linkifier?: { value?: { _lastBufferCell?: unknown } | null } | null };
-  })._core?._linkifier?.value;
-  if (linkifier) linkifier._lastBufferCell = undefined;
+  clearXtermLinkHoverCell(term);
 }
 
 // xterm 默认 wordSeparator = " ()[]{}',\"`"：空白与这些字符都算词边界；双击

@@ -42,6 +42,8 @@ export function ProjectPanel({host, git, projects, selected, folder, scope, cwd,
   const [name, setName] = useState("");
   const [path, setPath] = useState(folder ?? cwd ?? "");
   const [tool, setTool] = useState<Tool>("shell");
+  const [agyMode,setAgyMode] = useState<"agy"|"agy_hub"|"agy_history"|"conversation">("agy");
+  const [conversation,setConversation] = useState("");
   const [resume, setResume] = useState(false);
   const [filter, setFilter] = useState("");
   useLayoutEffect(() => {
@@ -62,7 +64,7 @@ export function ProjectPanel({host, git, projects, selected, folder, scope, cwd,
     setChoice(p);
     setEditing(false);
     setRemoving(false);
-    setResume(false);
+    setResume(false); setAgyMode("agy"); setConversation("");
     setFilter("");
   };
   const duplicate = projects.some(p => p !== edit && p.path === path && p.scope === scope);
@@ -77,7 +79,9 @@ export function ProjectPanel({host, git, projects, selected, folder, scope, cwd,
     if (save(next, choice)) setChoice(next);
   };
   const rebind = !!edit?.links?.length && (edit.scope !== scope || edit.path !== path);
-  const action: ProjectAction = resume && choice?.tool === "claude" ? "claude_resume" :
+  const action: ProjectAction = choice?.tool === "agy"
+    ? agyMode === "conversation" ? {agy_conversation:conversation.trim()} : agyMode
+    : resume && choice?.tool === "claude" ? "claude_resume" :
     resume && choice?.tool === "codex" ? "codex_resume" : choice?.tool;
   const withStatus = choice?.tool === "claude" ? (resume ? "claude_resume_status" : "claude_status")
     : choice?.tool === "codex" ? (resume ? "codex_resume_status" : "codex_status") : undefined;
@@ -178,6 +182,17 @@ export function ProjectPanel({host, git, projects, selected, folder, scope, cwd,
             {(choice.tool === "codex" || choice.tool === "claude") &&
               <label className="project-check"><input type="checkbox" data-testid="project-resume"
                 checked={resume} onChange={e => setResume(e.target.checked)}/>{t("打开工具自带的历史选择器")}</label>}
+            {choice.tool === "agy" && <>
+              <label>{t("agy 启动方式")} <select data-testid="agy-mode" value={agyMode} onChange={e=>setAgyMode(e.target.value as typeof agyMode)}>
+                <option value="agy">{t("新对话")}</option>
+                <option value="agy_hub">Hub · localhost:4400</option>
+                <option value="agy_history">{t("列出最近 20 个对话")}</option>
+                <option value="conversation">{t("按对话 ID 恢复")}</option>
+              </select></label>
+              {agyMode === "conversation" && <input aria-label={t("对话 ID")} placeholder={t("对话 ID")} data-testid="agy-id" value={conversation} maxLength={128} onChange={e=>setConversation(e.target.value)}/>}
+              {agyMode === "agy_hub" && <p>{t("启动后打开终端中的链接。SSH 需要确认转发，勿分享登录链接。")}</p>}
+              {agyMode === "agy_history" && <p>{t("在新终端显示 agy 的历史列表。复制 ID 后在这里选择恢复。")}</p>}
+            </>}
             {choice.tool !== "shell" && <code>{projectCommand(action)}</code>}
             <p role="status">{!scope || scope !== choice.scope ? t("连接身份已变更，请核对并重新保存。") :
               host.startup_command?.trim() ? t("此主机已配置启动命令，请手动打开项目。") :
@@ -190,7 +205,7 @@ export function ProjectPanel({host, git, projects, selected, folder, scope, cwd,
               {withStatus && <button className="ghost" data-testid="project-launch-status" disabled={blocked}
                 title={t("仅本次启动启用状态提醒，不改配置文件。请在工具内核对信任提示。")}
                 onClick={() => launch(choice,withStatus)}>{t("带提醒启动")}</button>}
-              <button className="sc-send-btn" data-testid="project-launch" disabled={blocked}
+              <button className="sc-send-btn" data-testid="project-launch" disabled={blocked || projectCommand(action) === undefined}
               onClick={() => launch(choice,action)}>{existing.length || tasks.length ? t("另开终端") : t("在新终端打开")}</button></footer>
           </>}
         </>}

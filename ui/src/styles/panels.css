@@ -717,7 +717,7 @@ input::placeholder, textarea::placeholder { color: var(--text-sub); opacity: 1; 
 :root[data-window-inactive] .titlebar .app-title { color: var(--text-sub); }
 :root[data-window-inactive] .titlebar .app-symbol { background: var(--dim); }
 :root[data-window-inactive] .app-shell:not(.focus-mode) .tab-active {
-  box-shadow: none; background: var(--quiet-hover); color: var(--text-sub);
+  box-shadow: none;
 }
 .win-controls { display: flex; align-self: stretch; flex: none; }
 .win-controls .wc-btn {

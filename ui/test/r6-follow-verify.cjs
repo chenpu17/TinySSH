@@ -4,7 +4,7 @@
 const { chromium } = require("playwright-core");
 const { resolveBrowser } = require("./browser.cjs");
 
-const OUT = process.env.SHOT_DIR || "D:/workspace/tiny-ssh/.ux-shots/r6";
+const OUT = process.env.SHOT_DIR || require("node:path").resolve(__dirname, "../../.ux-shots/r6");
 require("fs").mkdirSync(OUT, { recursive: true });
 
 const termProbe = (page) => page.evaluate(() => {

@@ -1,4 +1,5 @@
 // macOS 中文输入法全角标点「首击丢失」修正。
+import { getXtermCore } from "./xterm-internals";
 //
 // xterm.js 5.5.0 的 _keyDown 一进来就把 _keyDownSeen 置 true；_inputEvent 用
 // `!ev.composed || !this._keyDownSeen` 给 IME 的 insertText 去重。macOS 的拼音/注音
@@ -167,7 +168,7 @@ export function isMouseReport(data: string): boolean {
  * 结构不匹配（未来升级改了内部字段）时静默跳过，不影响终端其它功能。
  */
 export function patchXtermImeGate(term: unknown): void {
-  const core = (term as { _core?: KeyDownGateCore })._core;
+  const core = getXtermCore<KeyDownGateCore>(term);
   if (!core || typeof core._keyDown !== "function" || typeof core._keyDownSeen !== "boolean") return;
   // 送达计数是逐 core 实例的（coreService 每终端一个），必须在原型补丁的幂等
   // 早退之前装：第二个终端起原型已打补丁，但它的 coreService 还没包。

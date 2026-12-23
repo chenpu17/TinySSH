@@ -31,21 +31,112 @@ pub use db::{SCHEMA_V1, SCHEMA_V5};
 /// 本程序理解的最新 schema 版本（迁移链尾）。**只增不减**：升级应用即抬高，
 /// 回退到旧二进制时旧程序读到的 `user_version` 会大于此值 → 拒绝打开（见 [`migrate`]）。
 /// R44（§10.2 回退检查）把它显式化，避免「版本号散落在各 `if version < N` 分支里」。
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 
-/// 打开/创建库并执行迁移。
-pub fn open(path: &Path) -> Result<Connection> {
+#[cfg(unix)]
+fn protect_sidecars(path: &Path) -> Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if path != Path::new(":memory:") && !path.as_os_str().is_empty() {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(with_suffix(path, suffix))
+            {
+                Ok(sidecar) => sidecar
+                    .set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .map_err(|e| Error::Storage(e.to_string()))?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(Error::Storage(e.to_string())),
+            }
+        }
+    }
+    Ok(())
+}
+
+// 只调整应用专用目录，不能修改自定义数据库所在的共享目录。
+#[cfg(unix)]
+fn protect_default_dir(path: &Path) -> Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let Some(dir) = path.parent() else {
+        return Ok(());
+    };
+    if path.file_name() == Some("tinyssh.db".as_ref())
+        && matches!(
+            dir.file_name().and_then(|n| n.to_str()),
+            Some(".tinyssh" | ".tinyssh-beta")
+        )
+    {
+        let parent = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(dir)
+            .map_err(|e| Error::Storage(e.to_string()))?;
+        parent
+            .set_permissions(std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| Error::Storage(e.to_string()))?;
+    }
+    Ok(())
+}
+
+fn open_checked(path: &Path) -> Result<Connection> {
+    #[cfg(unix)]
+    protect_default_dir(path)?;
+    #[cfg(unix)]
+    if path != Path::new(":memory:") && !path.as_os_str().is_empty() {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|e| Error::Storage(e.to_string()))?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| Error::Storage(e.to_string()))?;
+        protect_sidecars(path)?;
+    }
     let conn = Connection::open(path).map_err(|e| Error::Storage(e.to_string()))?;
     // R44（§10.2 回退检查）F1：**只读**版本探测必须在**任何**持久写之前。
     // `PRAGMA journal_mode=WAL` 不是内存设置——它改写库文件头并把库永久切到 WAL
     // （对非 WAL 库实测文件 sha256 改变）。若先设 WAL 再进护栏，旧程序在**拒绝打开
     // 之前**就已经改动了新库，与「旧二进制不写新库」相悖。故先探版本、再设 WAL。
+    conn.pragma_update(None, "trusted_schema", false)
+        .map_err(db_err)?;
+    conn.pragma_update(None, "foreign_keys", true)
+        .map_err(db_err)?;
     ensure_schema_supported(&conn)?;
+    Ok(conn)
+}
+
+/// 打开/创建库并执行迁移。
+pub fn open(path: &Path) -> Result<Connection> {
+    let conn = open_checked(path)?;
+    // 复用写锁内的连接，在改变库格式之前生成旧客户端可读的独立快照。
+    if path != Path::new(":memory:")
+        && !path.as_os_str().is_empty()
+        && conn
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
+            .map_err(db_err)?
+            == 9
+    {
+        let mut out = with_suffix(path, ".v9.bak");
+        if out.symlink_metadata().is_ok() {
+            // 用户可能回退并重新编辑过旧库。不能把已有的文件当成本次备份。
+            out = with_suffix(path, &format!(".v9.{}.bak", uuid::Uuid::new_v4()));
+        }
+        snapshot_to(&conn, &out)
+            .map_err(|e| Error::Storage(format!("升级前备份失败，未升级数据库：{e}")))?;
+    }
     conn.pragma_update(None, "journal_mode", "WAL")
         .map_err(|e| Error::Storage(e.to_string()))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))
         .map_err(|e| Error::Storage(e.to_string()))?;
     migrate(&conn)?;
+    #[cfg(unix)]
+    protect_sidecars(path)?;
     Ok(conn)
 }
 /// R44（§10.2）：库比本程序新 → 拒绝。**纯只读**（只查 `PRAGMA user_version`），
@@ -250,6 +341,12 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         conn.pragma_update(None, "user_version", 9)
             .map_err(|e| Error::Storage(e.to_string()))?;
     }
+    // V10 引入按凭据 ID 认证的密文。阻止不认识新格式的旧客户端打开后误判
+    // 主密钥失效。旧密文保持逐字节不变，旧 ID 仍可读取和导出。
+    if version < 10 {
+        conn.pragma_update(None, "user_version", 10)
+            .map_err(db_err)?;
+    }
     Ok(())
 }
 
@@ -271,8 +368,10 @@ pub fn master_key() -> Result<Zeroizing<[u8; 32]>> {
 /// 同 [`master_key`]，主密钥托管由调用方注入（移动端 / 测试）。
 pub fn master_key_with(store: &dyn SecretStore) -> Result<Zeroizing<[u8; 32]>> {
     derive_from_sources(
-        &std::env::var("TINYSSH_MASTER_KEY").ok(),
-        &std::env::var("TINYSSH_MASTER_PASSPHRASE").ok(),
+        std::env::var("TINYSSH_MASTER_KEY").ok().map(Zeroizing::new),
+        std::env::var("TINYSSH_MASTER_PASSPHRASE")
+            .ok()
+            .map(Zeroizing::new),
         None,
         store,
     )
@@ -292,33 +391,34 @@ pub fn master_key_for_db_with(
     store: &dyn SecretStore,
 ) -> Result<Zeroizing<[u8; 32]>> {
     derive_from_sources(
-        &std::env::var("TINYSSH_MASTER_KEY").ok(),
-        &std::env::var("TINYSSH_MASTER_PASSPHRASE").ok(),
+        std::env::var("TINYSSH_MASTER_KEY").ok().map(Zeroizing::new),
+        std::env::var("TINYSSH_MASTER_PASSPHRASE")
+            .ok()
+            .map(Zeroizing::new),
         Some(conn),
         store,
     )
 }
 
 fn derive_from_sources(
-    key_env: &Option<String>,
-    pass_env: &Option<String>,
+    key_env: Option<Zeroizing<String>>,
+    pass_env: Option<Zeroizing<String>>,
     db: Option<&Connection>,
     store: &dyn SecretStore,
 ) -> Result<Zeroizing<[u8; 32]>> {
-    if let Some(hex_key) = key_env.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(hex_key) = key_env.as_ref().map(|k| k.trim()).filter(|s| !s.is_empty()) {
         // env 覆盖在所有构建生效（无头验收/CI 依赖此流程，见
         // docs/acceptance/v0-mvp-acceptance.md §7）——warn 提供可见性而非门控
         tracing::warn!("主密钥来源：TINYSSH_MASTER_KEY 环境变量覆盖（跳过钥匙串）");
-        let bytes =
-            hex::decode(hex_key).map_err(|_| Error::Storage("bad master key hex".into()))?;
-        let mut out = [0u8; 32];
-        if bytes.len() != 32 {
+        let mut out = Zeroizing::new([0u8; 32]);
+        if hex_key.len() != 64 {
             return Err(Error::Storage("master key must be 32 bytes".into()));
         }
-        out.copy_from_slice(&bytes);
-        return Ok(Zeroizing::new(out));
+        hex::decode_to_slice(hex_key, &mut *out)
+            .map_err(|_| Error::Storage("bad master key hex".into()))?;
+        return Ok(out);
     }
-    if let Some(pass) = pass_env.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(pass) = pass_env.as_ref().filter(|s| !s.is_empty()) {
         tracing::warn!("主密钥来源：TINYSSH_MASTER_PASSPHRASE 环境变量覆盖（argon2id）");
         return match db {
             Some(conn) => Ok(argon2_derive_with_salt(pass, &db_master_salt(conn)?)),
@@ -382,10 +482,10 @@ fn argon2_derive_with_salt(pass: &str, salt: &[u8]) -> Zeroizing<[u8; 32]> {
     use argon2::{Algorithm, Argon2, Params, Version};
     let params = Params::new(19456, 2, 1, Some(32)).expect("argon2 params");
     let a2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut out = [0u8; 32];
-    a2.hash_password_into(pass.as_bytes(), salt, &mut out)
+    let mut out = Zeroizing::new([0u8; 32]);
+    a2.hash_password_into(pass.as_bytes(), salt, &mut *out)
         .expect("argon2");
-    Zeroizing::new(out)
+    out
 }
 
 /// 桌面主密钥托管：OS 钥匙串（macOS Keychain / Windows 凭据管理器 /
@@ -403,25 +503,27 @@ impl SecretStore for KeyringStore {
             .map_err(|e| Error::Storage(format!("keyring: {e}")))?;
         match entry.get_password() {
             Ok(b64) => {
-                let bytes =
+                let b64 = Zeroizing::new(b64);
+                let bytes = Zeroizing::new(
                     base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim())
-                        .map_err(|_| Error::Storage("bad keychain key".into()))?;
-                let mut out = [0u8; 32];
+                        .map_err(|_| Error::Storage("bad keychain key".into()))?,
+                );
+                let mut out = Zeroizing::new([0u8; 32]);
                 if bytes.len() != 32 {
                     return Err(Error::Storage("keychain key must be 32 bytes".into()));
                 }
                 out.copy_from_slice(&bytes);
-                Ok(Zeroizing::new(out))
+                Ok(out)
             }
             Err(keyring::Error::NoEntry) => {
                 use rand::RngCore;
-                let mut key = [0u8; 32];
-                rand::rng().fill_bytes(&mut key);
-                let b64 = base64::engine::general_purpose::STANDARD.encode(key);
+                let mut key = Zeroizing::new([0u8; 32]);
+                rand::rng().fill_bytes(&mut *key);
+                let b64 = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(&*key));
                 entry
                     .set_password(&b64)
                     .map_err(|e| Error::Storage(format!("keyring set: {e}")))?;
-                Ok(Zeroizing::new(key))
+                Ok(key)
             }
             Err(e) => Err(Error::Storage(format!("keyring: {e}"))),
         }
@@ -440,6 +542,10 @@ pub fn desktop_secret_store() -> std::sync::Arc<dyn SecretStore> {
 
 /// XChaCha20-Poly1305 加密：输出 [24B nonce || ct]。
 pub fn seal(master: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
+    seal_for(master, plaintext, b"tinyssh-identity")
+}
+
+fn seal_for(master: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
     use rand::RngCore;
     let cipher = XChaCha20Poly1305::new(master.into());
     let mut nonce_bytes = [0u8; 24];
@@ -450,7 +556,7 @@ pub fn seal(master: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
             nonce,
             Payload {
                 msg: plaintext,
-                aad: b"tinyssh-identity",
+                aad,
             },
         )
         .expect("chacha encrypt");
@@ -460,7 +566,33 @@ pub fn seal(master: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
     out
 }
 
-pub fn open_seal(master: &[u8; 32], blob: &[u8]) -> Result<Vec<u8>> {
+pub fn open_seal(master: &[u8; 32], blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    open_for(master, blob, b"tinyssh-identity")
+}
+
+// 格式版本由凭据 ID 决定。新 ID 强制使用行绑定，认证失败不降级尝试旧 AAD。
+// 同步、归档、恢复均保留 ID。既有凭据不就地重写，用户轮换时才产生新 ID。
+fn new_identity_id() -> String {
+    format!("i-v2-{}", uuid::Uuid::new_v4())
+}
+
+fn identity_aad(id: &str) -> Vec<u8> {
+    if id.starts_with("i-v2-") {
+        format!("tinyssh-identity:v2:{id}").into_bytes()
+    } else {
+        b"tinyssh-identity".to_vec()
+    }
+}
+
+fn seal_identity(master: &[u8; 32], id: &str, plaintext: &[u8]) -> Vec<u8> {
+    seal_for(master, plaintext, &identity_aad(id))
+}
+
+fn open_identity(master: &[u8; 32], id: &str, blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    open_for(master, blob, &identity_aad(id))
+}
+
+fn open_for(master: &[u8; 32], blob: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     if blob.len() < 25 {
         return Err(Error::Storage("bad blob".into()));
     }
@@ -471,9 +603,10 @@ pub fn open_seal(master: &[u8; 32], blob: &[u8]) -> Result<Vec<u8>> {
             nonce,
             Payload {
                 msg: &blob[24..],
-                aad: b"tinyssh-identity",
+                aad,
             },
         )
+        .map(Zeroizing::new)
         .map_err(|_| Error::Storage("decrypt failed".into()))
 }
 
@@ -683,9 +816,27 @@ pub fn backup_to(db_path: &Path, out: &Path) -> Result<()> {
             out.display()
         )));
     }
-    let conn = open(db_path)?;
-    conn.execute("VACUUM INTO ?1", params![out.to_string_lossy().as_ref()])
-        .map_err(|e| Error::Storage(format!("导出备份失败：{e}")))?;
+    // 用户可以在升级前用新版 CLI 保存旧版可读的副本。备份本身不能触发迁移。
+    let conn = open_checked(db_path)?;
+    snapshot_to(&conn, out)
+}
+
+fn snapshot_to(conn: &Connection, out: &Path) -> Result<()> {
+    // 先创建私有空文件，避免 VACUUM INTO 继承宽松的 umask；不覆盖并发创建的目标。
+    let staged = tempfile::NamedTempFile::new_in(out.parent().unwrap_or(Path::new(".")))
+        .map_err(|e| Error::Storage(e.to_string()))?;
+    conn.execute(
+        "VACUUM INTO ?1",
+        params![staged.path().to_string_lossy().as_ref()],
+    )
+    .map_err(|e| Error::Storage(format!("导出备份失败：{e}")))?;
+    staged
+        .as_file()
+        .sync_all()
+        .map_err(|e| Error::Storage(e.to_string()))?;
+    staged
+        .persist_noclobber(out)
+        .map_err(|e| Error::Storage(e.to_string()))?;
     Ok(())
 }
 
@@ -752,6 +903,8 @@ fn restore_from_snapshot(db_path: &Path, from: &Path, src_copy: &Path) -> Result
     }
     let src = Connection::open_with_flags(src_copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| Error::Storage(format!("无法读取备份 {}：{e}", from.display())))?;
+    src.pragma_update(None, "trusted_schema", false)
+        .map_err(db_err)?;
     // R44 审核 F2：必须是**完整** TinySSH 库，不能只凭一张 `hosts` 表就认定。
     const CORE_TABLES: [&str; 6] = [
         "hosts",
@@ -798,6 +951,8 @@ fn restore_from_snapshot(db_path: &Path, from: &Path, src_copy: &Path) -> Result
         // 副本归我们所有，就地迁移到链尾以证明「这份备份真能用」；失败则目标库分毫未动。
         let conn =
             Connection::open(&tmp).map_err(|e| Error::Storage(format!("恢复快照无法打开：{e}")))?;
+        conn.pragma_update(None, "trusted_schema", false)
+            .map_err(db_err)?;
         if let Err(e) = migrate(&conn) {
             let _ = std::fs::remove_file(&tmp);
             return Err(Error::Storage(format!(
@@ -805,6 +960,12 @@ fn restore_from_snapshot(db_path: &Path, from: &Path, src_copy: &Path) -> Result
             )));
         }
         validate_restore_credentials(&conn)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| Error::Storage(e.to_string()))?;
     }
     // 走到这里才动目标库：先给**既有目标库**留一份安全副本。用 `VACUUM INTO`（一致性
     // 快照，含 WAL 中已提交内容），不用 `open()`（那会先设 WAL/跑迁移，且对未来版本库
@@ -814,6 +975,8 @@ fn restore_from_snapshot(db_path: &Path, from: &Path, src_copy: &Path) -> Result
         let staged = src_copy.with_file_name("previous.db");
         let cur = Connection::open(db_path)
             .map_err(|e| Error::Storage(format!("无法读取现有库以留副本：{e}")))?;
+        cur.pragma_update(None, "trusted_schema", false)
+            .map_err(db_err)?;
         cur.execute("VACUUM INTO ?1", params![staged.to_string_lossy().as_ref()])
             .map_err(|e| {
                 Error::Storage(format!(
@@ -822,6 +985,12 @@ fn restore_from_snapshot(db_path: &Path, from: &Path, src_copy: &Path) -> Result
                     db_path.display()
                 ))
             })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| Error::Storage(e.to_string()))?;
+        }
         std::fs::rename(&staged, &bak)
             .map_err(|e| Error::Storage(format!("无法保存恢复前的安全副本：{e}")))?;
     }
@@ -848,7 +1017,7 @@ fn validate_restore_credentials(conn: &Connection) -> Result<()> {
         )
     };
     let mut stmt = conn
-        .prepare("SELECT secret_blob FROM identities WHERE deleted_at IS NULL")
+        .prepare("SELECT secret_blob,id FROM identities WHERE deleted_at IS NULL")
         .map_err(|_| failed())?;
     let mut rows = stmt.query([]).map_err(|_| failed())?;
     let Some(row) = rows.next().map_err(|_| failed())? else {
@@ -860,7 +1029,8 @@ fn validate_restore_credentials(conn: &Connection) -> Result<()> {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(blob)
             .map_err(|_| failed())?;
-        let _plain = Zeroizing::new(open_seal(&master, &bytes).map_err(|_| failed())?);
+        let id: String = row.get(1).map_err(|_| failed())?;
+        let _plain = open_identity(&master, &id, &bytes).map_err(|_| failed())?;
         Ok(())
     };
     verify(row)?;
@@ -917,11 +1087,18 @@ impl Vault {
         let lock = VaultLock::acquire(path)?;
         let conn = open(path)?;
         let master = master_key_for_db_with(&conn, store)?;
-        Ok(Self {
+        let vault = Self {
             conn: Mutex::new(conn),
             master,
             _lock: Some(lock),
-        })
+        };
+        // 未打开恢复页面的用户也迁移旧快照。
+        if let Some(legacy) = vault.get_setting("restore.v1")? {
+            if legacy.trim_start().starts_with('[') {
+                vault.migrate_restore(legacy)?;
+            }
+        }
+        Ok(vault)
     }
 
     /// 由调用方提供连接：**不加写锁**（连接的归属与生命周期由调用方负责，加锁会
@@ -937,45 +1114,41 @@ impl Vault {
 
     // ---- 主机 ----
     pub fn upsert_host(&self, host: &HostDraft) -> Result<HostId> {
-        let conn = self.conn.lock().unwrap();
+        let mut db = self.conn.lock().unwrap();
+        let conn = db.transaction().map_err(db_err)?;
         let id = host
             .id
             .clone()
             .unwrap_or_else(|| format!("h-{}", uuid::Uuid::new_v4()));
-        let (auth_type, identity_id, secret_json): (String, Option<String>, Option<String>) =
+        use rusqlite::OptionalExtension;
+        let previous = conn
+            .query_row(
+                "SELECT auth_type, identity_id FROM hosts WHERE id=?1 AND deleted_at IS NULL",
+                params![id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let (auth_type, identity_id, password): (String, Option<String>, Option<&str>) =
             match &host.auth {
                 AuthDraft::Key { identity_id } => ("key".into(), Some(identity_id.clone()), None),
-                AuthDraft::Password { password } => {
-                    let blob = seal(&self.master, password.as_bytes());
-                    (
-                        "password".into(),
-                        None,
-                        Some(base64::engine::general_purpose::STANDARD.encode(blob)),
-                    )
-                }
+                AuthDraft::Password { password } => ("password".into(), None, Some(password)),
                 // Keep 语义：编辑主机不回传明文——已存在的行保留原凭据列
                 // （identities 表的密码行随 identity_id 不变而原样保留）。
-                AuthDraft::None => match host.id.as_ref() {
-                    Some(id) => {
-                        let existing: Option<(String, Option<String>)> = conn
-                            .query_row(
-                                "SELECT auth_type, identity_id FROM hosts WHERE id=?1 AND deleted_at IS NULL",
-                                params![id],
-                                |r| Ok((r.get(0)?, r.get(1)?)),
-                            )
-                            .ok();
-                        match existing {
-                            Some((t, iid)) => (t, iid, None),
-                            None => ("key".into(), None, None),
-                        }
-                    }
+                AuthDraft::None => match previous.clone() {
+                    Some((t, iid)) => (t, iid, None),
                     None => ("key".into(), None, None),
                 },
                 AuthDraft::Agent => ("agent".into(), None, None),
             };
         // 口令类凭据也存 identities（kind=password），统一加密管理
-        let identity_id = if let Some(b64) = secret_json {
-            let iid = format!("i-{}", uuid::Uuid::new_v4());
+        let identity_id = if let Some(password) = password {
+            let iid = new_identity_id();
+            let b64 = base64::engine::general_purpose::STANDARD.encode(seal_identity(
+                &self.master,
+                &iid,
+                password.as_bytes(),
+            ));
             conn.execute(
                 "INSERT INTO identities (id, label, kind, public_key, fingerprint, secret_blob, created_at, updated_at)
                  VALUES (?1,?2,'password',NULL,NULL,?3,?4,?4)",
@@ -1035,6 +1208,18 @@ impl Vault {
             ],
         )
         .map_err(db_err)?;
+        // 只回收本次换绑的密码行，保留密钥和其他主机（含软删除行）仍引用的凭据。
+        if let Some((_, Some(old))) = previous {
+            if identity_id.as_ref() != Some(&old) {
+                conn.execute(
+                    "DELETE FROM identities WHERE id=?1 AND kind='password'
+                    AND NOT EXISTS(SELECT 1 FROM hosts WHERE identity_id=?1)",
+                    [&old],
+                )
+                .map_err(db_err)?;
+            }
+        }
+        conn.commit().map_err(db_err)?;
         Ok(id)
     }
 
@@ -1166,6 +1351,55 @@ impl Vault {
         }
     }
 
+    /// 快照使用独立认证域，不能与凭据或其他设置互换。
+    pub fn store_restore(&self, json: &str) -> Result<()> {
+        let blob = seal_for(&self.master, json.as_bytes(), b"tinyssh:restore.v1");
+        self.set_setting(
+            "restore.v1",
+            &format!(
+                "sealed:v1:{}",
+                base64::engine::general_purpose::STANDARD.encode(blob)
+            ),
+        )
+    }
+
+    pub fn load_restore(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        let Some(value) = self.get_setting("restore.v1")? else {
+            return Ok(None);
+        };
+        if let Some(encoded) = value.strip_prefix("sealed:v1:") {
+            let blob = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| Error::Storage("bad restore encoding".into()))?;
+            return Ok(Some(open_for(&self.master, &blob, b"tinyssh:restore.v1")?));
+        }
+        // 只迁移旧 JSON 数组。CAS 避免迟到的启动读取覆盖新快照。
+        if !value.trim_start().starts_with('[') {
+            return Ok(None);
+        }
+        self.migrate_restore(value).map(Some)
+    }
+
+    fn migrate_restore(&self, value: String) -> Result<Zeroizing<Vec<u8>>> {
+        let plain = Zeroizing::new(value.into_bytes());
+        let sealed = seal_for(&self.master, &plain, b"tinyssh:restore.v1");
+        self.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE settings SET value=?1 WHERE key='restore.v1' AND value=CAST(?2 AS TEXT)",
+                params![
+                    format!(
+                        "sealed:v1:{}",
+                        base64::engine::general_purpose::STANDARD.encode(sealed)
+                    ),
+                    plain.as_slice()
+                ],
+            )
+            .map_err(db_err)?;
+        Ok(plain)
+    }
+
     /// 写 UI 偏好（upsert）。
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.conn
@@ -1286,7 +1520,7 @@ impl Vault {
 
     /// 记录主机成功建连（host_metadata.last_connected_at upsert；未知主机忽略——
     /// local 兜底主机/并发删除窗口不致命。WHERE EXISTS 防并发删除后幽灵行复活，
-    /// 全库未开 PRAGMA foreign_keys，FK 不拦——rev-r15 M1）。
+    /// 兼容历史库未启用外键时的孤儿行——rev-r15 M1）。
     pub fn touch_host_connection(&self, host_id: &str) -> Result<()> {
         self.conn
             .lock()
@@ -1569,7 +1803,7 @@ impl Vault {
         let raw = base64::engine::general_purpose::STANDARD
             .decode(blob)
             .map_err(|_| Error::Storage("bad blob b64".into()))?;
-        let plain = open_seal(&self.master, &raw)?;
+        let plain = open_identity(&self.master, iid, &raw)?;
         Ok(Zeroizing::new(String::from_utf8_lossy(&plain).into_owned()))
     }
 
@@ -1598,9 +1832,9 @@ impl Vault {
         use russh::keys::PublicKeyBase64;
         let (label, kind, pem, fingerprint) = match req {
             IdentityReq::Password { label, password } => {
-                let blob = seal(&self.master, password.as_bytes());
+                let id = new_identity_id();
+                let blob = seal_identity(&self.master, &id, password.as_bytes());
                 let b64 = base64::engine::general_purpose::STANDARD.encode(blob);
-                let id = format!("i-{}", uuid::Uuid::new_v4());
                 let conn = self.conn.lock().unwrap();
                 conn.execute(
                     "INSERT INTO identities (id, label, kind, public_key, fingerprint, secret_blob, created_at, updated_at)
@@ -1675,8 +1909,8 @@ impl Vault {
                 .ok()
                 .map(|k| k.public_key().public_key_base64())
         };
-        let id = format!("i-{}", uuid::Uuid::new_v4());
-        let blob = seal(&self.master, pem.as_bytes());
+        let id = new_identity_id();
+        let blob = seal_identity(&self.master, &id, pem.as_bytes());
         let b64 = base64::engine::general_purpose::STANDARD.encode(blob);
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -1747,7 +1981,7 @@ impl Vault {
         let raw = base64::engine::general_purpose::STANDARD
             .decode(blob)
             .map_err(|_| Error::Storage("bad blob".into()))?;
-        let plain = open_seal(&self.master, &raw)?;
+        let plain = open_identity(&self.master, id, &raw)?;
         Ok(Zeroizing::new(String::from_utf8_lossy(&plain).into_owned()))
     }
 
@@ -1768,7 +2002,7 @@ impl Vault {
         seal(&self.master, plaintext)
     }
 
-    pub fn open_bytes(&self, blob: &[u8]) -> Result<Vec<u8>> {
+    pub fn open_bytes(&self, blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         open_seal(&self.master, blob)
     }
 
@@ -1831,12 +2065,141 @@ mod tests {
         (dir, v)
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn private_database_and_backup() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("test.db");
+        let out = dir.path().join("export.db");
+        let conn = open(&db).unwrap();
+        conn.pragma_update(None, "user_version", 9).unwrap();
+        assert_eq!(
+            conn.query_row("PRAGMA trusted_schema", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        drop(conn);
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).unwrap();
+        backup_to(&db, &out).unwrap();
+        for file in [db, out] {
+            assert_eq!(read_schema_version(&file).unwrap(), Some(9));
+            assert_eq!(
+                std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn upgrade_protects_database_and_preserves_each_v9_snapshot() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".tinyssh-beta");
+        std::fs::create_dir(&dir).unwrap();
+        let db = dir.join("tinyssh.db");
+        let bak = with_suffix(&db, ".v9.bak");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let conn = open(&db).unwrap();
+        assert!(!bak.exists());
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&with_suffix(&db, "-wal")), 0o600);
+        assert_eq!(mode(&with_suffix(&db, "-shm")), 0o600);
+        assert_eq!(
+            conn.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, u32>(0))
+                .unwrap(),
+            1
+        );
+        conn.pragma_update(None, "user_version", 9).unwrap();
+        drop(conn);
+        let conn = open(&db).unwrap();
+        assert_eq!(mode(&bak), 0o600);
+        assert_eq!(read_schema_version(&bak).unwrap(), Some(9));
+        let original = std::fs::read(&bak).unwrap();
+        conn.pragma_update(None, "user_version", 9).unwrap();
+        drop(conn);
+        drop(open(&db).unwrap());
+        assert_eq!(std::fs::read(&bak).unwrap(), original);
+        assert_eq!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|v| v == "bak"))
+                .count(),
+            2
+        );
+        assert_eq!(read_schema_version(&db).unwrap(), Some(SCHEMA_VERSION));
+    }
+
+    #[test]
+    fn password_rotation_is_atomic_and_preserves_shared_rows() {
+        let (_dir, v) = vault();
+        let mut draft = HostDraft {
+            name: "one".into(),
+            address: "example.org".into(),
+            username: "user".into(),
+            auth: AuthDraft::Password {
+                password: uuid::Uuid::new_v4().to_string(),
+            },
+            ..Default::default()
+        };
+        draft.id = Some(v.upsert_host(&draft).unwrap());
+        let count = || {
+            v.conn
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM identities WHERE kind='password'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        v.upsert_host(&draft).unwrap();
+        assert_eq!(count(), 1);
+        draft.jump_host_id = Some("missing".into());
+        assert!(v.upsert_host(&draft).is_err());
+        assert_eq!(count(), 1);
+        draft.jump_host_id = None;
+        let other = v
+            .upsert_host(&HostDraft {
+                name: "other".into(),
+                auth: AuthDraft::Agent,
+                ..Default::default()
+            })
+            .unwrap();
+        v.conn.lock().unwrap().execute("UPDATE hosts SET identity_id=(SELECT identity_id FROM hosts WHERE id=?1) WHERE id=?2",params![draft.id,other]).unwrap();
+        v.upsert_host(&draft).unwrap();
+        assert_eq!(count(), 2);
+        draft.auth = AuthDraft::Agent;
+        v.upsert_host(&draft).unwrap();
+        assert_eq!(count(), 1);
+    }
+
+    #[test]
+    fn new_identity_requires_matching_id_without_legacy_fallback() {
+        let key = rand::random();
+        let a = new_identity_id();
+        let b = new_identity_id();
+        let data = uuid::Uuid::new_v4().to_string();
+        let blob = seal_identity(&key, &a, data.as_bytes());
+        assert_eq!(
+            open_identity(&key, &a, &blob).unwrap().as_slice(),
+            data.as_bytes()
+        );
+        assert!(open_identity(&key, &b, &blob).is_err());
+        let legacy = seal(&key, data.as_bytes());
+        assert!(open_identity(&key, &b, &legacy).is_err());
+        assert!(open_identity(&key, "i-legacy", &legacy).is_ok());
+    }
+
     #[test]
     fn seal_roundtrip() {
         let m = [9u8; 32];
         let ct = seal(&m, b"secret-pem-data");
         assert_ne!(ct, b"secret-pem-data".to_vec());
-        assert_eq!(open_seal(&m, &ct).unwrap(), b"secret-pem-data");
+        assert_eq!(open_seal(&m, &ct).unwrap().as_slice(), b"secret-pem-data");
         // 篡改 nonce
         let mut bad = ct.clone();
         bad[0] ^= 1;
@@ -3130,8 +3493,8 @@ mod tests {
         let master = {
             let conn = open(&db).unwrap();
             derive_from_sources(
-                &None,
-                &Some("pass-2".into()),
+                None,
+                Some(Zeroizing::new("pass-2".into())),
                 Some(&conn),
                 // 口令分支不会触达托管；用明确失败的占位实现表明「本测试不碰钥匙串」
                 &tinyssh_platform_api::NoSecretStore,
@@ -3160,8 +3523,8 @@ mod tests {
         // 重开（同口令，库内盐在场）→ 凭据可解
         let conn = open(&db).unwrap();
         let master2 = derive_from_sources(
-            &None,
-            &Some("pass-2".into()),
+            None,
+            Some(Zeroizing::new("pass-2".into())),
             Some(&conn),
             &tinyssh_platform_api::NoSecretStore,
         )

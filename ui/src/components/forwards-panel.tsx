@@ -84,11 +84,10 @@ export function ForwardsPanel(p: ForwardsPanelProps) {
             </div>
           </div>
           {fwdFieldErr?.listen && <div className="fwd-err" id="fwd-err-listen" data-testid="fwd-err-listen">⚠ {fwdFieldErr.listen}</div>}
-          {!isLoopbackAddr(fwdLAddr) && (
+          {fwdKind === "Dynamic" ? <div className="dim">{t("SOCKS5 无认证，仅允许监听本机回环地址")}</div> : !isLoopbackAddr(fwdLAddr) && (
             <label className="fwd-expose" data-testid="fwd-expose">
               <input type="checkbox" checked={fwdExposeAck} onChange={(e) => { setFwdExposeAck(e.target.checked); setFwdFieldErr(null); }} />
-              <span>{t("我确认暴露范围：监听")} <b>{fwdLAddr}</b> {t("将对本机所在网络的所有设备可见，任何能访问该地址的设备都可经此转发")}
-                {fwdKind === "Dynamic" ? t("（SOCKS5 无认证，等同开放代理）") : ""}。</span>
+              <span>{t("我确认暴露范围：监听")} <b>{fwdLAddr}</b> {t("将对本机所在网络的所有设备可见，任何能访问该地址的设备都可经此转发")}。</span>
             </label>
           )}
           {fwdKind !== "Dynamic" && (

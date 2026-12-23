@@ -15,7 +15,18 @@ use tokio::sync::mpsc;
 
 use crate::manager::{DaemonHandle, PullEventResult, SubscriberNotice};
 
+// 从 attach 成功起持有，直到正常 detach 完成。取消、编码错误、展开时也归还租约。
+struct Attachment(Option<DaemonHandle>, Id128, Id128, Id128);
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        if let Some(d) = self.0.take() {
+            d.detach_on_drop(self.1, self.2, self.3);
+        }
+    }
+}
+
 struct StreamState {
+    cleanup: Attachment,
     attachment_id: Id128,
     session_id: Id128,
     session_epoch: Id128,
@@ -116,9 +127,10 @@ where
 {
     // 1. Read exact 32-byte ClientPreface
     let mut preface_buf = [0u8; PREFACE_LEN];
-    if let Err(e) = reader.read_exact(&mut preface_buf).await {
-        return Err(e);
-    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    tokio::time::timeout_at(deadline, reader.read_exact(&mut preface_buf))
+        .await
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
     let client_preface = match ClientPreface::decode(&preface_buf) {
         Ok(p) => p,
         Err(_) => return Ok(()),
@@ -142,8 +154,12 @@ where
     let server_bytes = server_preface
         .encode()
         .expect("server preface constants are valid");
-    writer.write_all(&server_bytes).await?;
-    writer.flush().await?;
+    tokio::time::timeout_at(deadline, async {
+        writer.write_all(&server_bytes).await?;
+        writer.flush().await
+    })
+    .await
+    .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
 
     let bridge_id = Id128::random();
     let limits = NegotiatedLimits {
@@ -175,7 +191,12 @@ where
         // 保留单帧偏移。客户端暂停读时仍可消费输入、续租、信用以及 EOF。
         if output.idle() {
             if pump_needed {
-                pump_streams(&daemon, &mut streams, &mut credit, &mut scheduler).await;
+                if let Err(err) =
+                    pump_streams(&daemon, &mut streams, &mut credit, &mut scheduler).await
+                {
+                    result = Err(std::io::Error::other(err));
+                    break;
+                }
                 pump_needed = false;
             }
             if let Some(frame) = scheduler.pop_next() {
@@ -186,10 +207,18 @@ where
             }
         }
         tokio::select! {
+            _ = tokio::time::sleep_until(deadline), if !hello_completed => {
+                result = Err(std::io::ErrorKind::TimedOut.into());
+                break;
+            }
             write = output.advance(), if !output.idle() => {
                 if let Err(e) = write {
                     result = Err(e);
                     break;
+                }
+                // 每轮每流最多拉 16 帧。队列排空才继续拉，避免回放依赖新通知或提前耗尽信用。
+                if output.idle() && scheduler.is_empty() {
+                    pump_needed = true;
                 }
             }
             read_res = reader.read(&mut read_buf) => {
@@ -294,7 +323,7 @@ where
                                     REQUIRED_CAPS.iter().map(|s| s.to_string()).collect();
                                 server_caps.push(CAP_DAEMON_VERSION_V1.to_string());
                                 #[cfg(target_os = "linux")]
-                                server_caps.extend([CAP_FOREGROUND_AGENT_V1.to_string(), CAP_AGENT_STATUS_V1.to_string()]);
+                                server_caps.extend([CAP_FOREGROUND_AGENT_V1.to_string(), CAP_AGENT_STATUS_V1.to_string(), CAP_CODEX_MODEL_HOOK_V1.to_string()]);
                                 #[cfg(feature = "remote-screen")]
                                 server_caps.push(CAP_REMOTE_SCREEN_V1.to_string());
                                 match negotiate_capabilities(&h.caps, &server_caps) {
@@ -304,7 +333,7 @@ where
                                         agent_status = foreground_agent && caps.iter().any(|c| c == CAP_AGENT_STATUS_V1);
                                         remote_screen_negotiated =
                                             caps.iter().any(|c| c == CAP_REMOTE_SCREEN_V1);
-                                        let ok = Message::HelloOk(HelloOk {
+                                        let ok = match Message::HelloOk(HelloOk {
                                             daemon_version: caps.iter().any(|c| c == CAP_DAEMON_VERSION_V1)
                                                 .then(|| env!("CARGO_PKG_VERSION").to_owned()),
                                             major: PROTOCOL_MAJOR,
@@ -313,8 +342,10 @@ where
                                             daemon_instance: daemon.daemon_instance(),
                                             limits: limits.clone(),
                                         })
-                                        .to_raw_frame(0, req_id)
-                                        .unwrap();
+                                        .to_raw_frame(0, req_id) {
+                                    Ok(frame)=>frame,
+                                    Err(err)=>{result=Err(std::io::Error::other(err));break 'connection;}
+                                };
                                         if let Err(err) = scheduler.push_control(ok) {
                                             result = Err(std::io::Error::other(err));
                                             break 'connection;
@@ -392,13 +423,15 @@ where
                             }
                             SubscriberNotice::Revoked(rev) => {
                                 if rev.attachment_id == st.attachment_id {
-                                    let f = Message::Revoked(Revoked {
+                                    let f = match Message::Revoked(Revoked {
                                         attachment_id: rev.attachment_id,
                                         control_epoch: CanonicalU64(rev.control_epoch),
                                         reason: rev.reason,
                                     })
-                                    .to_raw_frame(stream_id, 0)
-                                    .unwrap();
+                                    .to_raw_frame(stream_id, 0) {
+                                    Ok(frame)=>frame,
+                                    Err(err)=>{result=Err(std::io::Error::other(err));break 'connection;}
+                                };
                                     if let Err(err) = scheduler.push_control(f) {
                                         result = Err(std::io::Error::other(err));
                                         break 'connection;
@@ -416,10 +449,11 @@ where
     }
 
     // Bridge disconnected: detach every stream and release leases, NEVER terminate PTYs!
-    for (_, st) in streams.drain() {
+    for (_, mut st) in streams.drain() {
         daemon
             .detach(st.session_id, st.session_epoch, st.attachment_id)
             .await;
+        st.cleanup.0 = None;
     }
     result
 }
@@ -456,21 +490,19 @@ async fn handle_message(
     }
     match msg {
         Message::Ping(p) => {
-            let f = Message::Pong(Pong { nonce: p.nonce })
-                .to_raw_frame(0, req_id)
-                .unwrap();
+            let f = Message::Pong(Pong { nonce: p.nonce }).to_raw_frame(0, req_id)?;
             scheduler.push_control(f)?;
         }
         Message::List(_) => {
             let sessions = daemon
                 .list_with_agents(foreground_agent, agent_status)
                 .await;
-            let f = Message::Sessions(sessions).to_raw_frame(0, req_id).unwrap();
+            let f = Message::Sessions(sessions).to_raw_frame(0, req_id)?;
             scheduler.push_control(f)?;
         }
         Message::Create(req) => match daemon.create(req).await {
             Ok(created) => {
-                let f = Message::Created(created).to_raw_frame(0, req_id).unwrap();
+                let f = Message::Created(created).to_raw_frame(0, req_id)?;
                 scheduler.push_control(f)?;
             }
             Err(e) => {
@@ -479,9 +511,7 @@ async fn handle_message(
         },
         Message::Terminate(req) => match daemon.terminate(req).await {
             Ok(res) => {
-                let f = Message::TerminateResult(res)
-                    .to_raw_frame(0, req_id)
-                    .unwrap();
+                let f = Message::TerminateResult(res).to_raw_frame(0, req_id)?;
                 scheduler.push_control(f)?;
             }
             Err(e) => {
@@ -490,7 +520,7 @@ async fn handle_message(
         },
         Message::QueryOp(q) => match daemon.query_op(q.op_id).await {
             Ok(res) => {
-                let f = Message::OpResult(res).to_raw_frame(0, req_id).unwrap();
+                let f = Message::OpResult(res).to_raw_frame(0, req_id)?;
                 scheduler.push_control(f)?;
             }
             Err(e) => {
@@ -518,9 +548,14 @@ async fn handle_message(
                     let attachment_id = success.attached.attachment_id;
                     let session_id = success.attached.session_id;
                     let session_epoch = success.attached.session_epoch;
-                    let attached_frame = Message::Attached(success.attached)
-                        .to_raw_frame(stream_id, req_id)
-                        .unwrap();
+                    let cleanup = Attachment(
+                        Some(daemon.clone()),
+                        session_id,
+                        session_epoch,
+                        attachment_id,
+                    );
+                    let attached_frame =
+                        Message::Attached(success.attached).to_raw_frame(stream_id, req_id)?;
                     // 建流、回放边界与数据共用 FIFO，避免控制队列达到突发上限后回放结束先发。
                     scheduler.push_stream(stream_id, attached_frame);
 
@@ -566,7 +601,7 @@ async fn handle_message(
 
                     // Emit REPLAY_BEGIN (or REPLAY_GAP) immediately after ATTACHED.
                     let replay_begin_sent = if let Some(rb) = replay_begin_msg {
-                        let f = Message::ReplayBegin(rb).to_raw_frame(stream_id, 0).unwrap();
+                        let f = Message::ReplayBegin(rb).to_raw_frame(stream_id, 0)?;
                         scheduler.push_stream(stream_id, f);
                         true
                     } else {
@@ -574,7 +609,7 @@ async fn handle_message(
                     };
 
                     if let Some(gap) = gap_payload {
-                        let f = Message::ReplayGap(gap).to_raw_frame(stream_id, 0).unwrap();
+                        let f = Message::ReplayGap(gap).to_raw_frame(stream_id, 0)?;
                         scheduler.push_stream(stream_id, f);
                     }
 
@@ -595,6 +630,7 @@ async fn handle_message(
                     streams.insert(
                         stream_id,
                         StreamState {
+                            cleanup,
                             attachment_id,
                             session_id,
                             session_epoch,
@@ -657,7 +693,7 @@ async fn handle_message(
                     ),
                 )?;
                 // Isolate violating stream
-                if let Some(removed) = streams.remove(&stream_id) {
+                if let Some(mut removed) = streams.remove(&stream_id) {
                     credit.remove_stream(stream_id);
                     scheduler.drop_stream(stream_id);
                     daemon
@@ -667,6 +703,7 @@ async fn handle_message(
                             removed.attachment_id,
                         )
                         .await;
+                    removed.cleanup.0 = None;
                 }
             }
         }
@@ -758,8 +795,7 @@ async fn handle_message(
                         ttl_ms: grant.ttl_ms,
                         takeover_token: grant.takeover_token,
                     })
-                    .to_raw_frame(stream_id, req_id)
-                    .unwrap();
+                    .to_raw_frame(stream_id, req_id)?;
                     scheduler.push_control(f)?;
                 }
                 Err(e) => {
@@ -792,7 +828,7 @@ async fn handle_message(
                 .await
             {
                 Ok(r) => {
-                    let f = Message::Renewed(r).to_raw_frame(stream_id, req_id).unwrap();
+                    let f = Message::Renewed(r).to_raw_frame(stream_id, req_id)?;
                     scheduler.push_control(f)?;
                 }
                 Err(e) => {
@@ -825,7 +861,7 @@ async fn handle_message(
                 .await
             {
                 Ok(r) => {
-                    let f = Message::Revoked(r).to_raw_frame(stream_id, req_id).unwrap();
+                    let f = Message::Revoked(r).to_raw_frame(stream_id, req_id)?;
                     scheduler.push_control(f)?;
                 }
                 Err(e) => {
@@ -902,12 +938,10 @@ async fn handle_message(
                         };
                         scheduler.push_stream(
                             stream_id,
-                            Message::ReplayGap(gap).to_raw_frame(stream_id, 0).unwrap(),
+                            Message::ReplayGap(gap).to_raw_frame(stream_id, 0)?,
                         );
                     }
-                    let f = Message::InputResult(receipt.result)
-                        .to_raw_frame(stream_id, req_id)
-                        .unwrap();
+                    let f = Message::InputResult(receipt.result).to_raw_frame(stream_id, req_id)?;
                     scheduler.push_control(f)?;
                 }
                 Err(e) => {
@@ -941,9 +975,7 @@ async fn handle_message(
                 .await
             {
                 Ok(res) => {
-                    let f = Message::Resized(res)
-                        .to_raw_frame(stream_id, req_id)
-                        .unwrap();
+                    let f = Message::Resized(res).to_raw_frame(stream_id, req_id)?;
                     scheduler.push_control(f)?;
                 }
                 Err(e) => {
@@ -1007,8 +1039,7 @@ async fn handle_message(
                             total_bytes,
                             data: chunk.to_vec(),
                         })
-                        .to_raw_frame(stream_id, 0)
-                        .unwrap();
+                        .to_raw_frame(stream_id, 0)?;
                         scheduler.push_stream(stream_id, f);
                     }
                     let end = Message::SnapshotEnd(SnapshotEnd {
@@ -1018,8 +1049,7 @@ async fn handle_message(
                         total_bytes,
                         alt_screen: snap.alt_screen,
                     })
-                    .to_raw_frame(stream_id, req_id)
-                    .unwrap();
+                    .to_raw_frame(stream_id, req_id)?;
                     scheduler.push_stream(stream_id, end);
 
                     // Atomically resync stream cursor to the exact snapshot cutover and clear gap!
@@ -1037,7 +1067,23 @@ async fn handle_message(
             }
         }
         Message::Detach(req) => {
-            if let Some(removed) = streams.remove(&stream_id) {
+            if streams
+                .get(&stream_id)
+                .is_some_and(|st| st.attachment_id != req.attachment_id)
+            {
+                return push_err(
+                    scheduler,
+                    stream_id,
+                    req_id,
+                    ErrorPayload::new(
+                        ErrorCode::Unauthorized,
+                        ErrorScope::Stream,
+                        false,
+                        "attachment_id mismatch on DETACH",
+                    ),
+                );
+            }
+            if let Some(mut removed) = streams.remove(&stream_id) {
                 credit.remove_stream(stream_id);
                 scheduler.drop_stream(stream_id);
                 daemon
@@ -1047,11 +1093,11 @@ async fn handle_message(
                         removed.attachment_id,
                     )
                     .await;
+                removed.cleanup.0 = None;
                 let f = Message::Detached(Detached {
-                    attachment_id: req.attachment_id,
+                    attachment_id: removed.attachment_id,
                 })
-                .to_raw_frame(stream_id, req_id)
-                .unwrap();
+                .to_raw_frame(stream_id, req_id)?;
                 scheduler.push_control(f)?;
             } else {
                 push_err(
@@ -1091,7 +1137,7 @@ async fn pump_streams(
     streams: &mut HashMap<u32, StreamState>,
     credit: &mut CreditTracker,
     scheduler: &mut DrrScheduler,
-) {
+) -> Result<(), remote_protocol::ProtocolError> {
     let mut sids: Vec<u32> = streams.keys().copied().collect();
     sids.sort_unstable();
 
@@ -1111,8 +1157,7 @@ async fn pump_streams(
                     attachment_id: st.attachment_id,
                     cutover: st.cutover,
                 })
-                .to_raw_frame(sid, 0)
-                .unwrap();
+                .to_raw_frame(sid, 0)?;
                 scheduler.push_stream(sid, end);
                 st.replay_end_sent = true;
             }
@@ -1121,7 +1166,7 @@ async fn pump_streams(
             if let Some((frame, next_cursor)) = st.pending_event_frame.take() {
                 let cost = frame.encoded_len() as u64;
                 if credit.can_send(sid, cost) {
-                    credit.charge(sid, cost).unwrap();
+                    credit.charge(sid, cost)?;
                     scheduler.push_stream(sid, frame);
                     st.read_cursor = next_cursor;
                     continue;
@@ -1155,8 +1200,7 @@ async fn pump_streams(
                             output_offset,
                             data: bytes,
                         })
-                        .to_raw_frame(sid, 0)
-                        .unwrap(),
+                        .to_raw_frame(sid, 0)?,
                         RingEvent::Resize {
                             event_seq,
                             output_offset,
@@ -1168,13 +1212,12 @@ async fn pump_streams(
                             cols: geometry.cols,
                             rows: geometry.rows,
                         })
-                        .to_raw_frame(sid, 0)
-                        .unwrap(),
+                        .to_raw_frame(sid, 0)?,
                     };
 
                     let cost = frame.encoded_len() as u64;
                     if credit.can_send(sid, cost) {
-                        credit.charge(sid, cost).unwrap();
+                        credit.charge(sid, cost)?;
                         scheduler.push_stream(sid, frame);
                         st.read_cursor = next_cursor;
                     } else {
@@ -1191,8 +1234,7 @@ async fn pump_streams(
                             attachment_id: st.attachment_id,
                             cutover: st.cutover,
                         })
-                        .to_raw_frame(sid, 0)
-                        .unwrap();
+                        .to_raw_frame(sid, 0)?;
                         scheduler.push_stream(sid, end);
                         st.replay_end_sent = true;
                     }
@@ -1205,8 +1247,7 @@ async fn pump_streams(
                                     exit_code: summary.exit_code,
                                     signal: summary.signal,
                                 })
-                                .to_raw_frame(sid, 0)
-                                .unwrap();
+                                .to_raw_frame(sid, 0)?;
                                 scheduler.push_stream(sid, exit_frame);
                                 st.exit_sent = true;
                             }
@@ -1227,7 +1268,7 @@ async fn pump_streams(
                         current,
                         reason,
                     };
-                    let f = Message::ReplayGap(gap).to_raw_frame(sid, 0).unwrap();
+                    let f = Message::ReplayGap(gap).to_raw_frame(sid, 0)?;
                     // 已扣额度的 DATA 和快照结尾必须先交付，否则客户端无法归还额度。
                     scheduler.push_stream(sid, f);
                     break;
@@ -1239,6 +1280,7 @@ async fn pump_streams(
             }
         }
     }
+    Ok(())
 }
 
 // write 是取消安全的。只在实际写入后推进偏移，不能在 select 中重试整帧。
@@ -1394,4 +1436,58 @@ async fn slow_output_does_not_block_client_eof() {
         .unwrap()
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn stale_detach_preserves_current_attachment() {
+    let daemon = crate::manager::spawn_session_manager(Default::default());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut scheduler = DrrScheduler::new(4096, 1024, 4);
+    let id = Id128::random();
+    let session = Id128::random();
+    let epoch = Id128::random();
+    let mut streams = HashMap::from([(
+        1,
+        StreamState {
+            cleanup: Attachment(None, session, epoch, id),
+            attachment_id: id,
+            session_id: session,
+            session_epoch: epoch,
+            read_cursor: Cursor::ZERO,
+            cutover: Cursor::ZERO,
+            replay_begin_sent: true,
+            replay_end_sent: true,
+            gapped: false,
+            exit_summary: None,
+            exit_sent: false,
+            last_ack_cursor: Cursor::ZERO,
+            pending_event_frame: None,
+        },
+    )]);
+    for attachment_id in [Id128::random(), id] {
+        handle_message(
+            &daemon,
+            &tx,
+            &mut streams,
+            &mut 1,
+            &mut CreditTracker::default(),
+            &mut scheduler,
+            false,
+            false,
+            false,
+            1,
+            1,
+            Message::Detach(Detach { attachment_id }),
+        )
+        .await
+        .unwrap();
+        let reply = Message::from_raw_frame(&scheduler.pop_next().unwrap()).unwrap();
+        if attachment_id != id {
+            assert!(matches!(reply, Message::Error(_)));
+            assert_eq!(streams[&1].attachment_id, id);
+        } else {
+            assert!(matches!(reply,Message::Detached(d) if d.attachment_id == id));
+            assert!(streams.is_empty());
+        }
+    }
 }

@@ -128,7 +128,7 @@ async fn merge_index_idempotent_and_new_session_bypass() {
             hid.clone(),
             BeginConnectionOpts {
                 new_session: true,
-                local_shell: None,
+                ..Default::default()
             },
         )
         .await
@@ -418,6 +418,8 @@ fn fabricate_entry(
         cancel_rx,
         term: std::sync::atomic::AtomicBool::new(false),
         local_shell: None,
+        restoring: false,
+        local_cwd: None,
     });
     m.attempts
         .lock()

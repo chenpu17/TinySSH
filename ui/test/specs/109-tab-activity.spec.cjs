@@ -17,10 +17,10 @@ const SID_DEAD = "s-demo-0002";  // demo 预置 staging-1（已断开）
 const MIN = 60_000;
 
 const connect = async (page, name) => {
-  const c = await page.$(`.host-card:has(.host-name:text-is("${name}"))`);
+  const c = page.locator(name === "本机" ? '.host-card[data-host-id="local"]' : `.host-card:has(.host-name:text-is("${name}"))`);
   await c.hover();
   await page.waitForTimeout(250);
-  await (await c.$(".host-connect-btn")).click();
+  await c.locator(".host-connect-btn").click();
   await page.waitForTimeout(1400);
 };
 

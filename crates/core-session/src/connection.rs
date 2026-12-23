@@ -72,7 +72,7 @@ impl SessionManager {
             let (ch, _cleanup) = self
                 .platform
                 .local_terminal
-                .spawn(cols, rows, shell)
+                .spawn(cols, rows, shell, attempt.and_then(|a| a.local_cwd.clone()))
                 .await?;
             ch
         } else {
@@ -117,7 +117,7 @@ impl SessionManager {
                 port: host.port,
                 username: host.username.clone(),
                 auth_type,
-                secret: secret.to_string(),
+                secret,
                 host_key_check: Some(gate),
                 kb_prompt_check: Some(kb_gate),
                 hops: jump_hops,
@@ -174,7 +174,9 @@ impl SessionManager {
             }
             // tmux 联动：启动命令排在集成批次之后（PTY 行规程先进先出，
             // 片段清屏后于提示符处执行）；与集成开关无关，未开集成也注入。
-            handle.inject_startup_command().await;
+            if !attempt.is_some_and(|a| a.restoring) {
+                handle.inject_startup_command().await;
+            }
         } else {
             // local：注入在 PTY 启动时同步完成（rcfile/ZDOTDIR/-C/脚本），此处等的是
             // shell 启动耗时——建连返回即可键入的既有不变量（旧 10s 窗，全量回归下
@@ -342,7 +344,7 @@ impl SessionManager {
             port: host.port,
             username: host.username.clone(),
             auth_type,
-            secret: secret.to_string(),
+            secret,
             host_key_check: Some(gate),
             kb_prompt_check: Some(kb_gate),
             hops: jump_hops,
@@ -530,10 +532,7 @@ impl SessionManager {
         {
             return Err(Error::InvalidInput("请先接回可写会话".into()));
         }
-        let command = remote_protocol::agent::persistent_command(claude);
-        h.channel
-            .launch_persistent_agent(command.as_bytes())
-            .await?;
+        h.channel.launch_persistent_agent(claude).await?;
         *last = Some(std::time::Instant::now());
         Ok(())
     }
@@ -590,7 +589,10 @@ impl SessionManager {
             ));
         }
         h.channel.verify_persistent_writer().await?;
-        h.channel.terminate_persistent(false).await
+        h.channel.terminate_persistent(false).await?;
+        // 终止已经成功。缓存更新失败也不能让客户端重发终止。
+        let _ = self.remove_persistent_ref_epoch(&h.host.id, remote_id, Some(epoch));
+        Ok(())
     }
 
     /// 2.0 原生持久会话接入/新建：按安全上下文 `BridgeKey` 复用 `SshConnectionPool` 与
@@ -654,7 +656,13 @@ impl SessionManager {
             rows,
             host.charset,
         )
-        .await?;
+        .await
+        .inspect_err(|err| {
+            // 只清理助手明确报告不存在的代次。网络、认证和版本错误保留记录。
+            if let (Some((id, epoch)), Error::SessionNotFound) = (remote_session, err) {
+                let _ = self.remove_persistent_ref_epoch(host_id, id, Some(epoch));
+            }
+        })?;
 
         let report = persistent_ch
             .persistent_resume_report()
@@ -683,7 +691,9 @@ impl SessionManager {
             last_cursor_byte: cursor.byte(),
         });
 
-        let sid = self.register_with_route(host, persistent_ch, route).await?;
+        let sid = self
+            .register_with_route(host, persistent_ch, route, remote_session.is_none())
+            .await?;
         Ok((sid, report))
     }
 
@@ -723,9 +733,22 @@ impl SessionManager {
         host_id: &str,
         session_id: &str,
     ) -> Result<Vec<RemoteSessionRef>> {
+        self.remove_persistent_ref_epoch(host_id, session_id, None)
+    }
+
+    pub fn remove_persistent_ref_epoch(
+        &self,
+        host_id: &str,
+        session_id: &str,
+        epoch: Option<&str>,
+    ) -> Result<Vec<RemoteSessionRef>> {
         let _lock = self.persistent_refs_lock.lock().unwrap();
         let mut refs = self.list_persistent_ref_records();
-        refs.retain(|r| !(r.host_id == host_id && r.session_id == session_id));
+        refs.retain(|r| {
+            !(r.host_id == host_id
+                && r.session_id == session_id
+                && epoch.is_none_or(|expected| expected == r.session_epoch))
+        });
         let json = serde_json::to_string(&refs).map_err(|e| Error::Io(e.to_string()))?;
         self.center
             .vault
@@ -750,7 +773,18 @@ impl SessionManager {
         crate::installer::daemon_usage(h.channel.as_ref()).await
     }
 
-    /// 2.0 显式触发远端持久会话环境探测（仅在用户主动点开「启用持久会话」时执行）。
+    /// 首次连接只检查支持的平台和文件存在性，不执行助手。
+    pub async fn probe_persistent_platform(
+        &self,
+        sid: &str,
+    ) -> Result<crate::installer::RemoteDaemonProbe> {
+        let h = self.get(sid)?;
+        if h.kind != "ssh" {
+            return Err(Error::InvalidInput("仅 SSH 会话支持远端平台探测".into()));
+        }
+        crate::installer::probe_daemon_environment(h.channel.as_ref(), true).await
+    }
+
     pub async fn probe_persistent_host(
         &self,
         sid: &str,
@@ -927,7 +961,7 @@ impl SessionManager {
         host: Host,
         channel: Arc<crate::persistent_channel::PersistentChannelHandle>,
     ) -> Result<SessionId> {
-        self.register_with_route(host, channel, vec![]).await
+        self.register_with_route(host, channel, vec![], false).await
     }
 
     async fn register_with_route(
@@ -935,6 +969,7 @@ impl SessionManager {
         host: Host,
         channel: Arc<crate::persistent_channel::PersistentChannelHandle>,
         route: Vec<session_api::JumpIdentity>,
+        fresh: bool,
     ) -> Result<SessionId> {
         let sid = format!("s-{}", uuid::Uuid::new_v4());
         let handle = channel
@@ -950,6 +985,10 @@ impl SessionManager {
                 )
             })
             .await?;
+        // 只有本次新建的 PTY 才可接收一次项目启动或目录继承。接回一律禁止。
+        handle
+            .project_shell
+            .store(fresh, std::sync::atomic::Ordering::Release);
         let pump_rx = handle.channel.subscribe_output();
         spawn_pump(handle.clone(), pump_rx);
         self.sessions
@@ -1012,15 +1051,22 @@ impl SessionManager {
     /// 十七轮：注册快速连接主机（校验 + 凭据即席解析 + 入内存注册表）。
     /// 失败不产生注册表残留；成功返回的 Host id 为 `quick-` 前缀，仅存在于内存。
     pub(crate) fn register_quick_host(&self, draft: HostDraft) -> Result<Host> {
-        let address = draft.address.trim().to_string();
+        let raw = draft.address.trim();
+        let bare = raw
+            .strip_prefix('[')
+            .and_then(|v| v.strip_suffix(']'))
+            .unwrap_or(raw);
+        let ipv6 = bare.parse::<std::net::Ipv6Addr>().ok();
+        let address = ipv6.map_or_else(|| raw.to_owned(), |ip| ip.to_string());
         let username = draft.username.trim().to_string();
         if address.is_empty() || username.is_empty() {
             return Err(Error::InvalidInput("地址与用户名都不能为空".into()));
         }
         if address.len() > 253
-            || !address
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            || ipv6.is_none()
+                && !address
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         {
             return Err(Error::InvalidInput(
                 "地址格式不对——应为 IP 或域名（不带端口与协议）".into(),
@@ -1056,7 +1102,11 @@ impl SessionManager {
                 if port == 22 {
                     format!("{username}@{address}")
                 } else {
-                    format!("{username}@{address}:{port}")
+                    if ipv6.is_some() {
+                        format!("{username}@[{address}]:{port}")
+                    } else {
+                        format!("{username}@{address}:{port}")
+                    }
                 }
             } else {
                 n.to_string()
@@ -1157,6 +1207,12 @@ impl SessionManager {
                         cancel_rx,
                         term: AtomicBool::new(false),
                         local_shell: opts.local_shell.clone(),
+                        restoring: opts.restoring,
+                        local_cwd: if opts.restoring && host_id == "local" {
+                            opts.local_cwd.clone()
+                        } else {
+                            None
+                        },
                     });
                     at.insert(attempt_id.clone(), entry.clone());
                     Self::gc_attempts(&mut at, ATTEMPTS_CAP);
@@ -1231,6 +1287,26 @@ impl SessionManager {
             == Some(attempt_id)
         {
             mi.remove(&(host_id.clone(), domain.to_string()));
+        }
+        drop(mi);
+        self.release_unused_quick_host(host_id);
+    }
+
+    pub(crate) fn release_unused_quick_host(&self, host_id: &HostId) {
+        if !host_id.starts_with("quick-") {
+            return;
+        }
+        // Quick host IDs can be shared by several tabs or concurrent attempts.
+        let attempts = self.attempts.lock().unwrap();
+        if attempts
+            .values()
+            .any(|a| &a.info.host_id == host_id && !a.term.load(AtomicOrdering::Acquire))
+        {
+            return;
+        }
+        let sessions = self.sessions.lock().unwrap();
+        if !sessions.values().any(|h| &h.host.id == host_id) {
+            self.center.quick_hosts.lock().unwrap().remove(host_id);
         }
     }
 
@@ -1651,6 +1727,8 @@ pub(crate) struct AttemptEntry {
     /// 本地会话指定 shell（本地终端一等公民轮）：从 opts 带到 create_session_inner。
     /// 合并命中时沿用首个 attempt 的选择（幂等合并语义自然延伸）。
     pub(crate) local_shell: Option<String>,
+    pub(crate) restoring: bool,
+    pub(crate) local_cwd: Option<String>,
 }
 
 impl AttemptEntry {
@@ -1750,7 +1828,7 @@ pub(crate) fn resolve_jump_hops(
             port: h.port,
             username: h.username.clone(),
             auth_type,
-            secret: secret.to_string(),
+            secret,
             host_key_check: Some(kc),
             kb_prompt_check: Some(kbc),
             label: format!("第{}跳({})", hop_no, h.name),
@@ -2189,7 +2267,7 @@ pub(crate) fn spawn_pane_pump(
                 Ok(Ok(data)) => {
                     let data = decoder.feed(&data);
                     if !data.is_empty() {
-                        pane.push_decoded(&data);
+                        dead = !pane.push_decoded(&data).await;
                     }
                 }
                 Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => dead = true,
@@ -2197,7 +2275,7 @@ pub(crate) fn spawn_pane_pump(
                     // 冲刷悬空的半个多字节序列（尾字节永远不到 → U+FFFD 落格子）
                     let tail = decoder.flush();
                     if !tail.is_empty() {
-                        pane.push_decoded(&tail);
+                        let _ = pane.push_decoded(&tail).await;
                     }
                     dead = true;
                 }

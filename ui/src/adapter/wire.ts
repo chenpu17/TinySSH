@@ -292,6 +292,8 @@ export interface AttemptInfo {
 }
 
 export interface BeginConnectionOpts {
+  restoring?: boolean;
+  local_cwd?: string;
   /** 显式绕过 (host_id, actor) 幂等合并（DC1.5）。 */
   new_session?: boolean;
   /** 本地会话指定 shell 可执行路径（本机条目用；缺省=默认解析 $SHELL → powershell.exe）。 */
@@ -672,6 +674,7 @@ export type ResyncOutput =
 
 /** P3 会话现场恢复：一条快照（主机身份 + C10 屏幕检查点；加密存于 vault KV，随凭据库同盘）。 */
 export interface RestoreEntry {
+  local_cwd?: string;
   /** sessiond identity, never a lease or a takeover token */
   persistent?: [string, string] | null;
   host_id: string;
@@ -890,7 +893,7 @@ export interface UpdaterInfo {
   channel: string;
 }
 
-export type ProjectAction = "shell" | "codex" | "claude" | "agy" | "codex_resume" | "claude_resume"
+export type ProjectAction = "agy_history" | "agy_hub" | {agy_conversation:string} | "shell" | "codex" | "claude" | "agy" | "codex_resume" | "claude_resume"
   | "codex_status" | "claude_status" | "codex_resume_status" | "claude_resume_status";
 export interface ProjectLaunch {
   action: ProjectAction;

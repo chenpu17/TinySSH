@@ -4,7 +4,7 @@ const { chromium } = require("playwright-core");
 const { resolveBrowser } = require("./browser.cjs");
 
 const BASE = process.env.TINYSSH_UI_BASE || "http://localhost:5183";
-const OUT = process.env.SHOT_DIR || "D:/workspace/tiny-ssh/.ux-shots/r2";
+const OUT = process.env.SHOT_DIR || require("node:path").resolve(__dirname, "../../.ux-shots/r2");
 const fs = require("fs");
 fs.mkdirSync(OUT, { recursive: true });
 

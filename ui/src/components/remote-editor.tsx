@@ -67,6 +67,19 @@ export function useRemoteEditor(sid: string | null, toast: (kind:"err"|"info", m
     return ()=>{stopped=true;clearTimeout(timer);};
   },[edit,paused,busy]);
   const reveal = (path:string) => void invoke("reveal_path",{path}).catch(e=>toast("err",friendlyError(e)));
+  const retry=async ()=>{
+    if(!edit || !paused || busy)return;
+    setBusy(true);
+    try {
+      const result=await invoke("remote_editor",{...edit,op:"retry"});
+      setPending(!!result.pending);
+      setStatus(t("等待本机保存"));
+      setPaused(false);
+    } catch(e) {
+      const raw=errMsg(e);
+      setStatus(raw.includes("/.tinyssh-") ? raw : friendlyError(e));
+    } finally {setBusy(false);}
+  };
   const stop=async ()=>{
     if(!edit||busy)return;
     setBusy(true);
@@ -93,6 +106,7 @@ export function useRemoteEditor(sid: string | null, toast: (kind:"err"|"info", m
       <span className={paused?"err":"dim"}>{paused?t("回写已暂停")+" · "+status:pending?t("本机有改动，等待回写…"):status}</span>
       {paused && <small className="mono">{edit.local}</small>}
       <div className="edit-actions">
+        {paused && <button data-testid="edit-retry" disabled={busy} onClick={()=>void retry()}>{t("重试同步")}</button>}
         <button className="ghost" data-testid="edit-reveal" onClick={()=>reveal(edit.local)}>{t("定位本机副本")}</button>
         <button data-testid="edit-stop" className="ghost" disabled={busy} onClick={()=>void stop()}>{t("结束编辑")}</button>
       </div>

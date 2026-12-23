@@ -806,6 +806,18 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     // 三个 list 必须返回新副本：真实后端每次 invoke 都是全新反序列化对象，
     // React 靠引用变化感知更新——shim 返回同一可变数组会让 setSessions 失效
     // （接管后 chip 不翻转的根因）。
+    case "preview_file": {
+      const path = String(args?.path ?? "");
+      if (!demoState.sessions.some(s => s.id === args?.sid && s.state === "Connected") ||
+          !path.startsWith("/") || path.split("/").includes("..") || path.startsWith("/var/private/"))
+        throw apiError("invalid_input", "无法预览文件");
+      if (/\.(png|webp|jpe?g|gif)$/i.test(path)) return {
+        image: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        width:1,height:1,
+      };
+      if (/\.md$/i.test(path)) return {text:"# TinySSH\n\n**Demo**\n\n[示例](src/main.ts:2)\n\n![remote](https://example.org/test.png)\n\n<script>alert(1)</script>"};
+      return {text:Array.from({length:620},(_,i)=>"const value"+(i+1)+" = "+(i+1)+";").join("\n")};
+    }
     case "remote_editor": return args?.op === "preview" ? {text:"Demo text",token:"hash",editable:true} : args?.op === "start" ? {local:"/demo/document.txt",token:"edit"} : {saved:false};
     case "connection_archive": return args?.mode === "import" ? {hosts:["demo · dev@[2001:db8::8]:2222 · ↗ edge · SHA256:target"], skipped:[{host:"prod-1",reason:"name"},{host:"internal",reason:"jump"}], credentials:["demo · ed25519 · SHA256:demo"], keys:1, token:"demo"} : null;
     case "list_hosts":
@@ -1760,7 +1772,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         return demoGit(request, host.id);
       }
       if (!s || !host || !match || host.startup_command?.trim() || host.shell_integration === false ||
-          s.state !== "Connected" || s.persistent || !safeProjectPath(project.path) ||
+          s.state !== "Connected" || s.persistent_read_only || !safeProjectPath(project.path) ||
           typeof projectCommand(project.action) !== "string" || demoState.inputStarted.has(sid))
         throw apiError("invalid_input","终端或路径已变化，未启动项目");
       demoState.inputStarted.add(sid);
@@ -2051,7 +2063,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         const address = (d.address ?? "").trim();
         const username = (d.username ?? "").trim();
         if (!address || !username) throw apiError("invalid_input", "地址与用户名都不能为空（演示）");
-        if (!/^[a-zA-Z0-9._-]{1,253}$/.test(address)) throw apiError("invalid_input", "地址格式不对——应为 IP 或域名（演示）");
+        if (!/^[a-zA-Z0-9._-]{1,253}$/.test(address) && !/^[0-9a-fA-F:.]*:[0-9a-fA-F:.]+$/.test(address)) throw apiError("invalid_input", "地址格式不对——应为 IP 或域名（演示）");
         const port = d.port ?? 22;
         if (!Number.isInteger(port) || port <= 0 || port > 65535) throw apiError("invalid_input", "端口必须是 1–65535 的数字（演示）");
         let auth_type: string;
@@ -2379,11 +2391,8 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       if (!n || n === "." || n === ".." || n.includes("/") || n.includes("\\")) {
         throw apiError("invalid_input", `文件夹名称无效：${name}`, { path: dir });
       }
-      // dir 须为绝对路径，口径同后端：POSIX 以 `/` 开头，或 Windows 形态（canonicalize
-      // 给的 `\\?\C:\…`、盘符 `C:\`、UNC `\\server\share`）。只带盘符的 `C:foo` 是「C 盘
-      // 当前目录」下的相对路径，照拒
-      const driveAbs = /^[A-Za-z]:[\\/]/.test(dir);
-      if (!(dir.startsWith("/") || dir.startsWith("\\\\") || driveAbs)) {
+      // 演示文件树是 POSIX 通路，盘符和 UNC 在这里不是绝对路径。
+      if (!dir.startsWith("/")) {
         throw apiError("invalid_input", `路径无效：${dir}`, { path: dir });
       }
       // 根目录 trim 后是空串，拼出来正好是 "/名称"
@@ -2469,6 +2478,9 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       }
       if (String(v.listen_addr ?? "").trim() === "") {
         throw apiError("forward_listen_failed", `转发监听失败（listen）：监听地址不能为空（默认 127.0.0.1）`, { field: "listen", reason: "监听地址不能为空" });
+      }
+      if (k === "Dynamic" && !/^(?:localhost|::1|0:0:0:0:0:0:0:1|127(?:\.\d{1,3}){3})$/i.test(String(v.listen_addr).trim())) {
+        throw apiError("forward_listen_failed", "SOCKS5 无认证，仅允许监听本机回环地址", { field: "listen" });
       }
       if (k !== "Dynamic" && (String(v.target_host ?? "").trim() === "" || !(Number(v.target_port) > 0 && Number(v.target_port) <= 65535))) {
         throw apiError("forward_listen_failed", `转发监听失败（target）：目标主机与端口（1–65535）都要填`, { field: "target", reason: "目标主机与端口（1–65535）都要填" });
@@ -2854,7 +2866,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const raw = demoState.settings.get("v2.persistent.refs");
       let list: import("./adapter/wire").RemoteSessionRef[] = [];
       try { if (raw) list = JSON.parse(raw); } catch { list = []; }
-      list = list.filter((r) => !(r.host_id === hostId && r.session_id === sessionId));
+      list = list.filter((r) => !(r.host_id === hostId && r.session_id === sessionId && (!args?.epoch || args.epoch === r.session_epoch)));
       demoState.settings.set("v2.persistent.refs", JSON.stringify(list));
       return list;
     }
@@ -2926,7 +2938,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const s = demoState.sessions.find(x => x.id === args?.sid);
       if (!s?.persistent || s.persistent[0] !== args?.remoteId || s.persistent[1] !== args?.epoch)
         throw apiError("session_not_found", "会话不存在（演示）");
-      if (s.state !== "Connected" || (args?.onlyTemporary && !s.end_on_close))
+      if (s.state !== "Connected" || s.persistent_read_only || (args?.onlyTemporary && !s.end_on_close))
         throw apiError("invalid_input", "保留方式或连接已变更，请重新确认");
       if (cmd === "set_session_retention") {
         s.end_on_close = !args?.keepRunning;
@@ -2934,6 +2946,7 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       }
       demoRemoteSessions.delete(s.persistent[0]);
       saveDemoRemoteSessions();
+      await invoke("remove_persistent_ref",{hostId:s.host_id,sessionId:s.persistent[0],epoch:s.persistent[1]});
       return;
     }
     case "open_persistent_session": {
@@ -2945,12 +2958,15 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       const label = (args?.sessionName as string | undefined) || host.name;
       if (args?.remoteSessionId) {
         const existing = demoRemoteSessions.get(remoteSid);
-        if (!existing || existing.session_epoch !== remoteEpoch || existing.host_id !== hostId)
+        if (!existing || existing.session_epoch !== remoteEpoch || existing.host_id !== hostId) {
+          await invoke("remove_persistent_ref", {hostId, sessionId:remoteSid, epoch:remoteEpoch});
           throw apiError("session_not_found", "远端会话不存在");
+        }
       }
       const newSid = await invoke("create_session", { hostId }) as string;
       demoState.sessions.find(x => x.id === newSid)!.persistent = [remoteSid, remoteEpoch];
       const isReattach = Boolean(args?.remoteSessionId);
+      if (isReattach) demoState.inputStarted.add(newSid);
       // Record ref in demo settings
       const raw = demoState.settings.get("v2.persistent.refs");
       let list: import("./adapter/wire").RemoteSessionRef[] = [];

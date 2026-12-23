@@ -27,23 +27,24 @@ impl SecretStore for KeystoreStore {
             .map_err(|e| Error::Storage(format!("Android Keystore entry: {e}")))?;
         match entry.get_secret() {
             Ok(bytes) => {
+                let bytes = Zeroizing::new(bytes);
                 if bytes.len() != 32 {
                     return Err(Error::Storage(
                         "Android Keystore 主密钥长度不是 32 字节".into(),
                     ));
                 }
-                let mut out = [0u8; 32];
+                let mut out = Zeroizing::new([0u8; 32]);
                 out.copy_from_slice(&bytes);
-                Ok(Zeroizing::new(out))
+                Ok(out)
             }
             Err(keyring_core::Error::NoEntry) => {
                 use rand::RngCore;
-                let mut key = [0u8; 32];
-                rand::rng().fill_bytes(&mut key);
+                let mut key = Zeroizing::new([0u8; 32]);
+                rand::rng().fill_bytes(key.as_mut());
                 entry
-                    .set_secret(&key)
+                    .set_secret(key.as_ref())
                     .map_err(|e| Error::Storage(format!("Android Keystore 写入失败: {e}")))?;
-                Ok(Zeroizing::new(key))
+                Ok(key)
             }
             Err(e) => Err(Error::Storage(format!("Android Keystore 读取失败: {e}"))),
         }

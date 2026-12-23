@@ -114,6 +114,13 @@ async fn registers_resolves_and_attempt_visible() {
     let ui = m.list_hosts(&Actor::Human).await.unwrap();
     assert!(!ui.iter().any(|h| h.id.starts_with("quick-")));
     cancel_quietly(&m, &info.attempt_id).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while reg_count(&m) != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("cancelled attempt retained the quick credential");
 }
 
 /// 密钥引用即席解出（vault 已有 identity → 内存明文）；未知 identity 注册即败。
@@ -304,4 +311,23 @@ async fn headless_gate_fails_fast_without_pending_card() {
         m.center.hk_decisions.lock().unwrap().is_empty(),
         "决策通道也不留（防泄漏）"
     );
+}
+
+#[tokio::test]
+async fn quick_ipv6_address_and_label() {
+    let m = mgr();
+    for input in ["[::1]", "0:0:0:0:0:0:0:1"] {
+        let mut d = draft();
+        d.name.clear();
+        d.address = input.into();
+        d.port = Some(2222);
+        let h = m.register_quick_host(d).unwrap();
+        assert_eq!(h.address, "::1");
+        assert!(h.name.ends_with("@[::1]:2222"));
+    }
+    for input in ["[bad]", "abcd:::1", "a:b"] {
+        let mut d = draft();
+        d.address = input.into();
+        assert!(m.register_quick_host(d).is_err());
+    }
 }

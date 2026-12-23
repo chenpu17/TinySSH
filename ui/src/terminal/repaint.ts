@@ -1,4 +1,5 @@
 import type { Terminal } from "@xterm/xterm";
+import { clearXtermRenderModel } from "./xterm-internals";
 
 /** 参与重绘的终端条目：主终端与 tmux 格子同形。 */
 export type RepaintEntry = { term: Terminal };
@@ -17,16 +18,13 @@ export type RepaintEntry = { term: Terminal };
  * 都执行，覆盖字体、主题与 DPR 变化产生的应用层缓存失效。依赖升级到 xterm
  * 6.1 beta / addon-webgl 0.20 beta 后，上游还会用每个 renderer 的 page-layout 版本
  * 处理共享图集页合并与合并期间的重建，应用层不再承担这条渲染器内部广播职责。
- * xterm 没有公开清绘制模型的 API；这里与项目既有 fit/探针一样走 `_core` 内部口，
+ * xterm 没有公开清绘制模型的 API；这里经 `xterm-internals` 统一适配，
  * 缺失时仍退化为公开 refresh。终端已释放等异常静默——重绘兜底不应反过来报错。
  */
 export function repaintAll(entries: Iterable<RepaintEntry>): void {
   for (const e of entries) {
     try {
-      const core = (e.term as unknown as {
-        _core?: { _renderService?: { clear?: () => void } };
-      })._core;
-      core?._renderService?.clear?.();
+      clearXtermRenderModel(e.term);
       e.term.refresh(0, Math.max(0, e.term.rows - 1));
     } catch {
       /* 终端已释放 */

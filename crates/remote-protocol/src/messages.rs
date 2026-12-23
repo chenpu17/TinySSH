@@ -18,6 +18,7 @@ pub const REQUIRED_CAPS: &[&str] = &["mux", "replay_v2", "credit_v1", "writer_fe
 pub const CAP_MODE_SNAPSHOT_V1: &str = "mode_snapshot_v1";
 pub const CAP_TRUSTED_CHECKPOINT_V1: &str = "trusted_checkpoint_v1";
 pub const CAP_DAEMON_VERSION_V1: &str = "daemon_version_v1";
+pub const CAP_CODEX_MODEL_HOOK_V1: &str = "codex_model_hook_v1";
 pub const CAP_AGENT_STATUS_V1: &str = "agent_status_v1";
 pub const CAP_FOREGROUND_AGENT_V1: &str = "foreground_agent_v1";
 pub const CAP_REMOTE_SCREEN_V1: &str = "remote_screen_v1";

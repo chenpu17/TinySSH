@@ -1,20 +1,10 @@
 import type { Terminal } from "@xterm/xterm";
+import { getXtermKittyKeyboard } from "./xterm-internals";
 
 // 编码、协商、主/备用屏切换全部交给 xterm。仅在退出、断线或用户关闭时
 // 清空协商状态。不能向解析队列追加复位串，可能插到分片的 CSI/UTF-8 中间。
-type KeyboardState = {
-  flags: number; mainFlags: number; altFlags: number;
-  mainStack: number[]; altStack: number[];
-};
-function keyboard(term: Terminal) {
-  const core = (term as unknown as { _core?: { coreService?: { kittyKeyboard?: KeyboardState } } })._core;
-  const state = core?.coreService?.kittyKeyboard;
-  if (state && Array.isArray(state.mainStack) && Array.isArray(state.altStack) &&
-      [state.flags, state.mainFlags, state.altFlags].every(Number.isInteger)) return state;
-}
-
 export function resetExtendedKeys(term: Terminal) {
-  const state = keyboard(term);
+  const state = getXtermKittyKeyboard(term);
   if (!state) return false;
   state.flags = state.mainFlags = state.altFlags = 0;
   state.mainStack.length = state.altStack.length = 0;

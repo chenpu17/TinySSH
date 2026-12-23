@@ -26,7 +26,9 @@ impl AgentTracker {
             }
             if data == remote_protocol::agent::persistent_command(true).as_bytes() {
                 Some(ForegroundAgent::Claude)
-            } else if data == remote_protocol::agent::persistent_command(false).as_bytes() {
+            } else if data == remote_protocol::agent::persistent_command(false).as_bytes()
+                || data == remote_protocol::agent::codex_model_command().as_bytes()
+            {
                 Some(ForegroundAgent::Codex)
             } else {
                 return PtyWriteOutcome::Rejected;

@@ -139,25 +139,31 @@ pub(crate) fn install_native_ctrl_intercept(
 ) {
 }
 
-/// T34：原生菜单栏定制（替换 Tauri 默认英文菜单）。预定义角色项显式传中文标签——
-/// 系统语言非中文时默认标签会是英文，与应用全中文 UI 混排（真机走查实修：本机系统
-/// 语言为英文，「About tinyssh-app」与「编辑」混排且 app 名取进程名）。随系统语言
-/// 动态本地化列为 V1。不设「关闭窗口 ⌘W」——该键已被应用内标签页语义占用；
+/// T34：原生菜单栏定制（替换 Tauri 默认英文菜单），支持随应用语言（zh / en）动态切换。
+/// 不设「关闭窗口 ⌘W」——该键已被应用内标签页语义占用；
 /// 「重新加载」不进菜单（会整页刷新杀死全部会话 UI 状态）。
 #[cfg(target_os = "macos")]
-pub(crate) fn install_native_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
+pub(crate) fn install_native_menu(
+    app: &tauri::AppHandle,
+    locale: Option<&str>,
+) -> tauri::Result<()> {
     use tauri::menu::{AboutMetadata, MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
+    let en = matches!(locale, Some(l) if l.eq_ignore_ascii_case("en") || l.to_ascii_lowercase().starts_with("en-"));
     let version = app.package_info().version.to_string();
     let app_sub = SubmenuBuilder::new(app, "TinySSH")
         .item(&PredefinedMenuItem::about(
             app,
-            Some("关于 TinySSH"),
+            Some(if en { "About TinySSH" } else { "关于 TinySSH" }),
             Some(AboutMetadata {
                 name: Some("TinySSH".into()),
                 version: Some(version.clone()),
                 credits: Some(
-                    "主机凭据与 Agent 令牌经本机钥匙串加密存储，协作与审计链完整留存于本机。"
-                        .into(),
+                    if en {
+                        "Native persistent SSH workbench with session resume, file transfer, and terminal tools."
+                    } else {
+                        "原生持久 SSH 工作台，支持远端会话接回、文件传输与终端工具。"
+                    }
+                    .into(),
                 ),
                 ..Default::default()
             }),
@@ -166,14 +172,23 @@ pub(crate) fn install_native_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
         .item(&MenuItem::with_id(
             app,
             "settings",
-            "设置…",
+            if en { "Settings…" } else { "设置…" },
             true,
             Some("CmdOrCtrl+,"),
         )?)
         .separator()
-        .item(&PredefinedMenuItem::hide(app, Some("隐藏 TinySSH"))?)
-        .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)
-        .item(&PredefinedMenuItem::show_all(app, Some("全部显示"))?)
+        .item(&PredefinedMenuItem::hide(
+            app,
+            Some(if en { "Hide TinySSH" } else { "隐藏 TinySSH" }),
+        )?)
+        .item(&PredefinedMenuItem::hide_others(
+            app,
+            Some(if en { "Hide Others" } else { "隐藏其他" }),
+        )?)
+        .item(&PredefinedMenuItem::show_all(
+            app,
+            Some(if en { "Show All" } else { "全部显示" }),
+        )?)
         .separator()
         // ⌘Q 不能用 PredefinedMenuItem::quit：macOS 预定义 quit 是 NSApp terminate，
         // tao 只接 applicationWillTerminate → 直接销毁事件循环，不经 RunEvent::ExitRequested，
@@ -182,39 +197,67 @@ pub(crate) fn install_native_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
         .item(&MenuItem::with_id(
             app,
             "quit",
-            "退出 TinySSH",
+            if en { "Quit TinySSH" } else { "退出 TinySSH" },
             true,
             Some("CmdOrCtrl+Q"),
         )?)
         .build()?;
-    let edit_sub = SubmenuBuilder::new(app, "编辑")
-        .item(&PredefinedMenuItem::undo(app, Some("撤销"))?)
-        .item(&PredefinedMenuItem::redo(app, Some("重做"))?)
+    let edit_sub = SubmenuBuilder::new(app, if en { "Edit" } else { "编辑" })
+        .item(&PredefinedMenuItem::undo(
+            app,
+            Some(if en { "Undo" } else { "撤销" }),
+        )?)
+        .item(&PredefinedMenuItem::redo(
+            app,
+            Some(if en { "Redo" } else { "重做" }),
+        )?)
         .separator()
-        .item(&PredefinedMenuItem::cut(app, Some("剪切"))?)
-        .item(&PredefinedMenuItem::copy(app, Some("拷贝"))?)
-        .item(&PredefinedMenuItem::paste(app, Some("粘贴"))?)
+        .item(&PredefinedMenuItem::cut(
+            app,
+            Some(if en { "Cut" } else { "剪切" }),
+        )?)
+        .item(&PredefinedMenuItem::copy(
+            app,
+            Some(if en { "Copy" } else { "拷贝" }),
+        )?)
+        .item(&PredefinedMenuItem::paste(
+            app,
+            Some(if en { "Paste" } else { "粘贴" }),
+        )?)
         // ⌘A 不能走 PredefinedMenuItem::select_all：NSMenu 会在 WebView 之前消费
         // 快捷键，预定义 selectAll 只会全选 xterm 的隐藏 textarea，终端缓冲没有选区。
         // 改发前端事件，按当前焦点分派「终端全选 / 输入框全选」。
         .item(&MenuItem::with_id(
             app,
             "select-all",
-            "全选",
+            if en { "Select All" } else { "全选" },
             true,
             Some("CmdOrCtrl+A"),
         )?)
         .build()?;
-    let view_sub = SubmenuBuilder::new(app, "显示")
-        .item(&PredefinedMenuItem::fullscreen(app, Some("全屏"))?)
+    let view_sub = SubmenuBuilder::new(app, if en { "View" } else { "显示" })
+        .item(&PredefinedMenuItem::fullscreen(
+            app,
+            Some(if en { "Toggle Full Screen" } else { "全屏" }),
+        )?)
         .build()?;
-    let window_sub = SubmenuBuilder::new(app, "窗口")
-        .item(&PredefinedMenuItem::minimize(app, Some("最小化"))?)
-        .item(&PredefinedMenuItem::maximize(app, Some("缩放"))?)
+    let window_sub = SubmenuBuilder::new(app, if en { "Window" } else { "窗口" })
+        .item(&PredefinedMenuItem::minimize(
+            app,
+            Some(if en { "Minimize" } else { "最小化" }),
+        )?)
+        .item(&PredefinedMenuItem::maximize(
+            app,
+            Some(if en { "Zoom" } else { "缩放" }),
+        )?)
         .separator()
         .item(&PredefinedMenuItem::bring_all_to_front(
             app,
-            Some("前置全部"),
+            Some(if en {
+                "Bring All to Front"
+            } else {
+                "前置全部"
+            }),
         )?)
         .build()?;
     let menu = MenuBuilder::new(app)
@@ -225,7 +268,10 @@ pub(crate) fn install_native_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn install_native_menu(_app: &tauri::AppHandle) -> tauri::Result<()> {
+pub(crate) fn install_native_menu(
+    _app: &tauri::AppHandle,
+    _locale: Option<&str>,
+) -> tauri::Result<()> {
     Ok(())
 }
 

@@ -45,11 +45,37 @@ pub(crate) async fn upload_file(
     local: String,
     remote: String,
 ) -> CmdResult<TransferHandle> {
+    if local.starts_with("content://") {
+        return Err(WireError::simple(
+            "unsupported",
+            "暂不支持直接上传移动端 content:// 路径",
+        ));
+    }
     state
         .api
         .upload(&human(), sid, std::path::Path::new(&local), &remote, None)
         .await
         .map_err(WireError::from)
+}
+
+fn download_name(remote: &str) -> CmdResult<String> {
+    let name = remote
+        .rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or("download")
+        .to_string();
+    if name == "." || name == ".." || name.contains([':', '\0']) || name.ends_with([' ', '.']) {
+        return Err(WireError::simple("invalid_input", "无效的下载文件名"));
+    }
+    Ok(name)
+}
+
+#[test]
+fn default_download_uses_one_component() {
+    assert_eq!(download_name("/srv/笔记.md").unwrap(), "笔记.md");
+    for path in [".", "/a/../", "a/.", "..", "file.", "C:drive", "x\0"] {
+        assert!(download_name(path).is_err());
+    }
 }
 
 /// SFTP 下载（T20）：远端路径 → 本地。local 省略时存入 ~/Downloads/<远端文件名>。
@@ -63,11 +89,7 @@ pub(crate) async fn download_file(
     let dest = match local {
         Some(p) => std::path::PathBuf::from(p),
         None => {
-            let name = remote
-                .rsplit(['/', '\\'])
-                .find(|s| !s.is_empty())
-                .unwrap_or("download")
-                .to_string();
+            let name = download_name(&remote)?;
             dirs_or_home().join("Downloads").join(name)
         }
     };
@@ -165,6 +187,12 @@ pub(crate) async fn retry_transfer(state: ApiState<'_>, id: String) -> CmdResult
 /// 仅接受已存在的本地路径；上传任务的定位走文件面板导航（FE 域），不经此命令。
 #[tauri::command]
 pub(crate) async fn reveal_path(path: String) -> CmdResult<()> {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        return Err(WireError::simple(
+            "invalid_input",
+            "移动端不支持打开本地路径",
+        ));
+    }
     let p = std::path::PathBuf::from(&path);
     if !p.exists() {
         return Err(WireError::from(Error::SftpPathNotFound { path }));
@@ -187,7 +215,10 @@ pub(crate) async fn reveal_path(path: String) -> CmdResult<()> {
             .spawn()
             .map_err(|e| WireError::from(Error::Io(format!("reveal: {e}"))))?;
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "android", target_os = "ios"))
+    ))]
     {
         let dir = p.parent().unwrap_or(&p).to_path_buf();
         std::process::Command::new("xdg-open")
@@ -203,6 +234,12 @@ pub(crate) async fn reveal_path(path: String) -> CmdResult<()> {
 /// 路径；无关联扩展名由系统「打开方式」选择器兜底，不在应用内预判扩展名。
 #[tauri::command]
 pub(crate) async fn open_path(path: String) -> CmdResult<()> {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        return Err(WireError::simple(
+            "invalid_input",
+            "移动端不支持打开本地路径",
+        ));
+    }
     let p = std::path::PathBuf::from(&path);
     if !p.exists() {
         return Err(WireError::from(Error::SftpPathNotFound { path }));
@@ -222,7 +259,10 @@ pub(crate) async fn open_path(path: String) -> CmdResult<()> {
             .spawn()
             .map_err(|e| WireError::from(Error::Io(format!("open: {e}"))))?;
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "android", target_os = "ios"))
+    ))]
     {
         std::process::Command::new("xdg-open")
             .arg(&p)
@@ -325,23 +365,32 @@ pub(crate) async fn sftp_mkdir(
 
 /// 上传入口：原生文件选择器（多选）。取消返回空数组。
 #[tauri::command]
-pub(crate) async fn pick_upload_files(
-    app: tauri::AppHandle,
-) -> std::result::Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = tauri_plugin_dialog::DialogExt::dialog(&app).file();
-        if !cfg!(target_os = "macos") {
-            dialog = dialog.add_filter("所有文件", &["*"]);
-        }
-        let picked = dialog.blocking_pick_files();
-        Ok(picked
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| p.to_string())
-            .collect())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+pub(crate) async fn pick_upload_files(app: tauri::AppHandle) -> CmdResult<Vec<String>> {
+    #[cfg(mobile)]
+    {
+        let _ = app;
+        return Err(WireError::simple(
+            "unsupported",
+            "移动端暂不支持从系统文件选择器上传",
+        ));
+    }
+    #[cfg(desktop)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut dialog = tauri_plugin_dialog::DialogExt::dialog(&app).file();
+            if !cfg!(target_os = "macos") {
+                dialog = dialog.add_filter("所有文件", &["*"]);
+            }
+            let picked = dialog.blocking_pick_files();
+            Ok(picked
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| p.to_string())
+                .collect())
+        })
+        .await
+        .map_err(|e| WireError::simple("dialog_failed", e.to_string()))?
+    }
 }
 
 /// 下载「另存为」：原生保存对话框（默认文件名/目录可给）；取消返回 None。
@@ -350,7 +399,7 @@ pub(crate) async fn pick_save_file(
     app: tauri::AppHandle,
     default_name: String,
     default_dir: Option<String>,
-) -> std::result::Result<Option<String>, String> {
+) -> CmdResult<Option<String>> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut b = tauri_plugin_dialog::DialogExt::dialog(&app).file();
         b = b.set_file_name(&default_name);
@@ -360,7 +409,7 @@ pub(crate) async fn pick_save_file(
         Ok(b.blocking_save_file().map(|p| p.to_string()))
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| WireError::simple("dialog_failed", e.to_string()))?
 }
 
 /// 批量下载选择目标目录：原生目录选择器；取消返回 None。
@@ -368,11 +417,11 @@ pub(crate) async fn pick_save_file(
 pub(crate) async fn pick_save_dir(
     app: tauri::AppHandle,
     default_dir: Option<String>,
-) -> std::result::Result<Option<String>, String> {
+) -> CmdResult<Option<String>> {
     #[cfg(mobile)]
     {
         let _ = (app, default_dir);
-        return Err("移动端暂不支持选择目录".into());
+        return Err(WireError::simple("unsupported", "移动端暂不支持选择目录"));
     }
     #[cfg(desktop)]
     {
@@ -384,6 +433,6 @@ pub(crate) async fn pick_save_dir(
             Ok(b.blocking_pick_folder().map(|p| p.to_string()))
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| WireError::simple("dialog_failed", e.to_string()))?
     }
 }

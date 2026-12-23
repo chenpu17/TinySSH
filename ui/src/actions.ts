@@ -79,7 +79,7 @@ export function resolveAction(ev: KeyboardEvent, ctx: ActionCtx): AppAction | nu
   // 布局），e.code 兜底非拉丁布局（俄文等布局下 "=" 的 e.key 会错位，按物理键位
   // 识别）；不拦 Shift——Ctrl+Shift+=（字面 Plus）也是 Chrome 认的放大键。
   // 不吃 inForm 门：缩放与浏览器行为一致，输入框里也生效。
-  if (ctx.native && !ctx.modal && !ev.altKey && (ev.metaKey || ev.ctrlKey)) {
+  if (ctx.native && !ctx.modal && !ev.altKey && (ev.metaKey || (!isMacPlatform() && ev.ctrlKey))) {
     if (ev.key === "=" || ev.key === "+" || ev.code === "Equal" || ev.code === "NumpadAdd") return { id: "zoom-in" };
     if (ev.key === "-" || ev.code === "Minus" || ev.code === "NumpadSubtract") return { id: "zoom-out" };
     if (ev.key === "0" || ev.code === "Digit0" || ev.code === "Numpad0") return { id: "zoom-reset" };

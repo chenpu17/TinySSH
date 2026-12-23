@@ -78,7 +78,7 @@ module.exports = {
     ck.eq("仅发送固定工具名和会话标识",await page.evaluate(()=>Object.keys(window.launches[1]).sort().join(",")),"epoch,remoteId,sid,tool");
     await id("persistent-enable-btn").click();
     await page.locator(".pi-row").filter({hasText:"接口开发"}).getByTestId("persistent-detach").click();
-    await page.getByRole("button",{name:"分离会话",exact:true}).click();
+    await page.getByRole("button",{name:"断开连接",exact:true}).click();
     await refresh({phase:"waiting"});
     await id("attention-open").click();
     await id("waiting-reattach").waitFor();
@@ -86,5 +86,39 @@ module.exports = {
     await id("waiting-reattach").click();
     await page.locator(".tab-active").filter({hasText:"接口开发"}).locator('[data-agent-phase=waiting]').waitFor();
     ck.eq("接回只恢复状态，不重复启动",await launchCount(),2);
+    // 模拟接回后只收到新的输出帧，未收到唤醒用的 OSC。先保持 waiting，再恢复工作。
+    const row=id("host-persistent-session").filter({hasText:"接口开发"});
+    const output=phase=>page.evaluate(async phase=>{
+      const sid=document.querySelector(".tab-active").dataset.sid;
+      window.phase=phase;
+      await window.__demoInvoke("send_keys",{sid,keys:"update"});
+    },phase);
+    const tab=page.locator(".tab-active");
+    await page.locator('.tab-active[data-live="1"]').waitFor({state:"detached"});
+    await output("waiting");
+    await page.locator('.tab-active[data-live="1"]').waitFor();
+    await page.locator('.tab-active[data-live="1"]').waitFor({state:"detached"});
+    ck.eq("仅有重绘不能把等待变为工作",await tab.locator('[data-agent-phase="waiting"]').count(),1);
+    await output("working");
+    await tab.locator('[data-agent-phase="working"]').waitFor({timeout:2500});
+    await row.locator('[data-agent-phase="working"]').waitFor({timeout:2500});
+    ck.eq("接回后状态更新未重新启动工具",await launchCount(),2);
+    // 其他 Agent 消息唤醒 Codex，无本地输入、无 working 事件，上一轮仍是 done。
+    await refresh({phase:"done"});
+    await row.filter({hasText:"本轮已完成"}).waitFor();
+    const target = await tab.getAttribute("data-sid");
+    const other = page.locator('.tab[data-sid="s-demo-0001"]');
+    await other.locator(".tab-label").click();
+    await page.locator('.tab-active[data-sid="s-demo-0001"]').waitFor();
+    const background = page.locator('.tab[data-sid="'+target+'"]');
+    const frame = () => page.evaluate(sid=>window.__demoInvoke("send_keys",{sid,keys:"frame"}),target);
+    await frame();
+    await page.waitForTimeout(350);
+    ck.eq("完成后的单次重绘不触发转环",await background.locator(".agent-activity").count(),0);
+    for(let i=0;i<5;i++){await frame();await page.waitForTimeout(160);}
+    await background.locator('[data-agent-phase="output"]').waitFor({timeout:1000});
+    ck.eq("无新 Hook 时只报告连接与输出",await row.locator(".hp-state").innerText(),"已连接 · 正在输出");
+    await background.locator(".agent-activity").waitFor({state:"detached",timeout:3000});
+    ck.check("输出停止后不保持忙碌，也不抢焦点",await tab.getAttribute("data-sid")==="s-demo-0001");
   }
 };

@@ -31,14 +31,14 @@ module.exports = {
     await id("persistent-default").check();
     await id("persistent-attach").click();
     ck.check("已有标签不重复接入", await active.getAttribute("data-sid") === local);
-    await id("host-direct").waitFor();
+    ck.eq("普通 SSH 入口收进主机右键菜单", await id("host-direct").count(),0);
     await page.waitForFunction(() => JSON.parse(localStorage.getItem("ui.v2.workspace") || "{}")
       .tabs?.tabs?.some(tab => tab.panels.some(p => p.persistent)));
     const identity = await page.evaluate(() => JSON.parse(localStorage.getItem("ui.v2.workspace"))
       .tabs.tabs.flatMap(t => t.panels).find(p => p.persistent).persistent);
     ck.eq("存档中只有会话 ID 和代次", identity.join("/"), saved.session_id + "/" + saved.session_epoch);
     await page.locator(".tab-active .tab-x").click();
-    await page.getByRole("button", { name: "分离会话" }).click();
+    await page.getByRole("button", { name: "断开连接" }).click();
     await active.waitFor({ state: "hidden" });
     await tab("prod-1").click();
     await page.evaluate(ref => window.__demoInvoke("remove_persistent_ref", {
@@ -66,6 +66,7 @@ module.exports = {
     await page.getByText("暂无运行中的持久会话").waitFor();
     ck.eq("终止后列表为空", await id("persistent-attach").count(), 0);
     await page.keyboard.press("Escape");
+    await page.locator(".host-card-main").filter({hasText:"prod-1"}).first().click({button:"right"});
     await id("host-direct").click();
     await page.waitForFunction(() => document.querySelectorAll(".tab").length === 3);
     ck.eq("默认持久主机仍可新建普通连接", (await refs()).length, 0);

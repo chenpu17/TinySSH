@@ -475,7 +475,17 @@ async fn establish_stream(
             baseline_geometry: Some(geometry),
         })
         .await
-        .map_err(|e| Error::ConnectFailed(format!("persistent ATTACH failed: {e}")))?;
+        .map_err(|e| match e {
+            ClientError::Remote(ref err)
+                if matches!(
+                    err.code,
+                    ErrorCode::SessionNotFound | ErrorCode::EpochMismatch
+                ) =>
+            {
+                Error::SessionNotFound
+            }
+            _ => Error::ConnectFailed(format!("persistent ATTACH failed: {e}")),
+        })?;
 
     let attachment_id = attached.attachment_id;
     let remote_screen_available = client.supports_remote_screen()
@@ -1117,13 +1127,38 @@ impl PersistentChannelHandle {
                             || (self.gap_resync_gen.load(Ordering::SeqCst) == gen_before
                                 && tokio::time::timeout_at(deadline, notified).await.is_err())
                         {
+                            st.inputs.cancel_unsent(input_id);
                             return Err(failure(
                                 "persistent INPUT failed: stream remained gapped".into(),
                             ));
                         }
                     }
-                    Err(e @ ClientError::Remote(_)) => {
-                        return Err(failure(format!("persistent INPUT failed: {e}")));
+                    Err(ClientError::Remote(e)) => {
+                        if !matches!(
+                            e.code,
+                            ErrorCode::WriterBusy
+                                | ErrorCode::LeaseExpired
+                                | ErrorCode::Unauthorized
+                                | ErrorCode::StateBaselineRequired
+                                | ErrorCode::StreamNotFound
+                                | ErrorCode::SessionNotFound
+                                | ErrorCode::EpochMismatch
+                        ) {
+                            return Err(Error::InputUnconfirmed);
+                        }
+                        st.inputs.cancel_unsent(input_id);
+                        if matches!(
+                            e.code,
+                            ErrorCode::WriterBusy
+                                | ErrorCode::LeaseExpired
+                                | ErrorCode::Unauthorized
+                        ) {
+                            if let Some(task) = st.renew_task.take() {
+                                task.abort();
+                            }
+                            st.control_epoch = 0;
+                        }
+                        return Err(failure(format!("persistent INPUT failed: {:?}", e.code)));
                     }
                     Err(_) => return Err(Error::InputUnconfirmed),
                 }
@@ -1342,6 +1377,10 @@ impl ChannelHandle for PersistentChannelHandle {
         *self.forward_cb.lock().unwrap() = Some(cb);
     }
 
+    async fn supports_hardlink_publish(&self) -> Result<bool> {
+        self.require_ssh()?.supports_hardlink_publish().await
+    }
+
     async fn publish_hardlink(&self, existing: &str, new: &str) -> Result<PublishOutcome> {
         self.require_ssh()?.publish_hardlink(existing, new).await
     }
@@ -1358,6 +1397,9 @@ impl ChannelHandle for PersistentChannelHandle {
         self.require_ssh()?.remove_dir(path).await
     }
 
+    async fn preview_bytes(&self, path: &str, limit: usize) -> Result<Vec<u8>> {
+        self.require_ssh()?.preview_bytes(path, limit).await
+    }
     async fn read_remote_text(&self, _path: &str) -> Result<TextSnapshot> {
         self.require_ssh()?.read_remote_text(_path).await
     }
@@ -1425,7 +1467,7 @@ impl ChannelHandle for PersistentChannelHandle {
         })
     }
 
-    async fn launch_persistent_agent(&self, data: &[u8]) -> Result<()> {
+    async fn launch_persistent_agent(&self, claude: bool) -> Result<()> {
         let mut st = self
             .stream
             .try_lock()
@@ -1444,7 +1486,20 @@ impl ChannelHandle for PersistentChannelHandle {
                 "请先更新远端助手并在任务结束后重启助手".into(),
             ));
         }
-        self.write_locked(&mut st, data, true).await
+        // 在同一流锁内选择协商过的模板。绝不因启动结果不确定而重发。
+        let command = if !claude
+            && st
+                .client
+                .hello_ok()
+                .caps
+                .iter()
+                .any(|c| c == remote_protocol::messages::CAP_CODEX_MODEL_HOOK_V1)
+        {
+            remote_protocol::agent::codex_model_command()
+        } else {
+            remote_protocol::agent::persistent_command(claude)
+        };
+        self.write_locked(&mut st, command.as_bytes(), true).await
     }
 
     async fn verify_persistent_writer(&self) -> Result<()> {

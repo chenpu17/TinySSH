@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "../adapter/bridge";
 import type { Host, RecentHost, RemoteSessionRef, RestoreEntry, SessionInfo } from "../adapter/wire";
 import { IconPlus, IconTerminal, IconImport, IconLink, IconChevronRight } from "../icons";
+import { isMobilePlatform } from "../platform";
 import { t } from "../i18n";
 import { COPY_KEY_LABEL, FOCUS_KEY_LABEL, PASTE_KEY_LABEL, isMacPlatform } from "../actions";
 import { dateLocale, isImeComposing } from "../app-data";
@@ -118,7 +119,7 @@ export function Welcome({
             <button onClick={quickConnect}>{t("快速连接")}</button>
           </div>
           <button className="ghost" onClick={() => { setShowAddHost(true); setShowImport(false); setEditingHost(null); setPrefillEntry(null); }}><IconPlus size={15} /> {t("添加主机")}</button>
-          <button className="ghost" data-testid="welcome-import-btn" onClick={() => {
+          {!isMobilePlatform() && <button className="ghost" data-testid="welcome-import-btn" onClick={() => {
             // 复用取舍：导入 UI 本就完整住在主机栏（hostbar.tsx 挂 SshConfigImportPanel，
             // 预览→分级勾选→导入→行内结果一条龙），欢迎页不重刻极简确认对话框——
             // 把既有面板打开并滚到位即是复用；专注模式下主机栏整列 display:none，
@@ -126,7 +127,7 @@ export function Welcome({
             if (focusMode) applyFocus(false);
             if (!hostbarOpen) toggleHostbar(true);
             setShowImport(true); setShowAddHost(false);
-          }}><IconImport size={13} /> {t("从 ~/.ssh/config 导入")}</button>
+          }}><IconImport size={13} /> {t("从 ~/.ssh/config 导入")}</button>}
           {hosts.some((h) => h.id === "local") && (
             <button className="ghost" disabled={busy !== null} onClick={() => run("local", () => {
               const lh = hosts.find((h) => h.id === "local");

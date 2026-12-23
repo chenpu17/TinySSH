@@ -9,7 +9,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   APP_VERSION,
   APPEARANCES, FONT_DEFAULT, FONT_MAX, FONT_MIN, PALETTES, SETTINGS_CATS,
-  friendlyError,
+  fmtBytes, friendlyError,
   settingsCatIcon, settingsCatLabel,
   TERM_CURSOR_STYLES, TERM_FONTS, TERM_LETTER_SPACINGS, TERM_LINE_HEIGHTS, TERM_LINE_HEIGHT_DEFAULT,
   TERM_SCROLLBACK_DEFAULT, TERM_SCROLLBACKS, TERM_WHEEL_RATES,
@@ -30,6 +30,7 @@ import type { Host, IdentityMeta, IdentityReq, LocalShell, TriggerRule, UpdateCh
 import { IconMinus, IconPlus, IconTerminal, IconTrash, IconX } from "../icons";
 import { SelfMeterDetail } from "../self-meter";
 import { t, LOCALE_OPTIONS, type Locale } from "../i18n";
+import type { StartupMode } from "../app-data";
 import { isMobilePlatform } from "../platform";
 import { SecretInput } from "./secret-input";
 
@@ -152,6 +153,7 @@ interface SettingsPanelProps {
   // updater 轮：自动更新能力面（demo 域 null；supported 只在 macOS+真公钥构建 true）
   updaterCap: UpdaterInfo | null;
   updaterBusy: boolean;
+  updaterProgress?: { downloaded: number; total?: number | null } | null;
   onAutoUpdate: () => void;
   // 本轮：手动检测更新（启动自动检测之外的随时入口；结果 toast 三态如实）
   checkBusy: boolean;
@@ -208,8 +210,8 @@ interface SettingsPanelProps {
   localShellId: string;
   onChangeLocalShell: (id: string) => void;
   // 本地终端补充：启动自动打开（默认开；关掉后冷启动零本地 shell）
-  autoLocal: boolean;
-  onChangeAutoLocal: (on: boolean) => void;
+  startupMode: StartupMode;
+  onChangeStartup: (mode: StartupMode) => void;
   // P0 终端品质轮：外观五项 + 连字（状态与即时应用在宿主，本面板只呈现）
   termFont: string;
   onChangeTermFont: (id: string) => void;
@@ -265,7 +267,7 @@ interface SettingsPanelProps {
 export function SettingsPanel({
   legacyTmux, changeLegacyTmux,
   settingsCat, switchSettingsCat, closeSettings, settingsPanelRef, appVersion, buildTime, locale, onChangeLocale,
-  updateInfo, diagBusy, onExportDiagnostics, updaterCap, updaterBusy, onAutoUpdate, checkBusy, onCheckUpdate, onOpenUrl,
+  updateInfo, diagBusy, onExportDiagnostics, updaterCap, updaterBusy, updaterProgress, onAutoUpdate, checkBusy, onCheckUpdate, onOpenUrl,
   appearance, changeAppearance, palette, changePalette, fontSize, changeFontSize, zoomLevel,
   uiFontScale, changeUiFontScale, uiDensity, changeUiDensity, focusMetrics, onChangeFocusMetrics,
   autoRotate, onChangeAutoRotate,
@@ -273,7 +275,7 @@ export function SettingsPanel({
   keymap, resetKeyBinding, keyCapture, setKeyCapture, applyKeymap, persistSetting,
   pasteGuard, changePasteGuard, copyOnSelect, changeCopyOnSelect, bellNotify, changeBellNotify,
   osc52Policy, changeOsc52Policy,
-  localShells, localShellId, onChangeLocalShell, autoLocal, onChangeAutoLocal,
+  localShells, localShellId, onChangeLocalShell, startupMode, onChangeStartup,
   termFont, onChangeTermFont, termLigatures, onChangeTermLigatures,
   termCursorStyle, onChangeTermCursorStyle, termCursorBlink, onChangeTermCursorBlink,
   termScrollback, onChangeTermScrollback, termLetterSpacing, onChangeTermLetterSpacing,
@@ -577,8 +579,8 @@ export function SettingsPanel({
                 <div className="set-card">
                   <h4>{t("应用快捷键")}</h4>
                   <div className="set-desc">{t(inTauri
-                    ? "点「修改」后按下新组合（Ctrl/⌘ + 字母，可加 Shift），Esc 取消。被占用的字母不再发往终端——同名 shell 控制键让位（如 Ctrl+D=分屏后，EOF 请用 exit）；Ctrl+B 始终留给终端（tmux 前缀键），不可占用。固定键位：Ctrl+1-9 切换标签 · Ctrl+Tab 循环 · Ctrl/⌘ ±/0 缩放 · Esc 关浮层 · F11 专注模式。"
-                    : "点「修改」后按下新组合（Ctrl/⌘ + 字母，可加 Shift），Esc 取消。被占用的字母不再发往终端——同名 shell 控制键让位（如 Ctrl+D=分屏后，EOF 请用 exit）；Ctrl+B 始终留给终端（tmux 前缀键），不可占用。固定键位：Esc 关浮层；Ctrl+1-9 切换标签 · Ctrl+Tab 循环 · Ctrl/⌘ ±/0 缩放 · F11 专注模式在桌面版生效（浏览器演示里归浏览器语义）。")}</div>
+                    ? "点「修改」后按下新组合（Ctrl/⌘ + 字母，可加 Shift），Esc 取消。被占用的字母不再发往终端——同名 shell 控制键让位（例如将 Ctrl+D 改绑为分屏后，EOF 请用 exit）；Ctrl+B 始终留给终端（tmux 前缀键），不可占用。固定键位：Ctrl+1-9 切换标签 · Ctrl+Tab 循环 · Ctrl/⌘ ±/0 缩放 · Esc 关浮层 · F11 专注模式。"
+                    : "点「修改」后按下新组合（Ctrl/⌘ + 字母，可加 Shift），Esc 取消。被占用的字母不再发往终端——同名 shell 控制键让位（例如将 Ctrl+D 改绑为分屏后，EOF 请用 exit）；Ctrl+B 始终留给终端（tmux 前缀键），不可占用。固定键位：Esc 关浮层；Ctrl+1-9 切换标签 · Ctrl+Tab 循环 · Ctrl/⌘ ±/0 缩放 · F11 专注模式在桌面版生效（浏览器演示里归浏览器语义）。")}</div>
                   <div className="km-rows" role="group" aria-label={t("快捷键绑定")}>
                     {KEYMAP_ACTIONS.map(({ id, label, desc }) => {
                       const capturing = keyCapture === id;
@@ -656,14 +658,19 @@ export function SettingsPanel({
                   </div>
                   {/* 本地终端一等公民轮：本机默认 shell——启动自动开的本地终端与本机卡
                       「连接」用此 shell；本机右键可临时用指定 shell 新开（不改默认） */}
-                  <label className="set-item">
-                    <input type="checkbox" data-testid="auto-local-toggle" checked={autoLocal}
-                      onChange={(e) => onChangeAutoLocal(e.target.checked)} />
+                  {!mobilePlatform && <div className="set-item">
                     <span className="set-item-txt">
-                      <b>{t("启动时自动打开本地终端")}</b>
-                      <span className="set-item-desc">{t("冷启动后自动开一个本机终端（真实模式）；关闭后启动不再起本地 shell，需要时从「本机」卡、⌘K 或快捷键手动打开。")}</span>
+                      <b>{t("启动时")}</b>
+                      <span className="set-item-desc">{t("恢复工作区会自动重连 SSH、接回持久任务，并在原目录新开本地终端。可在恢复时取消。")}</span>
                     </span>
-                  </label>
+                    <select className="set-item-ctl" data-testid="startup-mode" aria-label={t("启动时")}
+                      value={startupMode} onChange={e => onChangeStartup(e.currentTarget.value as StartupMode)}>
+                      <option value="ask">{t("有现场时询问")}</option>
+                      <option value="restore">{t("恢复上次工作区")}</option>
+                      <option value="local">{t("打开本地终端")}</option>
+                      <option value="welcome">{t("显示欢迎页")}</option>
+                    </select>
+                  </div>}
                   <div className="set-item">
                     <span className="set-item-txt">
                       <b>{t("本地 Shell")}</b>
@@ -968,7 +975,18 @@ export function SettingsPanel({
                       {updaterCap?.supported && (
                         <button className="ghost" data-testid="about-update-auto" style={{ marginLeft: 8 }}
                           disabled={updaterBusy} onClick={onAutoUpdate}>
-                          {updaterBusy ? t("下载中…完成后自动重启") : t("自动更新（下载并重启）")}
+                          {updaterBusy
+                            ? updaterProgress && updaterProgress.downloaded > 0
+                              ? updaterProgress.total && updaterProgress.total > 0
+                                ? t(
+                                    "下载中 {0} / {1}（{2}%）",
+                                    fmtBytes(updaterProgress.downloaded),
+                                    fmtBytes(updaterProgress.total),
+                                    String(Math.min(100, Math.round((updaterProgress.downloaded / updaterProgress.total) * 100))),
+                                  )
+                                : t("下载中 {0}…", fmtBytes(updaterProgress.downloaded))
+                              : t("下载中…完成后自动重启")
+                            : t("自动更新（下载并重启）")}
                         </button>
                       )}
                     </div>

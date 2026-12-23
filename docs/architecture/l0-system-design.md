@@ -1,5 +1,7 @@
 # L0 总体设计 — TinySSH
 
+> **历史设计，适用于 1.x。** 2.1 维护入口见 [当前系统结构与验证](v2.1-audit.md) 和 [持久会话设计](persistent-session-design-v0.1.md)。下文的内置 Agent、MCP 和协作审批链已退出当前工作区。
+
 > 版本：v0.5 · 日期：2026-10-06 · 上游文档：[PRD](../prd.md) · [UX-R1](../ux/ssh-client-ux-refactor.md)
 > 本文回答：系统的边界是什么、由哪些部分组成、各部分如何协作、关键技术如何选。模块内部设计见 [L1](l1-component-design.md)。
 >

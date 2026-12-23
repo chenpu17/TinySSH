@@ -134,6 +134,8 @@ module.exports = {
       .catch(() => false);
     ck.check("连接成功，标签名 = user@addr:port", appeared, "");
 
+    const quickRow = page.getByTestId("host-terminal").filter({hasText:"ops@10.0.0.99:2222"});
+    ck.eq("临时连接可从侧栏切换", await quickRow.count(), 1);
     // ── 主机列表零污染 ──
     const hostCardsAfter = await page.evaluate(() => document.querySelectorAll(".host-card").length);
     ck.check("主机列表不出现快速目标（卡片数不变且无该名）",
@@ -143,6 +145,7 @@ module.exports = {
 
     // ── 收尾关闭会话，再 reload：内存态边界（会话消失、主机仍无） ──
     await closeViaMenu(page, "ops@10.0.0.99");
+    ck.eq("临时连接关闭后从侧栏移除", await quickRow.count(), 0);
     ck.check("快速会话可正常关闭", (await page.evaluate(() => document.querySelectorAll(".tab").length)) === 0, "");
     await page.reload();
     await page.waitForTimeout(1500);

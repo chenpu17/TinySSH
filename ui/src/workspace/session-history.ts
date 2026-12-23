@@ -21,7 +21,11 @@ export function agentLabel(tool?: string) {
 
 type Running = { name: string; project?: string; start?: string; hooks?: boolean; phase?: HookStatus | "working" };
 type HookStatus = "waiting" | "done";
-type Command = { started: number; timer?: number; agent?: Running; tool?: Agent; notified?: boolean; hook?: HookStatus; events?: number[] };
+type Command = {
+  started: number; timer?: number; agent?: Running; tool?: Agent;
+  notified?: boolean; hook?: HookStatus; events?: number[];
+  pendingPhase?: Running["phase"]; phaseTimer?: number;
+};
 export type ActiveAgents = ReadonlyMap<string, Running>;
 export type AgentNotice = Running & { kind: "attention" | "exit" | "failed" | HookStatus };
 export function noticeText(n: AgentNotice) {
@@ -158,6 +162,9 @@ export function useSessionHistory(current?: SessionInfo) {
     command.agent = next;
     command.hook = undefined;
     command.events = [];
+    window.clearTimeout(command.phaseTimer);
+    command.phaseTimer = undefined;
+    command.pendingPhase = undefined;
     setAgents(prev => new Map(prev).set(sid, next));
   }, [clearNotice]);
   const hookNotice = useCallback((sid: string, data: string, background: boolean): AgentNotice | undefined => {
@@ -169,17 +176,38 @@ export function useSessionHistory(current?: SessionInfo) {
     if (!data.startsWith(prefix)) return;
     const kind = data.slice(prefix.length);
     if (kind !== "waiting" && kind !== "done" && kind !== "working") return;
-    // 未读提醒和工具的实际报告分开。看过标签不表示用户已回答。
-    if (command.agent.phase !== kind) {
-      const now = performance.now();
-      const recent = (command.events ?? []).filter(time => now - time < 10000);
-      if (recent.length >= 4) return;
-      command.events = [...recent, now];
-      const next = { ...command.agent, phase: kind } satisfies Running;
+    // 限制连续提醒，但不能丢掉最后一个状态。突发变化每 200ms 合并一次，
+    // 只更新当前命令的图标，不补发通知，也不从旧快照还原已读状态。
+    const apply = (phase: NonNullable<Running["phase"]>) => {
+      if (!command.agent?.hooks || command.agent.phase === phase) return;
+      const next = { ...command.agent, phase };
       command.agent = next;
       command.hook = undefined;
       command.notified = false;
       setAgents(prev => new Map(prev).set(sid, next));
+    };
+    if (command.phaseTimer !== undefined) {
+      command.pendingPhase = kind;
+      return;
+    }
+    if (command.agent.phase !== kind) {
+      const now = performance.now();
+      const recent = (command.events ?? []).filter(time => now - time < 10000);
+      if (recent.length >= 4) {
+        command.pendingPhase = kind;
+        command.phaseTimer = window.setTimeout(() => {
+          const phase = command.pendingPhase;
+          command.phaseTimer = undefined;
+          command.pendingPhase = undefined;
+          if (commands.current.get(sid) !== command || !phase || phase === command.agent?.phase) return;
+          apply(phase);
+          clearNotice(sid);
+          if (phase !== "working") command.hook = phase;
+        }, 200);
+        return;
+      }
+      command.events = [...recent, now];
+      apply(kind);
       if (!background || kind === "working") clearNotice(sid);
     }
     if (!background || kind === "working" || kind === command.hook) return;
@@ -199,6 +227,7 @@ export function useSessionHistory(current?: SessionInfo) {
     if (!command) return;
     commands.current.delete(sid);
     window.clearTimeout(command.timer);
+    window.clearTimeout(command.phaseTimer);
     const agent = command.agent;
     if (!agent) {
       if (reason === 0 && performance.now() - command.started >= 30_000) {
@@ -256,6 +285,7 @@ export function useSessionHistory(current?: SessionInfo) {
   const forget = useCallback((row: RemoteSessionRef) => update(remoteKey(row), null), [update]);
   return {
     history, activeAgents, notices, completed, armProjectHooks, signalAgent, toggleHooks, hookNotice, beginCommand, endCommand, forget,
+    renameRemote: (row: RemoteSessionRef, alias: string) => update(remoteKey(row), { alias:alias || undefined }),
     rename(session: SessionInfo | undefined, alias: string) {
       const key = keyOf(session);
       if (key) update(key, { alias: alias || undefined });

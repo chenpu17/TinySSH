@@ -2686,6 +2686,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "imagesize"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09e54e57b4c48b40f7aec75635392b12b3421fa26fe8b4332e63138ed278459c"
+
+[[package]]
 name = "indexmap"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6358,7 +6364,7 @@ dependencies = [
  "block2",
  "chrono",
  "core-session",
- "futures-util",
+ "imagesize",
  "jni 0.21.1",
  "libc",
  "minisign-verify",
@@ -6383,7 +6389,6 @@ dependencies = [
  "tinyssh-platform-api",
  "tinyssh-vault",
  "tokio",
- "tokio-stream",
  "tracing",
  "tracing-subscriber",
  "transport-pty",
@@ -6531,18 +6536,6 @@ checksum = "b0c85f2c3ef0b1cd58b36682f4b17aaa995f0e5db534d85692b4903abce21f67"
 dependencies = [
  "rustls",
  "tokio",
-]
-
-[[package]]
-name = "tokio-stream"
-version = "0.1.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a3d06f0b082ba57c26b79407372e57cf2a1e28124f78e9479fe80322cf53420b"
-dependencies = [
- "futures-core",
- "pin-project-lite",
- "tokio",
- "tokio-util",
 ]
 
 [[package]]

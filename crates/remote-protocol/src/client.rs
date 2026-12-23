@@ -207,6 +207,7 @@ impl BridgeClient {
         caps.push(CAP_REMOTE_SCREEN_V1.to_string());
         caps.push(CAP_FOREGROUND_AGENT_V1.to_string());
         caps.push(CAP_AGENT_STATUS_V1.to_string());
+        caps.push(CAP_CODEX_MODEL_HOOK_V1.to_string());
         caps.push(CAP_DAEMON_VERSION_V1.to_string());
 
         client.hello_ok = match tokio::time::timeout_at(

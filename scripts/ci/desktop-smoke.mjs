@@ -15,16 +15,22 @@ const platform = process.platform;
 const suffix = { darwin: ".macos", win32: ".windows" }[platform] ?? "";
 const config = JSON.parse(readFileSync(join(root, "src-tauri/tauri" + suffix + ".conf.json")));
 const token = randomBytes(16).toString("hex");
-const result = Promise.withResolvers();
+let result = Promise.withResolvers();
+let restorePhase = process.argv.includes("--restore") ? 1 : 0;
 const workspace = process.argv.includes("--workspace");
 const projects = process.argv.includes("--projects");
 const procps = process.argv.includes("--procps");
 const editor = process.argv.includes("--editor");
 if (editor && (!workspace || platform !== "darwin")) throw Error("Use desktop-workspace.sh --editor on macOS");
-const localStream = process.argv.includes("--local-stream");
+const byHostFirst = process.argv.includes("--performance-by-host");
+const perf = byHostFirst || process.argv.includes("--performance");
+if (perf && (platform !== "darwin" || process.argv.length !== 3)) throw Error("Use --performance alone on macOS");
+const previewOnly = process.argv.includes("--agent-preview");
+const localStream = previewOnly || process.argv.includes("--local-stream");
 const offlineAgents = process.argv.includes("--offline-agents");
 if (offlineAgents && !localStream) throw Error("Use --local-stream --offline-agents on macOS");
 if (localStream && (platform !== "darwin" || workspace)) throw Error("Use --local-stream alone on macOS");
+if (restorePhase && (platform !== "darwin" || workspace || localStream)) throw Error("Use --restore alone on macOS");
 const accounts = ["alpha", "bravo", "charlie"];
 const importStable = workspace && platform !== "win32" &&
   JSON.parse(readFileSync(join(root, "ui/package.json"))).version.includes("-");
@@ -63,7 +69,15 @@ const server = createServer((req, res) => {
   if (path === "/smoke.js") {
     console.log("WebView requested probe");
     res.setHeader("Content-Type", "text/javascript");
-    return res.end(`(${probe})("${token}","${platform}",${JSON.stringify(fixture)},${probeWorkspace},${localStream},${offlineAgents})`);
+    if (perf) {
+      res.setHeader("Cache-Control", "no-store");
+      return res.end(`(${probePerformance})("${token}",${byHostFirst})`);
+    }
+    if (restorePhase) {
+      res.setHeader("Cache-Control", "no-store");
+      return res.end(`(${probeRestore})("${token}",${restorePhase})`);
+    }
+    return res.end(`(${probe})("${token}","${platform}",${JSON.stringify(fixture)},${probeWorkspace},${localStream},${offlineAgents},${previewOnly})`);
   }
   const ext = /^\/(?:assets\/)?[\w.-]+\.(js|css|woff2|wasm)$/.exec(path)?.[1];
   if (ext) {
@@ -95,6 +109,11 @@ try {
   const [code] = await once(build, "exit");
   if (code !== 0) throw Error("Desktop build failed");
   env.TINYSSH_DB = join(dir, "smoke.db");
+  if (perf) {
+    env.HOME = env.TMPDIR = dir;
+    env.SHELL = "/bin/zsh";
+    env.PATH = "/usr/bin:/bin";
+  }
   if (localStream) {
     if (offlineAgents) {
       const wrappers = spawnSync("python3", ["scripts/ci/agent-startup.py", "--prepare", join(dir,"agents"), "codex", "agy", "claude"],
@@ -103,7 +122,14 @@ try {
     }
     env.HOME = dir;
     env.SHELL = "/bin/zsh";
+    writeFileSync(join(dir, "preview.md"), "# Preview test\n\n[code](preview.rs:2:4)\n");
+    writeFileSync(join(dir, "preview.rs"), "fn main() {\n    return;\n}\n");
+    writeFileSync(join(dir, "preview.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
     mkdirSync(join(dir, "demo-project"));
+    if (previewOnly) {
+      writeFileSync(join(dir, "AGENTS.md"), "# Current workspace\n");
+      writeFileSync(join(dir, "demo-project", "AGENTS.md"), "# Embedded file\n");
+    }
     for (const name of ["claude", "codex", "agy", "gemini", "opencode"]) {
       writeFileSync(join(dir, name), "#!/bin/sh\n/bin/sleep 1\n", { mode: 0o700 });
     }
@@ -167,21 +193,49 @@ case "$2" in "$TMPDIR"/tinyssh-edit-*/document.txt) ;; *) exit 2 ;; esac
 /usr/bin/vim -Nu NONE -n -i NONE -es -c 'set backupcopy=no' -c '1s/^/vim-/' -c 'wq' -- "$2"
 `, {mode:0o700});
   }
+  if (restorePhase) {
+    env.HOME = env.TMPDIR = dir;
+    env.SHELL = "/bin/zsh";
+    mkdirSync(join(dir, "restore ' folder"));
+  }
   const exe = platform === "win32" ? "tinyssh-app.exe" : "tinyssh-app";
-  launchedAt = Date.now();
-  child = spawn(join(env.CARGO_TARGET_DIR || join(root, "target"), "debug", exe), [], {
-    cwd: root, env, stdio: "inherit",
-  });
-  stopped = once(child, "exit");
-  deadline = setTimeout(() => result.reject(Error("Desktop smoke timed out during " + lastCheck)), workspace ? 90000 : localStream ? 60000 : 30000);
-  const raw = await Promise.race([result.promise, stopped.then(() => { throw Error("Desktop exited early"); })]);
-  const report = JSON.parse(raw);
-  if (localStream && report.ok) {
+  async function launch() {
+    launchedAt = Date.now();
+    child = spawn(join(env.CARGO_TARGET_DIR || join(root, "target"), "debug", exe), [], {
+      cwd: root, env, stdio: "inherit",
+    });
+    stopped = once(child, "exit");
+    deadline = setTimeout(() => result.reject(Error("Desktop smoke timed out during " + lastCheck)), perf ? 150000 : workspace ? 90000 : localStream ? 60000 : 30000);
+    const raw = await Promise.race([result.promise, stopped.then(() => { throw Error("Desktop exited early"); })]);
+    clearTimeout(deadline);
+    return JSON.parse(raw);
+  }
+  let report = await launch();
+  while (restorePhase && restorePhase < 3 && report.ok) {
+    console.log(JSON.stringify(report));
+    const exited = await Promise.race([stopped, new Promise(resolve => {
+      deadline = setTimeout(() => resolve(null), 15000);
+    })]);
+    clearTimeout(deadline);
+    if (exited?.[0] !== 0) throw Error("Controlled quit failed");
+    restorePhase++;
+    result = Promise.withResolvers();
+    report = await launch();
+  }
+  if (localStream && !previewOnly && report.ok) {
     const received = readFileSync(join(dir,"draft.bin"),"utf8");
     if (received !== "\x1b[200~检查草稿\n第二行\x1b[201~") throw Error("draft bytes mismatch");
     if (!readFileSync(join(dir,"target-dir"),"utf8").trim().endsWith("/demo-project")) throw Error("project cwd mismatch");
   }
   if (editor && report.ok) {
+    if (!projects) {
+      const exited = await Promise.race([stopped, new Promise(resolve => {
+        deadline = setTimeout(() => resolve(null), 15000);
+      })]);
+      clearTimeout(deadline);
+      if (exited?.[0] !== 0) throw Error("Editor controlled quit failed");
+      report.checks.push("clean editor copy removed on controlled quit");
+    }
     const retained = readdirSync(dir).filter(name => name.startsWith("tinyssh-edit-"))
       .map(name => readFileSync(join(dir,name,"document.txt"),"utf8").trim()).sort();
     if (retained.join(",") !== "vim-other,vim-vim-first") throw Error("Unexpected retained editor copies");
@@ -202,8 +256,97 @@ case "$2" in "$TMPDIR"/tinyssh-edit-*/document.txt) ;; *) exit 2 ;; esac
   rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
 }
 
+async function probeRestore(token, phase) {
+  const report = { phase, ok:false, checks:[] };
+  const find = sel => document.querySelector(sel);
+  const test = id => find('[data-testid="' + id + '"]');
+  const invoke = (name, args) => window.__TAURI_INTERNALS__.invoke(name, args);
+  const check = async (label, fn) => {
+    void fetch("/step/" + token + "/" + encodeURIComponent("restore " + phase + " " + label), {cache:"no-store"}).catch(() => {});
+    const until = performance.now() + 8000;
+    while (!await fn()) {
+      if (performance.now() > until) throw Error(label);
+      await fetch("/tick", {cache:"no-store"});
+    }
+    report.checks.push(label);
+  };
+  try {
+    if (phase === 2) {
+      await check("default prompt", () => test("restore-prompt"));
+      if ((await invoke("list_sessions")).length) throw Error("connected before consent");
+      find(".restore-prompt input").click();
+      test("restore-continue").click();
+      await check("explicit opt in", async () => (await invoke("get_setting",{key:"ui.v2.terminal.auto_local"})) === "restore");
+    }
+    if (phase >= 2) await check("workspace ready", () =>
+      !test("restore-mask") && document.querySelectorAll(".tab").length === 2 && find(".tab-active"));
+    if (phase === 1) {
+      // 在后台启动 WebKit 时，已完成的连接按产品约定只添加标签。显式选择
+      // 该标签模拟用户进入，后续重启和重载必须自行恢复，不再人工选签。
+      await check("local tab created", () => find(".tab")?.dataset.sid);
+      if (!find(".tab-active") && (!document.hasFocus() || document.hidden)) {
+        report.backgroundSelection = true;
+        find(".tab").click();
+      }
+    }
+    await check("active local shell", () => find(".tab-active")?.dataset.sid);
+    const sid = find(".tab-active").dataset.sid;
+    await check("integration", async () => (await invoke("shell_capability", {sid})).integration_present);
+    const cwd = async () => (await invoke("session_cwd", {sid}))?.endsWith("/restore ' folder");
+    if (phase === 1) {
+      find(".hb-settings").click();
+      await check("settings", () => test("settings-cat-terminal"));
+      test("settings-cat-terminal").click();
+      await check("startup mode", () => test("startup-mode")?.value === "ask");
+      test("settings-close").click();
+      await invoke("send_keys",{sid,keys:"cd \"$HOME/restore ' folder\"\r"});
+      await check("original cwd", cwd);
+      test("console-mode-toggle").click();
+      await check("stream", () => test("stream-composer-input"));
+      find(".host-connect-btn").click();
+      await check("second local tab created", () => document.querySelectorAll(".tab").length === 2);
+      if ((!document.hasFocus() || document.hidden) && find(".tab-active")?.dataset.sid === sid) {
+        report.backgroundSelection = true;
+        document.querySelectorAll(".tab")[1].click();
+      }
+      await check("second local tab", () => find(".tab-active")?.dataset.sid && find(".tab-active").dataset.sid !== sid);
+      find(".tab").click();
+      await check("first tab active", () => find(".tab-active")?.dataset.sid === sid && test("stream-composer-input"));
+      await invoke("plugin:event|emit",{event:"app-close-requested", payload:null});
+      await check("quit dialog", () => find(".confirm-dialog .danger"));
+    } else {
+      await check("two tabs, original order", () => document.querySelectorAll(".tab").length === 2 && find(".tab")?.dataset.sid === sid);
+      await check("cwd restored", cwd);
+      if (phase === 2) {
+        await check("prompt restored stream", () => test("stream-composer-input"));
+        await invoke("plugin:event|emit",{event:"app-close-requested", payload:null});
+        await check("quit restored workspace", () => find(".confirm-dialog .danger"));
+      } else if (!sessionStorage.getItem("reloaded")) {
+        await check("stream restored", () => test("stream-composer-input"));
+        sessionStorage.setItem("reloaded", sid);
+        location.reload();
+        return;
+      }
+      if (phase === 3 && sid !== sessionStorage.getItem("reloaded")) throw Error("session replaced on reload");
+      if ((await invoke("list_sessions")).length !== 2) throw Error("extra terminal");
+      if (phase === 3) report.checks.push("stream before reload", "reuse live session after reload");
+    }
+    report.ok = true;
+  } catch (error) {
+    report.error = String(error);
+    report.focused = document.hasFocus();
+    report.tabState = [...document.querySelectorAll(".tab")].map(t => t.classList.contains("tab-active"));
+    const archive = (await invoke("get_workspace")).tabs;
+    report.activeIndex = archive?.active;
+    report.snapshotCount = (await invoke("read_restore")).length;
+    report.sessionCount = (await invoke("list_sessions")).length;
+  }
+  await fetch("/result/" + token, {method:"POST", body:JSON.stringify(report)});
+  if (report.ok && phase < 3) find(".confirm-dialog .danger").click();
+}
+
 // Runs inside the actual WKWebView / WebView2 / WebKitGTK.
-async function probe(token, platform, fixture, probeWorkspace, localStream, offlineAgents) {
+async function probe(token, platform, fixture, probeWorkspace, localStream, offlineAgents, previewOnly) {
   const report = { platform, ok: false, checks: [] };
   if (localStream || fixture?.projects) {
     report.focusEvents = [];
@@ -277,6 +420,42 @@ async function probe(token, platform, fixture, probeWorkspace, localStream, offl
       const sid = find(".tab-active").dataset.sid;
       const invoke = (cmd, args = {}) => window.__TAURI_INTERNALS__.invoke(cmd, {sid, ...args});
       await check("local OSC 133", async () => (await invoke("shell_capability")).integration_present);
+      if (previewOnly) {
+        // 固定前两行分别画同名的彩色路径和 OSC 8。用实际 PTY、WebKit 与本地文件预览。
+        const keys = String.raw`cd "$HOME" && printf '\033[2J\033[H看 \033[4;36mAGENTS.md\033[0m 里的实测\n看 \033]8;;file://%s/demo-project/AGENTS.md\033\\AGENTS.md\033]8;;\033\\ 里的实测\n' "$HOME"` + "\r";
+        await invoke("send_keys", {keys});
+        await check("classic Markdown fixture", async () =>
+          (await invoke("read_screen")).text.includes("看 AGENTS.md 里的实测") && await invoke("session_cwd"));
+        const screen = find(".term-session.active .xterm-screen");
+        const grid = await invoke("read_screen");
+        for (const [row, heading] of ["Current workspace", "Embedded file"].entries()) {
+          const rect = screen.getBoundingClientRect();
+          const mouse = (type, col) => screen.dispatchEvent(new MouseEvent(type, {
+            bubbles:true, cancelable:true, button:0, buttons:type === "mousedown" ? 1 : 0,
+            clientX:rect.x+(col+.5)*rect.width/grid.cols, clientY:rect.y+(row+.5)*rect.height/grid.rows,
+          }));
+          mouse("mousemove",0);
+          await check("classic hover " + heading, () => {
+            mouse("mousemove",5);
+            return screen.closest(".xterm").title.includes("AGENTS.md");
+          });
+          report.previewEvidence = {
+            hoverResolved: screen.closest(".xterm").title.includes("/AGENTS.md"),
+            hasLiveDirectory: !!(await invoke("session_cwd")),
+            selected: !!window.getSelection()?.toString(),
+          };
+          mouse("mousedown",5);
+          mouse("mouseup",5);
+          await check("classic preview " + heading, () => {
+            report.previewEvidence.open = !!test("agent-preview");
+            report.previewEvidence.rendered = !!test("preview-markdown");
+            report.previewEvidence.unresolved = !!test("agent-preview")?.textContent.includes("无法确认目录");
+            return test("preview-markdown")?.querySelector("h1")?.textContent === heading;
+          });
+          test("preview-close").click();
+          await check("close classic " + heading, () => !test("agent-preview"));
+        }
+      }
       test("console-mode-toggle").click();
       const input = () => test("stream-composer-input");
       await check("local stream", input);
@@ -287,6 +466,32 @@ async function probe(token, platform, fixture, probeWorkspace, localStream, offl
         el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       };
       const feed = () => find(".sc-feed");
+      submit('echo "$HOME/preview.md $HOME/preview.png"');
+      const fileLink = ext => find('.sc-path-link[data-path$="/preview.'+ext+'"]');
+      await check("native preview links", () => input() && fileLink("md") && fileLink("png"));
+      fileLink("md").click();
+      await check("native Markdown", () => test("preview-markdown")?.querySelector("h1")?.textContent === "Preview test");
+      test("preview-markdown").querySelector("button").click();
+      await check("native line and column", () => test("preview-code")?.querySelector('[data-line="2"] mark')?.textContent === " ");
+      test("preview-reference").click();
+      await check("native path draft", () => input()?.value.endsWith("/preview.rs:2:4") && !test("agent-preview"));
+      fileLink("png").click();
+      await check("native image", () => test("preview-image")?.naturalWidth === 1);
+      test("image-review").click();
+      await check("native annotation canvas", () => test("mark-canvas")?.width === 1);
+      test("compare-load").click();
+      await check("native compare fresh image", () => test("compare-overlay")?.naturalWidth === 1);
+      test("compare-end").click();
+      test("preview-close").click();
+      await check("native preview dismissed", () => !test("agent-preview") && input());
+      test("agent-desk-open").click();
+      await check("native results from terminal", () => [...document.querySelectorAll('[data-testid="result-open"]')].some(e=>e.textContent.endsWith("/preview.md")));
+      test("desk-close").click();
+      await check("native results closed", () => !test("agent-desk"));
+      if (previewOnly) {
+        report.ok = true;
+        return fetch("/result/" + token, { method: "POST", body: JSON.stringify(report) });
+      }
       submit("seq 1 35");
       await check("long output", () => input() && feed().scrollHeight > feed().clientHeight + 40);
       feed().scrollTop = 0;
@@ -340,7 +545,21 @@ async function probe(token, platform, fixture, probeWorkspace, localStream, offl
           return true;
         });
       }
-      submit("cd ~/demo-project");
+      // 补全只改草稿，随后显式提交，验证真实 zsh 返回的空块没有多余的正文。
+      const cdInput = input();
+      cdInput.focus();
+      const cdPrefix = "cd ~/demo-pro";
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(cdInput, cdPrefix);
+      cdInput.dispatchEvent(new InputEvent("input", { bubbles:true, inputType:"insertText", data:cdPrefix }));
+      cdInput.dispatchEvent(new KeyboardEvent("keydown", {key:"Tab",bubbles:true,cancelable:true}));
+      await check("native directory completion", () => input()?.value === "cd ~/demo-project/");
+      cdInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await check("cd without synthetic output", async () => {
+        const b = (await invoke("read_blocks", {limit:1})).at(-1);
+        const card = feed()?.querySelector(".sc-slot:last-child .sc-turn");
+        return b?.command === "cd ~/demo-project/" && b.exit_code === 0 && !b.output &&
+          card?.querySelector(".sc-turn-cmd")?.textContent === b.command && !card.querySelector(".sc-turn-empty,.sc-turn-body");
+      });
       await check("project cwd", async () => (await invoke("session_cwd"))?.endsWith("/demo-project") && input());
       // 临时 HOME 中的同名替身，覆盖 zsh → 核心命令块 → 原生标签，不调用真实模型。
       for (const tool of ["claude", "codex", "agy", "gemini", "opencode"]) {
@@ -475,6 +694,9 @@ async function probe(token, platform, fixture, probeWorkspace, localStream, offl
       Array.from(document.querySelectorAll(sel), el => el.className));
   }
   await fetch("/result/" + token, { method: "POST", body: JSON.stringify(report) });
+  if (report.ok && fixture?.editor && !fixture.projects) {
+    await window.__TAURI_INTERNALS__.invoke("quit_app");
+  }
 }
 
 // 仅 desktop-workspace.sh 启用。在真实 WebView 内点击，通过后端核对会话。
@@ -537,6 +759,15 @@ async function probeWorkspace({ check, find, test, report, accounts, fingerprint
       });
       ids.push(active());
       if (name === "alpha" && i === 0) {
+        if (bundleDir && !selected && !report.connection.background) {
+          const original = active();
+          await check("first connection offers helper without taking focus", () =>
+            test("offer-enable")?.textContent === "安装并启用" && focused(original));
+          test("offer-decline").click();
+          await check("decline keeps ordinary SSH", async () =>
+            !test("session-offer") && (await sessions()).some(s =>
+              s.id === original && s.state === "Connected" && !s.persistent));
+        }
         if (editor) {
           const sid = active();
           const path = "/home/alpha/note.txt";
@@ -600,8 +831,10 @@ async function probeWorkspace({ check, find, test, report, accounts, fingerprint
           const fresh = await edit("preview");
           const fourth = await edit("start", fresh.token);
           await check("fresh preview can save", async () => (await edit("sync", fourth.token)).saved);
-          if ((await text()) !== "vim-other" || (await edit("stop", fourth.token)).kept) throw Error("Fresh save failed");
+          if ((await text()) !== "vim-other") throw Error("Fresh save failed");
+          // 最后一份已同步副本留给 quit_app，退出后由外层检查磁盘。
           if (!projects) return;
+          if ((await edit("stop", fourth.token)).kept) throw Error("Clean copy retained");
         }
         test("console-mode-toggle").click();
         await check("SSH integration guidance", () => test("toast-action"));
@@ -888,7 +1121,7 @@ async function probeWorkspace({ check, find, test, report, accounts, fingerprint
   await send(first.id, "sh /tmp/fixture-old-helper.sh");
   await check("old helper fixture", async () => (await screen(first.id)).includes("FIXTURE_READY"));
   find(".tab-active .tab-x").click();
-  const detach = () => all(".confirm-dialog button").find(el => el.textContent.trim() === "分离会话");
+  const detach = () => all(".confirm-dialog button").find(el => el.textContent.trim() === "断开连接");
   await check("detach confirmation", detach);
   detach().click();
   await check("detached", async () => !(await currentPersistent()));
@@ -912,4 +1145,164 @@ async function probeWorkspace({ check, find, test, report, accounts, fingerprint
   await select(second.id);
   await send(second.id, "echo resumed-$SESSION_TEST");
   await check("shell state survived", async () => (await screen(second.id)).includes("resumed-42"));
+  test("host-new-session").click();
+  const freshPersistent = async () => (await sessions()).find(s=>
+    s.id !== second.id && s.persistent && !s.end_on_close);
+  await check("default creates fresh persistent session", freshPersistent);
+  const fresh = (await freshPersistent()).id;
+  await select(fresh);
+  find(".tab-active .tab-x").click();
+  await check("close offers detach and end", () => test("end-session") && detach());
+  test("end-session").click();
+  await check("only new task ended", async () => !(await sessions()).some(s=>s.id===fresh) &&
+    (await window.__TAURI_INTERNALS__.invoke("list_persistent_refs")).length === 1);
+  await select(second.id);
+  find(".tab-active .tab-x").click();
+  await check("detach without terminating",detach);
+  detach().click();
+  await check("sidebar disconnected",()=>test("host-persistent-session")?.textContent.includes("已断开"));
+  test("host-persistent-session").click();
+  await check("sidebar continues remote session", async () => {
+    const resumed = await currentPersistent();
+    return resumed && resumed.persistent.join("/") === first.persistent.join("/");
+  });
+  await select((await currentPersistent()).id);
+  await send(active(), "echo sidebar-$SESSION_TEST");
+  await check("sidebar shell memory", async () => (await screen(active())).includes("sidebar-42"));
+  await window.__TAURI_INTERNALS__.invoke("plugin:event|emit",{event:"app-close-requested",payload:null});
+  await check("mixed quit explains remote and local impact", () => {
+    const text = find(".confirm-dialog")?.textContent;
+    return text?.includes("持久会话仅断开") && text.includes("普通 SSH 和本地终端") && text.includes("端口转发和文件传输");
+  });
+  find(".confirm-dialog .ghost").click();
+  await check("cancel leaves task running", async () => !find(".confirm-dialog") && await currentPersistent());
+}
+
+// macOS 真实 WKWebView 和本机 PTY，不依赖开发构建的 __t 探针。测到下一次
+// rAF 观察到的状态变化，不把它解释成屏幕扫描输出或物理触控板输入时延。
+async function probePerformance(token, byHostFirst) {
+  const find = selector => document.querySelector(selector);
+  const test = name => find('[data-testid="' + name + '"]');
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  const tick = () => fetch("/tick", {cache:"no-store"});
+  const now = () => performance.now();
+  const report = {ok:false, viewport:[innerWidth,innerHeight], checks:[]};
+  const stats = values => {
+    const sorted = [...values].sort((a,b)=>a-b);
+    const percentile = p => +sorted[Math.ceil(p*sorted.length)-1].toFixed(2);
+    return {n:values.length, p50:percentile(.5), p95:percentile(.95), max:percentile(1)};
+  };
+  const wait = async (label, ready) => {
+    void fetch("/step/" + token + "/" + encodeURIComponent(label));
+    const start = now();
+    while (!await ready()) {
+      if (now()-start > 10000) throw Error(label);
+      await tick();
+    }
+    report.checks.push(label);
+  };
+  try {
+    const term = () => find(".term-session.active");
+    const active = () => find(".tab-active")?.dataset.sid;
+    const area = () => term()?.querySelector(".xterm-helper-textarea");
+    await wait("local tab", () => window.__TAURI_INTERNALS__ && find(".tab"));
+    if (!active()) find(".tab").click();
+    await wait("attached", () => area() && active());
+    await document.fonts.ready;
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    const sid = active();
+    const send = keys => invoke("send_keys",{sid,keys});
+    const text = async () => (await invoke("read_screen",{sid})).text;
+    // 等待实际输出标记，而非命令回显。常规缓冲区上限默认 4000 行。
+    await send("/usr/bin/awk 'BEGIN{for(i=1;i<=12000;i++) printf \"%05d  测试 abcdefghijklmnopqrstuvwxyz\\n\",i}'\r");
+    await wait("long history", async () => (await text()).includes("12000  测试 abcdef"));
+    for (let i=0;i<12;i++) await tick();
+    const screen = term().querySelector(".xterm-screen");
+    const back = term().querySelector(".term-scroll-bottom");
+    const intervals = [];
+    let fractional = 0;
+    for (let i=0;i<120;i++) {
+      const deltaY = i<80 ? -41 : 41;
+      const wheel = new WheelEvent("wheel",{deltaY,bubbles:true,cancelable:true,deltaMode:0});
+      Object.defineProperty(wheel,"wheelDeltaY",{value:-3*deltaY});
+      const start=now();
+      screen.dispatchEvent(wheel);
+      await frame();
+      if (screen.style.translate) fractional++;
+      intervals.push(now()-start);
+    }
+    report.scroll = {...stats(intervals), fractional};
+    if (back.hidden || !fractional) throw Error("pixel scroll inactive");
+    back.click();
+    await wait("returned to bottom", () => back.hidden);
+    const echo=[];
+    area().focus();
+    for (let i=0;i<24;i++) {
+      const el=area();
+      const left=el.style.left, start=now();
+      el.dispatchEvent(new InputEvent("input",{bubbles:true,data:"x",inputType:"insertText"}));
+      do {
+        await frame();
+        if (now()-start > 2500) throw Error("cursor after key " + i);
+      } while (el.style.left===left);
+      await frame();
+      echo.push(now()-start);
+    }
+    if (!(await text()).includes("x".repeat(echo.length))) throw Error("echo mismatch");
+    report.inputToFrame=stats(echo);
+    await send("\x03");
+    const tabs=()=>Array.from(document.querySelectorAll(".tabbar .tab"));
+    const local=()=>find('.host-card[data-host-id="local"] .host-connect-btn');
+    if (!local()) test("rail-hosts")?.click();
+    for(let i=tabs().length;i<30;i++){
+      const create=()=>test("host-new-session") || local();
+      await wait("create "+i,()=>create() && !create().disabled);
+      const previous=new Set(tabs().map(el=>el.dataset.sid));
+      create().click();
+      await wait("tab "+(i+1),()=>tabs().length===i+1 && !create()?.disabled);
+      // 标签先于 attach 完成出现。同主机建连锁在 attach 收尾才释放。
+      const added=tabs().find(el=>!previous.has(el.dataset.sid));
+      if (!added) throw Error("missing new tab");
+      if ((document.hidden || !document.hasFocus()) && active()!==added.dataset.sid) added.click();
+      try {
+        await wait("ready "+(i+1),()=>term()?.dataset.sid===added.dataset.sid && active()===added.dataset.sid && area());
+      } catch (error) {
+        // 只记录状态，区分后台未激活、会话已退出、终端未挂载和输入框未就绪。
+        report.readiness = {
+          count: tabs().length, hidden: document.hidden, focused: document.hasFocus(),
+          present: added.isConnected, selected: active() === added.dataset.sid,
+          mounted: term()?.dataset.sid === added.dataset.sid, textarea: !!area(),
+          state: (await invoke("list_sessions").catch(() => [])).find(s => s.id === added.dataset.sid)?.state,
+        };
+        throw error;
+      }
+      await tick();
+    }
+    const sessions = async () => (await invoke("list_sessions")).map(s=>s.id).sort().join(",");
+    const before = await sessions();
+    report.layouts={};
+    const layouts=["tabs-global","tabs-by-host"];
+    for (const layout of byHostFirst ? layouts.reverse() : layouts) {
+      test(layout).click();
+      await wait(layout,()=>find(".hostbar")?.classList.contains("by-host")===(layout==="tabs-by-host") && tabs().length===30);
+      const ids=tabs().map(el=>el.dataset.sid);
+      if (new Set(ids).size!==30) throw Error("expected 30 sessions");
+      const durations=[];
+      for(let i=0;i<60;i++){
+        const id=ids[(i*7)%30];
+        const target=tabs().find(el=>el.dataset.sid===id);
+        const start=now();
+        target.click();
+        do {
+          await frame();
+          if (now()-start>2500) throw Error("switch "+i+" active="+(active()===id)+" focus="+document.hasFocus());
+        } while(active()!==id || term()?.dataset.sid!==id || !area() || document.activeElement!==area());
+        durations.push(now()-start);
+      }
+      if (await sessions()!==before) throw Error("sessions changed");
+      report.layouts[layout]={first:stats(durations.slice(0,30)),repeat:stats(durations.slice(30))};
+    }
+    report.ok=true;
+  } catch(e) { report.error=String(e); }
+  await fetch("/result/"+token,{method:"POST",body:JSON.stringify(report)});
 }

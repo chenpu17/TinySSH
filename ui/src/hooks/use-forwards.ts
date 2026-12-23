@@ -58,7 +58,14 @@ export function useForwards(
           }),
         )
       : undefined;
-    return () => { clearInterval(timer); un?.(); };
+    const unResync = inTauri
+      ? tauriListen(
+          listen<number>("forward-resync", () => {
+            void refreshForwards();
+          }),
+        )
+      : undefined;
+    return () => { clearInterval(timer); un?.(); unResync?.(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sid]);
 
@@ -75,7 +82,9 @@ export function useForwards(
     const next: { listen?: string; target?: string } = {};
     if (!laddr) next.listen = t("监听地址不能为空（默认 127.0.0.1）");
     else if (!Number.isInteger(p) || p <= 0 || p > 65535) next.listen = t("监听端口必须是 1–65535 的数字");
-    if (!next.listen && !isLoopbackAddr(laddr) && !fwdExposeAck) {
+    if (!next.listen && !isLoopbackAddr(laddr) && fwdKind === "Dynamic") {
+      next.listen = t("SOCKS5 无认证，仅允许监听本机回环地址");
+    } else if (!next.listen && !isLoopbackAddr(laddr) && !fwdExposeAck) {
       next.listen = t("非回环监听 {0} 将对本机所在网络可见——请勾选「我确认暴露范围」后再启动", laddr);
     }
     if (fwdKind !== "Dynamic" && (!fwdHost.trim() || !Number.isInteger(tp) || tp <= 0 || tp > 65535)) {

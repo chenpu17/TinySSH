@@ -62,8 +62,7 @@ chrono = { workspace = true }
 # 应用内更新检查（check_update）：与 mcp-server 同一 workspace 依赖（rustls-tls）
 reqwest = { workspace = true }
 anyhow = { workspace = true }
-tokio-stream = { version = "0.1", features = ["sync"] }
-futures-util = "0.3"
+imagesize = { version = "0.14", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 # 桌面专属实现，按目标平台排除（移动端由装配层注入，见 mobile feature）：
 # - transport-pty：本地终端（移动端沙箱 shell 语义不等价）
 # - tauri-plugin-updater / minisign-verify：应用内更新与便携版自更新

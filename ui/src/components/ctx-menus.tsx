@@ -38,6 +38,7 @@ export interface CtxMenusProps {
   sessions: SessionInfo[];
   sid: string | null;
   hosts: Host[];
+  openDirect: (host: Host) => void;
   hostMeta: HostMeta[];
   connectingIds: Set<string>;
   splitPanes: SplitGroup | null;
@@ -117,7 +118,7 @@ export interface CtxMenusProps {
 }
 
 export function CtxMenus({
-  sessions, sid, hosts, hostMeta, connectingIds, splitPanes, tabNames, autoReconn,
+  sessions, sid, hosts, openDirect, hostMeta, connectingIds, splitPanes, tabNames, autoReconn,
   groupOf, splitGroupLabelOf, rotateSplitGroup, beginGroupRename,
   splitMenu, setSplitMenu, enterSplitWith, splitDir, setSplitDir,
   tabMenu, setTabMenu, exitSplit, stopRetry, reconnectSession, setRenaming,
@@ -400,6 +401,9 @@ export function CtxMenus({
                     onClick={() => { close(); createSession(h); }}
                   >{t("连接（新建会话）")}</button>
                 )}
+                {!isLocal && !connectingIds.has(h.id) &&
+                  <button type="button" className="sm-item" role="menuitem" data-testid="host-direct"
+                    onClick={() => { close(); openDirect(h); }}>{t("新建普通 SSH")}</button>}
                 {isLocal && localShells.length > 1 && localShells.map((s) => (
                   <button key={s.id} className="sm-item" role="menuitem"
                     title={s.integrable ? t("用 {0} 新开本地终端", s.name) : t("用 {0} 新开（无 shell 集成：命令块/现场延续不可用）", s.name)}

@@ -78,16 +78,12 @@
 .desktop-workspace .tabbar-row .session-toolbar + .rb-rail { margin-left: 0; }
 :root:not([data-density="compact"]) .desktop-workspace .tab:not(.tab-collapsed) { min-width: 112px; height: 32px; }
 /* 标签多时按剩余宽度均分，保留终端序号和独立关闭热区。 */
-:root .desktop-workspace .scoped-tabs .tabbar:where(:has(.tab:nth-child(4))) .tab:not(.tab-collapsed) {
+:root .desktop-workspace .scoped-tabs .tabbar:where(:has(.tab:nth-child(4))) .tab:not(.tab-collapsed):where(:not(:has(.session-symbol, .tab-count, .tab-rename), [data-notice])) {
   flex: 1 1 132px; max-width: 160px; min-width: calc(47px + 40px * var(--ui-font-scale));
   gap: 4px; padding-inline: 7px 4px;
 }
-:root .desktop-workspace .tabbar .tab:not(.tab-collapsed):is(:has(.session-symbol, .tab-retention, .tab-count, .tab-rename), [data-notice]) {
+:root .desktop-workspace .tabbar .tab:not(.tab-collapsed):is(:has(.session-symbol, .tab-count, .tab-rename), [data-notice]) {
   min-width: calc(74px + 46px * var(--ui-font-scale));
-}
-/* 托管按钮与工具图标同时出现时保留标签文字，空间不足由标签栏横向滚动。 */
-:root .desktop-workspace .tabbar .tab:not(.tab-collapsed):has(.tab-retention):has(.session-symbol, .host-symbol) {
-  min-width: calc(94px + 46px * var(--ui-font-scale));
 }
 .desktop-workspace .tab > .host-symbol { pointer-events: none; }
 .desktop-workspace .tab > .session-symbol {
@@ -109,18 +105,7 @@
 }
 .desktop-workspace .tab .tab-x:focus-visible { opacity: 1; }
 .desktop-workspace .tab-x { transition: opacity var(--motion-in) var(--ease-out); }
-.desktop-workspace .tab {
-  border-radius: 7px;
-  background: transparent;
-  box-shadow: none;
-  border-color: transparent;
-}
-.desktop-workspace .tab.tab-active {
-  background: var(--bg);
-  box-shadow: 0 1px 2px var(--shadow-soft);
-  color: var(--text);
-}
-:root:not([data-theme="eink"]) .desktop-workspace .tab.tab-active { border-color: var(--edge); }
+.desktop-workspace .tab.tab-active { box-shadow: 0 1px 2px var(--shadow-soft); }
 .desktop-workspace .tabbar-row .session-toolbar {
   flex: none;
   min-height: var(--chrome-toolbar-h);
@@ -318,7 +303,6 @@
   box-shadow: inset 0 0 0 1px var(--accent-ring);
 }
 :root[data-theme="carbon"] .desktop-workspace .host-card[aria-current=true] .host-name { color: var(--accent-text); }
-:root[data-theme="carbon"] .desktop-workspace .tab.tab-active:not([data-notice]) .tab-label { color: var(--accent-text); }
 .desktop-workspace .welcome-box { max-width: calc(536px * var(--ui-font-scale)); padding: 8px 0; }
 .desktop-workspace .welcome-brand { gap: 14px; margin-bottom: 24px; }
 .desktop-workspace .welcome-title { font-size: calc(26px * var(--ui-font-scale)); letter-spacing: 0; }
@@ -447,6 +431,8 @@
 }
 .desktop-workspace .statusbar[hidden] { display: none; }
 .desktop-workspace .sc-context {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -524,6 +510,12 @@ body:not(.split-dragging) .desktop-workspace .pane-div:not(:hover,:focus-visible
   .desktop-workspace .session-toolbar .st-modes { margin-inline: 1px; }
 }
 @media (max-width: 1080px) {
+  /* 最小窗口保留四个普通标签。仅压缩内边距和间隔，保留名称、关闭按钮和窗口拖动区。 */
+  :root .desktop-workspace .scoped-tabs .tabbar:where(:has(.tab:nth-child(4))) .tab:not(.tab-collapsed):where(:not(:has(.session-symbol, .tab-count, .tab-rename), [data-notice])) {
+    min-width: calc(43px + 40px * var(--ui-font-scale));
+    padding-inline-start: 5px;
+    gap: 3px;
+  }
   .desktop-workspace .tabbar-row .session-toolbar { gap: 0; }
   .desktop-workspace .tabbar-row .rb-rail { gap: 0; padding: 0; }
   .desktop-workspace .tabbar-row .rb-rail .rail-btn { width: 26px; }
@@ -539,7 +531,11 @@ body:not(.split-dragging) .desktop-workspace .pane-div:not(:hover,:focus-visible
   --reading-width: 834px;
   --reading-pad: clamp(16px, 4cqi, 40px);
 }
-.desktop-workspace .sc-feed { padding: 0 var(--reading-pad) 14px; }
+.desktop-workspace .sc-feed { padding: 10px var(--reading-pad) 14px; }
+:root:not([data-theme="eink"]) .desktop-workspace .sc-feed[data-scrolled] {
+  -webkit-mask-image: linear-gradient(transparent, black 14px);
+  mask-image: linear-gradient(transparent, black 14px);
+}
 .desktop-workspace .sc-feed-inner { max-width: var(--reading-width); }
 .desktop-workspace .sc-root:has(> .recovery-overlay) { filter: none; }
 .desktop-workspace :is(.sc-root, .tp-full) > .recovery-overlay {
@@ -883,3 +879,29 @@ body:not(.split-dragging) .desktop-workspace .pane-div:not(:hover,:focus-visible
 }
 .desktop-workspace .host-card:has(.host-waiting) .live-tag { display:none; }
 .desktop-workspace .host-card[data-expanded]:is(:hover,:focus-within) .host-line:has(.host-waiting) .host-symbol { display:none; }
+
+.hostbar .hb-restore {
+  flex: none;
+  margin: 8px 10px 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: var(--type-control);
+}
+.hostbar .hb-restore:hover { box-shadow: inset 0 0 0 1px var(--accent-line); }
+
+.session-offer {
+  display:flex; align-items:flex-start; gap:10px; padding:10px 14px;
+  border-bottom:1px solid var(--accent-line); background:var(--panel);
+  font-size:var(--type-control); max-height:35vh; overflow:auto; flex:none;
+}
+.session-offer > svg { color:var(--accent-text); flex:none; }
+.session-offer p { margin:3px 0 7px; line-height:1.45; color:var(--text-sub); overflow-wrap:anywhere; }
+.offer-actions, .offer-actions label, .remember-detach {
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px;
+}
+.offer-actions label, .remember-detach { font-size:var(--type-label); color:var(--text-sub); }
+.offer-actions label { margin-left:6px; }
+.offer-actions input, .remember-detach input { margin:0; }
+.session-offer button { padding:5px 10px; }

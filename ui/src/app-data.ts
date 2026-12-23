@@ -107,7 +107,9 @@ export function hostAddressOk(raw: string): boolean {
   if (!s) return false;
   if (s.includes(":")) {
     const body = s.startsWith("[") && s.endsWith("]") ? s.slice(1, -1) : s;
-    return body.includes(":") && !body.includes(":::") && /^[0-9a-fA-F:.%_-]+$/.test(body);
+    if (!/^[0-9a-fA-F:.]+$/.test(body)) return false;
+    try { return new URL("http://[" + body + "]/").hostname.startsWith("["); }
+    catch { return false; }
   }
   return /^[a-zA-Z0-9._-]{1,253}$/.test(s);
 }
@@ -204,11 +206,12 @@ export function useDialogFocus(active: boolean, boxRef: RefObject<HTMLElement | 
     const focusables = () =>
       Array.from(
         box.querySelectorAll<HTMLElement>("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])"),
-      ).filter((n) => !(n instanceof HTMLButtonElement && n.disabled) && n.offsetParent !== null);
+      ).filter((n) => !n.matches(":disabled, [aria-disabled=true]") && n.tabIndex >= 0 && n.offsetParent !== null);
     if (!box.contains(document.activeElement)) {
       // rev-r27 中-1：确认类模态的 danger 钮在 DOM 首位——初始焦点 [data-autofocus]
       // 优先（取消钮打标），不给破坏动作预武装；无标记回落首位
-      (box.querySelector<HTMLElement>("[data-autofocus]") ?? focusables()[0])?.focus();
+      const list = focusables();
+      (list.find(n => n.hasAttribute("data-autofocus")) ?? list[0])?.focus();
     }
     // 焦点陷阱挂在 document 捕获相位：此前挂在 box 上的 keydown 只在「焦点本来
     // 就在框内」时生效——设置面板里点说明文字/删掉一行按钮后焦点落 body，Tab
@@ -519,6 +522,10 @@ export const SETTING_PALETTE = "ui.palette";
 export const SETTING_LOCAL_SHELL = "ui.v2.terminal.local_shell";
 // 启动自动开本地终端（KV；默认开——本地终端一等公民轮的既定产品行为；
 // "0"=关：冷启动不再起任何本地 shell，需要时从本机卡/快捷键手动打开）
+export type StartupMode = "ask" | "restore" | "local" | "welcome";
+// 沿用旧的 1/0 偏好，只有用户明确选择 restore 才会自动连接。
+export const startupModeOf = (raw: string | null | undefined): StartupMode =>
+  raw == null || raw === "ask" ? "ask" : raw === "restore" ? "restore" : raw === "0" ? "welcome" : "local";
 export const SETTING_AUTO_LOCAL = "ui.v2.terminal.auto_local";
 
 // ---------------------------------------------------------------------------

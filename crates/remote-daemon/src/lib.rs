@@ -26,6 +26,13 @@ use crate::ipc::{
 };
 use crate::manager::{spawn_session_manager, DaemonConfig};
 
+struct ActiveBridge(Arc<AtomicUsize>);
+impl Drop for ActiveBridge {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Run the persistent daemon server listening on `<runtime_dir>/sessiond.sock`.
 ///
 /// Automatically exits when `idle_timeout` elapses with zero live sessions and zero active bridges.
@@ -54,10 +61,11 @@ pub async fn run_daemon(
                         let daemon_clone = daemon.clone();
                         let bridges_clone = Arc::clone(&active_bridges);
                         bridges_clone.fetch_add(1, Ordering::SeqCst);
+                        let count = ActiveBridge(bridges_clone);
                         tokio::spawn(async move {
+                            let _count = count;
                             let (r, w) = stream.into_split();
                             let _ = serve_bridge_connection(r, w, daemon_clone).await;
-                            bridges_clone.fetch_sub(1, Ordering::SeqCst);
                         });
                     }
                     Err(e) => {

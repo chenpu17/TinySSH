@@ -56,8 +56,8 @@ module.exports = {
     ck.eq("只切到原标签",await page.locator(".tab-active").getAttribute("data-sid"),task);
     ck.eq("切回不启动工具也不发送输入",(await requests()).length,0);
     await page.locator(".tab-active .tab-x").click();
-    await page.getByRole("button",{name:"分离会话",exact:true}).click();
-    await id("host-persistent-session").filter({hasText:"接回"}).waitFor();
+    await page.getByRole("button",{name:"断开连接",exact:true}).click();
+    await id("host-persistent-session").filter({hasText:"已断开"}).waitFor();
     await open();
     ck.check("分离后可接回", (await id("project-task").innerText()).includes("接回"));
     if(process.env.TINYSSH_UI_SHOTS) await page.screenshot({path:process.env.TINYSSH_UI_SHOTS+"/linked-task.png",animations:"disabled"});

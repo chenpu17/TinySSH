@@ -249,7 +249,11 @@ impl SessionApi for SessionManager {
             return Err(Error::InvalidInput("快速连接仅供人类入口使用".into()));
         }
         let host = self.register_quick_host(draft)?;
-        self.begin_connection_on(ctx, host.id, opts).await
+        let result = self.begin_connection_on(ctx, host.id.clone(), opts).await;
+        if result.is_err() {
+            self.center.quick_hosts.lock().unwrap().remove(&host.id);
+        }
+        result
     }
 
     async fn connection_status(&self, ctx: &Actor, attempt_id: AttemptId) -> Result<AttemptInfo> {
@@ -391,16 +395,15 @@ impl SessionApi for SessionManager {
         }
         // F2：探针任务持有会话 Arc，close 后仍可空转到判型窗口结束——收掉。
         h.abort_probe_task();
-        h.channel.close().await?;
-        // 关闭成功才广播：外部 MCP/CLI 关闭会话时，GUI 侧内置 Agent 宿主据此
-        // 撤槽/取消在途运行。关闭失败（上面的 ? 提前返回）不清 Agent 上下文，
-        // 与 Tauri close_session 的「失败保留标签」口径一致。
+        // Closed 已不可逆，传输关闭失败也要完成本地回收并通知所有视图。
+        let closed = h.channel.close().await;
         h.emit_state(SessionState::Closed, None, None, None).await;
         self.sessions.lock().unwrap().remove(&sid);
+        self.release_unused_quick_host(&h.host.id);
         // P2-b：触发器引擎清该会话的滚动行缓冲与冷却记录（防缓慢泄漏）
         self.center.triggers.lock().unwrap().drop_session(&sid);
         self.center.vault.close_session_row(&sid)?;
-        Ok(())
+        closed
     }
 
     async fn resize(&self, _ctx: &Actor, sid: SessionId, cols: u16, rows: u16) -> Result<()> {
@@ -955,6 +958,9 @@ impl SessionApi for SessionManager {
             return Err(Error::InvalidInput(format!("路径无效：{dir}")));
         }
         let h = self.get(&sid)?;
+        if h.channel.path_separator() == '/' && !dir.starts_with('/') {
+            return Err(Error::InvalidInput(format!("路径无效：{dir}")));
+        }
         // 路径语法属于通路（远端恒 POSIX，本机随平台）：分隔符向通道要，基名是单段
         // 字面量，直接接在目录后面
         let sep = h.channel.path_separator();

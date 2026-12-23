@@ -851,25 +851,39 @@ async fn t22_multistream_isolation_and_mobile_credit_zero_silence() {
     // Bridge is still alive (ping succeeds) despite stream 5 staying at credit = 0!
     let _ = client.ping().await.unwrap();
 
-    // Now unmute stream 5 (simulate Android returning to foreground) and verify buffered output arrives!
-    let mut credit5 = 64 * 1024u64;
-    let sid5 = sessions[4].1;
-    let att5 = sessions[4].2.attachment_id;
-    client.send_credit(sid5, att5, credit5).unwrap();
-    let mut cursor5 = Cursor::ZERO;
-    let mut out5 = Vec::new();
-    collect_until_contains(
-        &mut sessions[4].4,
-        &client,
-        sid5,
-        att5,
-        "MUTED_BUFFERED_OK",
-        &mut credit5,
-        &mut cursor5,
-        &mut out5,
-        Duration::from_secs(5),
-    )
-    .await;
+    // Build a deterministic backlog larger than one pump batch, then unmute with
+    // one credit grant. No ACK, follow-up credit, PTY write or ping may be needed.
+    let (_, sid, att, lease, rx) = &mut sessions[4];
+    for cols in 90..125 {
+        assert!(
+            client
+                .resize(
+                    *sid,
+                    att.attachment_id,
+                    lease.control_epoch.value(),
+                    Geometry::new(cols, 24)
+                )
+                .await
+                .unwrap()
+                .changed
+        );
+    }
+    client
+        .send_credit(*sid, att.attachment_id, 64 * 1024)
+        .unwrap();
+    let mut output = Vec::new();
+    let mut resizes = 0;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while resizes < 35 || !String::from_utf8_lossy(&output).contains("MUTED_BUFFERED_OK") {
+            match rx.recv().await.unwrap() {
+                StreamEvent::ResizeEvent { .. } => resizes += 1,
+                StreamEvent::Data { payload, .. } => output.extend_from_slice(&payload.data),
+                _ => (),
+            }
+        }
+    })
+    .await
+    .expect("buffered stream stalled after one pump batch");
 
     daemon.shutdown().await;
 }

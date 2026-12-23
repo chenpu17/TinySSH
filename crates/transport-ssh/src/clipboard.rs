@@ -26,10 +26,22 @@ fn parent(path: &str) -> Result<&str> {
 }
 
 fn check_tmp(attrs: &FileAttributes) -> Result<()> {
-    // 多用户临时目录必须是 root 所有且带 sticky bit，拒绝最终分量为符号链接。
+    // 多用户临时目录必须是 root 所有且带 sticky bit，拒绝非目录或无粘滞位。
     if attrs.file_type().is_dir()
         && attrs.uid == Some(0)
         && attrs.permissions.is_some_and(|m| m & 0o1000 != 0)
+    {
+        Ok(())
+    } else {
+        Err(unsafe_path())
+    }
+}
+
+fn check_root_owned_dir(attrs: &FileAttributes) -> Result<()> {
+    // macOS `/tmp -> private/tmp` 的中间父目录 `/private` 必须是 root 所有且非组/全局可写。
+    if attrs.file_type().is_dir()
+        && attrs.uid == Some(0)
+        && attrs.permissions.is_some_and(|m| m & 0o0022 == 0)
     {
         Ok(())
     } else {
@@ -52,7 +64,29 @@ fn private_owner(attrs: &FileAttributes, dir: bool) -> Result<u32> {
 async fn open(channel: &SshChannel) -> Result<RawSftpSession> {
     let s = RawSftpSession::new(channel.sftp_stream().await?);
     sftp_step(s.init(), io).await?;
-    check_tmp(&sftp_step(s.lstat("/tmp"), io).await?.attrs)?;
+    let tmp = sftp_step(s.lstat("/tmp"), io).await?.attrs;
+    if tmp.file_type().is_symlink() {
+        // 兼容 macOS 远端主机：`/tmp` 是系统创建的符号链接指向 `private/tmp`。
+        // 仅放行 root 所有的 `/tmp` 软链指向 `private/tmp` 或 `/private/tmp`，
+        // 且同时核验 `/private` 为 root 所有不可写目录、`/private/tmp` 为 root + sticky 目录。
+        if tmp.uid != Some(0) {
+            return Err(unsafe_path());
+        }
+        let target = sftp_step(s.readlink("/tmp"), io)
+            .await?
+            .files
+            .into_iter()
+            .next()
+            .map(|f| f.filename)
+            .ok_or_else(unsafe_path)?;
+        if target != "private/tmp" && target != "/private/tmp" {
+            return Err(unsafe_path());
+        }
+        check_root_owned_dir(&sftp_step(s.lstat("/private"), io).await?.attrs)?;
+        check_tmp(&sftp_step(s.lstat("/private/tmp"), io).await?.attrs)?;
+    } else {
+        check_tmp(&tmp)?;
+    }
     Ok(s)
 }
 
@@ -221,5 +255,18 @@ mod tests {
         assert_eq!(private_owner(&a, false).unwrap(), 0);
         a.uid = None;
         assert!(private_owner(&a, false).is_err());
+
+        // macOS /private 父目录校验：仅允许 root 所有且非组/全局可写的真实目录
+        let mut p = FileAttributes::empty();
+        p.uid = Some(0);
+        p.permissions = Some(0o040755);
+        check_root_owned_dir(&p).unwrap();
+        p.permissions = Some(0o040775);
+        assert!(check_root_owned_dir(&p).is_err());
+        p.permissions = Some(0o040757);
+        assert!(check_root_owned_dir(&p).is_err());
+        p.uid = Some(501);
+        p.permissions = Some(0o040755);
+        assert!(check_root_owned_dir(&p).is_err());
     }
 }

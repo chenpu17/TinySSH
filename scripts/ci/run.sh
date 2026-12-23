@@ -35,9 +35,9 @@ cargo_full() {
     return 0
   fi
   local reruns
-  reruns=$(grep -oP '(?<=to rerun pass `)[^`]+' "$log" | sort -u)
+  reruns=$(sed -n 's/.*to rerun pass `\([^`]*\)`.*/\1/p' "$log" | sort -u)
   if [ -z "$reruns" ]; then
-    echo "   ✗ $label（编译错或非测试失败）"
+    echo "   ✗ ${label}（编译错或非测试失败）"
     tail -30 "$log"
     rm -f "$log"
     return 1
@@ -60,7 +60,7 @@ cargo_full() {
   done <<< "$reruns"
   rm -f "$log"
   if [ "$fail2" = "0" ]; then
-    echo "   ✓ $label（假红仲裁后全绿）"
+    echo "   ✓ ${label}（假红仲裁后全绿）"
     return 0
   fi
   return 1
@@ -75,7 +75,7 @@ run "cargo 单元测试（lib+bins）" cargo test --workspace -j 4 --lib --bins
 run "命令面/版本号哨兵" cargo test -p session-api -j 4 --tests
 # ts-rs PoC：Rust 类型改了但生成物没重跑时拦住（只在显式 feature 下编译 ts-rs）。
 run "契约生成物新鲜度" cargo test -p session-api --features ts --test wire_codegen
-(cd ui && run "tsc 类型检查" npx tsc --noEmit)
+run "tsc 类型检查" npm --prefix ui exec -- tsc --project ui/tsconfig.json --noEmit
 
 # ---- Android 16 KB 页对齐门（可选；默认不跑，避免拖慢本地门禁）----
 # TINYSSH_ANDROID_APK=1        → 扫默认产物（aarch64 debug .so + gen/android 下所有 APK）
@@ -95,7 +95,8 @@ if [ -n "${TINYSSH_ANDROID_APK:-}" ]; then
     android_targets+=("$TINYSSH_ANDROID_APK")
   fi
   if [ "${#android_targets[@]}" -eq 0 ]; then
-    echo "── [tier$TIER] Android 16 KB 门跳过（TINYSSH_ANDROID_APK 未匹配到产物）"
+    echo "── [tier$TIER] Android 16 KB 门失败（TINYSSH_ANDROID_APK 未匹配到产物）" >&2
+    FAIL=1
   else
     run "Android 16 KB 页对齐门" bash scripts/ci/check-android-16kb.sh "${android_targets[@]}"
   fi
@@ -115,20 +116,8 @@ echo "── [tier2] cargo 全量测试（无 docker 时 e2e 自动 skip）"
 cargo_full "cargo 全量（主档）" --workspace --exclude core-session || FAIL=1
 cargo_full "cargo 全量（core-session 档，test-threads=4）" -p core-session -- --test-threads=4 || FAIL=1
 
-if [ -z "${TINYSSH_UI_CHROME:-}" ] && [ -f "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" ]; then
-  export TINYSSH_UI_CHROME="C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
-fi
-if [ -n "${TINYSSH_UI_CHROME:-}" ]; then
-  # dev server：5183 已有实例（前轮遗留常驻）直接复用，否则拉起
-  if ! curl -s -o /dev/null --max-time 3 http://localhost:5183/; then
-    echo "── [tier2] 拉起 dev server（5183）"
-    (cd ui && npm run dev > /tmp/tinyssh-dev.log 2>&1 &)
-    sleep 5
-  fi
-  (cd ui && run "UI specs 全量" env TINYSSH_UI_CHROME="$TINYSSH_UI_CHROME" npm test)
-else
-  echo "── [tier2] UI specs 跳过（未设 TINYSSH_UI_CHROME）"
-fi
+# 在当前 shell 汇总失败状态，独占临时端口，避免复用其他工作区的 Vite。
+run "UI specs 全量" env -u TINYSSH_UI_SHARD npm --prefix ui run test:isolated
 
 if [ "$TIER" = "2" ]; then
   echo
@@ -138,13 +127,15 @@ fi
 
 # ---- tier3 e2e 门（发布前）----
 if docker ps > /dev/null 2>&1; then
-  bash scripts/dev-sshd.sh || true
+  bash scripts/dev-sshd.sh || exit 1
+  export TINYSSH_E2E_SSHD=1
   echo "── [tier3] cargo 全量含 docker sshd e2e"
   # e2e 用例走 env 门（TINYSSH_E2E_SSHD 早退），非 #[ignore]——设 env 即自然纳入
   cargo_full "cargo 全量含 docker sshd e2e（主档）" --workspace --exclude core-session || FAIL=1
   cargo_full "cargo 全量含 docker sshd e2e（core-session 档）" -p core-session -- --test-threads=4 || FAIL=1
 else
-  echo "── [tier3] docker 不可用，e2e 段跳过（core_local 余 2 例需 sshd 容器）"
+  echo "── [tier3] docker 不可用，未能执行 sshd e2e" >&2
+  FAIL=1
 fi
 
 echo

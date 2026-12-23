@@ -36,7 +36,11 @@ export function safeProjectPath(path: string) {
 }
 
 export function projectCommand(action: ProjectAction) {
-  return { shell: "", codex: "codex", claude: "claude", agy: "agy",
+  if (typeof action === "object") {
+    const id = action?.agy_conversation;
+    return typeof id === "string" && /^[a-zA-Z0-9][\w-]{0,127}$/.test(id) ? "agy --conversation " + id : undefined;
+  }
+  return { agy_history:"agy conversations list --sort age --limit 20", agy_hub:"agy --hub --hub-port 4400", shell: "", codex: "codex", claude: "claude", agy: "agy",
     codex_resume: "codex resume", claude_resume: "claude --resume",
     codex_status: "codex", claude_status: "claude",
     codex_resume_status: "codex resume", claude_resume_status: "claude --resume" }[action];

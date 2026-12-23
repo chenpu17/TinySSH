@@ -58,7 +58,7 @@ fn rows(db: &Connection, table: &str, cols: &str) -> Result<Vec<Row>> {
     Ok(out)
 }
 pub(super) fn rewrap(row: &mut Row, from: &[u8; 32], to: &[u8; 32]) -> Result<()> {
-    let bytes = decrypt(from, field(row, 5)?)?;
+    let bytes = decrypt(from, field(row, 0)?, field(row, 5)?)?;
     // 旧版导入的 RSA/ECDSA 有可能被标成 ed25519。仅修正归档或待导入副本。
     if field(row, 2)? != "password" {
         use russh::keys::PublicKeyBase64;
@@ -79,7 +79,7 @@ pub(super) fn rewrap(row: &mut Row, from: &[u8; 32], to: &[u8; 32]) -> Result<()
         row[2] = identity_kind_name(&identity_kind(key.algorithm())?).into();
     }
     row[5] = base64::engine::general_purpose::STANDARD
-        .encode(seal(to, &bytes))
+        .encode(seal_identity(to, field(row, 0)?, &bytes))
         .into();
     Ok(())
 }
@@ -130,24 +130,22 @@ impl Vault {
             return Err(Error::InvalidInput("备份格式无效".into()));
         }
         let key = argon2_derive_with_salt(pass, &buf[8..24]);
-        let plain = Zeroizing::new(
-            open_seal(&key, &buf[24..])
-                .map_err(|_| Error::InvalidInput("口令错误或文件已损坏".into()))?,
-        );
+        let plain = open_seal(&key, &buf[24..])
+            .map_err(|_| Error::InvalidInput("口令错误或文件已损坏".into()))?;
         let mut archive: Archive = serde_json::from_slice(&plain).map_err(|_| conflict())?;
         let mut db = self.conn.lock().unwrap();
         let tx = db.transaction().map_err(db_err)?;
         // 与现有库密钥不一致时禁止继续，防止同一库混用设备密钥。
-        if let Some(blob) = tx
+        if let Some((iid, blob)) = tx
             .query_row(
-                "SELECT secret_blob FROM identities WHERE deleted_at IS NULL LIMIT 1",
+                "SELECT id,secret_blob FROM identities WHERE deleted_at IS NULL LIMIT 1",
                 [],
-                |row| row.get::<_, String>(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()
             .map_err(db_err)?
         {
-            decrypt(&self.master, &blob)?;
+            decrypt(&self.master, &iid, &blob)?;
         }
         let mut plan = Preview::default();
         let mut available = std::collections::BTreeMap::new();

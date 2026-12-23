@@ -622,6 +622,87 @@ chmod +x "$d/codex" && echo "$d""#,
                 "[agent] protected input, working, detached waiting, reattached, done, cleared"
             );
         }
+        let onboarding = m.probe_persistent_platform(&direct_sid).await.unwrap();
+        assert!(
+            onboarding.supported && onboarding.installed && onboarding.installed_version.is_none()
+        );
+        let host = m
+            .list_hosts(&human())
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|h| h.id == host_id)
+            .unwrap();
+        let project = || core_session::ProjectLaunch {
+            path: "/tmp".into(),
+            action: core_session::ProjectAction::Shell,
+            route: vec![JumpIdentity {
+                id: host.id.clone(),
+                address: host.address.clone(),
+                username: host.username.clone(),
+                port: host.port,
+                auth_type: host.auth_type,
+                identity_id: host.identity_id.clone(),
+                jump_host_id: None,
+                fingerprint: host.fingerprint.clone(),
+            }],
+        };
+        let (work, report) = m
+            .open_persistent_session(&human(), &host_id, None, Some("workspace"))
+            .await
+            .unwrap();
+        let (split, second) = m
+            .open_persistent_session(&human(), &host_id, None, Some("split"))
+            .await
+            .unwrap();
+        for (sid, dir) in [
+            (&work, None),
+            (&split, None),
+            (&work, Some("/tmp")),
+            (&split, Some("/tmp")),
+        ] {
+            tokio::time::timeout(Duration::from_secs(6), async {
+                loop {
+                    let cap = m.shell_capability(&human(), sid.clone()).await.unwrap();
+                    if cap.prompt_ready
+                        && m.session_cwd(&human(), sid.clone())
+                            .await
+                            .unwrap()
+                            .as_deref()
+                            .is_some_and(|p| dir.is_none() || dir == Some(p))
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("persistent workspace prompt");
+            if sid == &split && dir.is_none() {
+                m.launch_workspace_project(&work, project()).await.unwrap();
+                assert!(m.launch_workspace_project(&work, project()).await.is_err());
+            } else if sid == &work && dir.is_some() {
+                m.enter_workspace_dir(&work, &split, "/tmp").await.unwrap();
+            }
+        }
+        m.close_session(&human(), work).await.unwrap();
+        let (again, _) = m
+            .open_persistent_session(
+                &human(),
+                &host_id,
+                Some((&report.session_id, &report.session_epoch)),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(m.launch_workspace_project(&again, project()).await.is_err());
+        for (sid, r) in [(again, report), (split, second)] {
+            m.confirmed_termination(&sid, &r.session_id, &r.session_epoch, false)
+                .await
+                .unwrap();
+            m.close_session(&human(), sid).await.unwrap();
+        }
+        eprintln!("[workspace] persistent project, split directory, reattach guard OK");
         // 用真实前台进程模拟交互式工具。开关和接回均不能替换它的 PID 或内存。
         let (mut live, report) = m
             .open_persistent_session(&human(), &host_id, None, Some("retention"))
@@ -739,6 +820,15 @@ chmod +x "$d/codex" && echo "$d""#,
                 &format!("printf original > {txt}; chmod 640 {txt}"),
             )
             .await;
+            assert_eq!(m.preview_file(sid, &txt).await.unwrap(), b"original");
+            assert!(m.preview_file(sid, "/tmp/../etc/hosts").await.is_err());
+            let png = format!("{txt}.png");
+            exec_fresh_str(&m, &direct_sid, &format!("printf '\\211PNG\\r\\n\\032\\n' > {png}; dd if=/dev/zero bs=1024 count=1025 >> {png} 2>/dev/null")).await;
+            let bytes = m.preview_file(sid, &png).await.unwrap();
+            assert_eq!(bytes.len(), 1025 * 1024 + 8);
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            exec_fresh_str(&m, &direct_sid, &format!("rm {png}")).await;
+            eprintln!("[preview] text and binary read OK on {sid}");
             let first = m.remote_text(sid, &txt, None).await.unwrap();
             assert_eq!(first.text, "original");
             assert!(first.editable);
@@ -782,6 +872,7 @@ chmod +x "$d/codex" && echo "$d""#,
             );
             eprintln!("SFTP text edit and conflict OK");
             let path = m.upload_clipboard_png(sid, TEST_PNG).await.unwrap();
+            assert_eq!(m.preview_file(sid, &path).await.unwrap(), TEST_PNG);
             assert!(m.remote_text(sid, &path, None).await.is_err());
             assert!(m.remove_clipboard_png(&sid2, &path).await.is_err());
             let meta = exec_fresh_str(&m, &direct_sid, &format!("stat -c '%a %s' {path}")).await;
@@ -851,6 +942,29 @@ chmod +x "$d/codex" && echo "$d""#,
         if weak {
             cancel_and_retry(&m, &direct_sid).await;
         }
+    }
+
+    // 同一条无输出指令分别经过 SSH 注入和持久助手的 Bash 集成，不能泄露 PS0 标记。
+    for sid in [&direct_sid, &sid1] {
+        let cmd = "cd /tmp";
+        m.send_keys(&human(), sid.clone(), &format!("{cmd}\r"))
+            .await
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let blocks = m.read_blocks(&human(), sid.clone(), 1).await.unwrap();
+            if let Some(b) = blocks
+                .last()
+                .filter(|b| b.command == cmd && b.exit_code == Some(0))
+            {
+                assert_eq!(b.output, "");
+                assert!(b.output_ansi.is_none());
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing cd block: {blocks:?}");
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        eprintln!("[stream] cd has no output on {sid}");
     }
 
     // Wait for non-invasive OSC 133 shell prompt ready in sid1
@@ -1478,6 +1592,7 @@ async fn g2_live_maxsessions_multiplex_and_real_tui_vim_htop() {
     // 只绑定测试进程所在机器的回环地址，不向主机发送流量。
     let mut changed = mgr.subscribe_forwards();
     let mut start = Vec::new();
+    let preview_http = env_req("TINYSSH_CONTAINER_PREVIEW_HTTP").as_deref() == Some("1");
     for owner in [&vim_sid, &other] {
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -1492,7 +1607,7 @@ async fn g2_live_maxsessions_multiplex_and_real_tui_vim_htop() {
                     listen_addr: "127.0.0.1".into(),
                     listen_port: port,
                     target_host: "127.0.0.1".into(),
-                    target_port: 22,
+                    target_port: if preview_http { 5173 } else { 22 },
                 },
             )
             .await
@@ -1526,6 +1641,24 @@ async fn g2_live_maxsessions_multiplex_and_real_tui_vim_htop() {
         let forwards = mgr.list_forwards(&human(), owner.clone()).await.unwrap();
         assert_eq!(forwards.len(), 1);
         assert_eq!(forwards[0].id, start[idx].0);
+        if preview_http {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", start[idx].1))
+                    .await
+                    .unwrap();
+                stream
+                    .write_all(b"GET /result.txt?q=2 HTTP/1.0\r\nHost: localhost\r\n\r\n")
+                    .await
+                    .unwrap();
+                let mut response = String::new();
+                stream.read_to_string(&mut response).await.unwrap();
+                assert!(response.contains("200 OK") && response.contains("TINYSSH_PREVIEW_OK"));
+                eprintln!("[preview] HTTP over forwarded loopback OK");
+            })
+            .await
+            .unwrap();
+        }
     }
     assert_eq!(mgr.ssh_pool.len(), 1);
     tokio::time::sleep(Duration::from_millis(500)).await;

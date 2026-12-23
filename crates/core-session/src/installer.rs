@@ -217,7 +217,7 @@ async fn download_capped(
     max_bytes: u64,
     label: &str,
 ) -> Result<Vec<u8>> {
-    let resp = client
+    let mut resp = client
         .get(url)
         .send()
         .await
@@ -235,17 +235,20 @@ async fn download_capped(
             )));
         }
     }
-    let bytes = resp
-        .bytes()
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| Error::Io(format!("读取远端助手 {label} 响应失败: {e}")))?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(Error::InvalidInput(format!(
-            "远端助手 {label} 体积 {} B 超过安全上限 {max_bytes} B",
-            bytes.len()
-        )));
+        .map_err(|e| Error::Io(format!("读取远端助手 {label} 响应失败: {e}")))?
+    {
+        if bytes.len().saturating_add(chunk.len()) as u64 > max_bytes {
+            return Err(Error::InvalidInput(format!(
+                "远端助手 {label} 超过安全上限 {max_bytes} B"
+            )));
+        }
+        bytes.extend_from_slice(&chunk);
     }
-    Ok(bytes.to_vec())
+    Ok(bytes)
 }
 
 fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
@@ -340,6 +343,12 @@ pub struct RemoteDaemonInstallReport {
     pub size_bytes: u64,
 }
 
+// 首次提示只检查平台与可执行文件是否存在，不运行远端助手。
+const PLATFORM_CMD: &str = concat!(
+    "printf 'OS=%s\nARCH=%s\nUID=%s\nHOME=%s\n' ",
+    "\"$(uname -s)\" \"$(uname -m)\" \"$(id -u)\" \"$HOME\"; ",
+    "if [ -x \"$HOME/.tinyssh/sessiond/current/tinyssh-sessiond\" ]; then echo INSTALLED=1; fi"
+);
 const PROBE_CMD: &str = concat!(
     "printf 'OS=%s\\nARCH=%s\\nUID=%s\\nHOME=%s\\n' ",
     "\"$(uname -s 2>/dev/null || echo unknown)\" ",
@@ -410,6 +419,13 @@ pub async fn daemon_usage(channel: &dyn ChannelHandle) -> Result<Option<DaemonUs
 
 /// Probe remote OS, architecture, `$HOME`, and whether `tinyssh-sessiond` is already installed.
 pub async fn probe_remote_daemon(channel: &dyn ChannelHandle) -> Result<RemoteDaemonProbe> {
+    probe_daemon_environment(channel, false).await
+}
+
+pub(crate) async fn probe_daemon_environment(
+    channel: &dyn ChannelHandle,
+    platform_only: bool,
+) -> Result<RemoteDaemonProbe> {
     let cancel = CancellationToken::new();
     let opts = ExecOpts {
         mode: session_api::ExecMode::Fresh,
@@ -419,7 +435,11 @@ pub async fn probe_remote_daemon(channel: &dyn ChannelHandle) -> Result<RemoteDa
     };
     let out = channel
         .exec_fresh(
-            PROBE_CMD,
+            if platform_only {
+                PLATFORM_CMD
+            } else {
+                PROBE_CMD
+            },
             &opts,
             Instant::now() + Duration::from_secs(10),
             &cancel,

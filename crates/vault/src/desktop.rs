@@ -63,13 +63,11 @@ fn conflict() -> Error {
     Error::Storage("无法验证主机或凭据，已取消本次同步".into())
 }
 
-fn decrypt(key: &[u8; 32], encoded: &str) -> Result<Zeroizing<Vec<u8>>> {
+fn decrypt(key: &[u8; 32], id: &str, encoded: &str) -> Result<Zeroizing<Vec<u8>>> {
     let blob = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .map_err(|_| conflict())?;
-    Ok(Zeroizing::new(
-        open_seal(key, &blob).map_err(|_| conflict())?,
-    ))
+    open_identity(key, id, &blob).map_err(|_| conflict())
 }
 
 fn field(row: &[serde_json::Value], i: usize) -> Result<&str> {
@@ -132,7 +130,7 @@ impl Vault {
         let version: u32 = source
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(db_err)?;
-        if version != SCHEMA_VERSION {
+        if !(9..=SCHEMA_VERSION).contains(&version) {
             return Err(conflict());
         }
         // 空库可能还没有口令盐。不要在只读连接上尝试初始化。
@@ -152,16 +150,16 @@ impl Vault {
         let mut beta = self.conn.lock().unwrap();
         let tx = beta.transaction().map_err(db_err)?;
         // 口令覆盖有误时，不向已有 Beta 库写入由另一把主密钥加密的记录。
-        if let Some(blob) = tx
+        if let Some((iid, blob)) = tx
             .query_row(
-                "SELECT secret_blob FROM identities WHERE deleted_at IS NULL LIMIT 1",
+                "SELECT id,secret_blob FROM identities WHERE deleted_at IS NULL LIMIT 1",
                 [],
-                |row| row.get::<_, String>(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()
             .map_err(db_err)?
         {
-            decrypt(&self.master, &blob)?;
+            decrypt(&self.master, &iid, &blob)?;
         }
         tx.execute_batch("PRAGMA defer_foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS beta_import (
@@ -212,7 +210,7 @@ impl Vault {
                     if *local_hash == digest(l) && *src_hash == digest(&json) => {}
                 (None, None) => {
                     let password = field(&row, 2)? == "password";
-                    let plain = match decrypt(&key, field(&row, 5)?) {
+                    let plain = match decrypt(&key, &id, field(&row, 5)?) {
                         Ok(plain) => plain,
                         Err(_) if password => {
                             unreadable.insert(id);
@@ -224,7 +222,7 @@ impl Vault {
                         passwords.push(id.clone());
                     }
                     row[5] = base64::engine::general_purpose::STANDARD
-                        .encode(seal(&self.master, &plain))
+                        .encode(seal_identity(&self.master, &id, &plain))
                         .into();
                     let encoded = serde_json::to_string(&row).map_err(|_| conflict())?;
                     write_row(&tx, "identities", IDENTITY, &encoded)?;

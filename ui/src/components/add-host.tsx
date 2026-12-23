@@ -31,7 +31,7 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
   const [port, setPort] = useState(editHost ? String(editHost.port) : String(prefill?.port ?? 22));
   const [username, setUsername] = useState(editHost?.username ?? (prefill && !prefill.user_specified ? "" : prefill?.username ?? ""));
   const [authMode, setAuthMode] = useState<"password" | "key" | "agent">(
-    editHost ? "password" : prefill ? (prefill.has_identity ? "key" : "agent") : "password");
+    editHost ? (editHost.auth_type === "Key" ? "key" : editHost.auth_type === "Agent" ? "agent" : "password") : prefill ? (prefill.has_identity ? "key" : "agent") : "password");
   const [charset, setCharset] = useState<"utf-8" | "gbk">(editHost?.charset ?? "utf-8");
   const [tagsInput, setTagsInput] = useState((editHost?.tags ?? (prefill ? ["ssh-config"] : [])).join(","));
   // ProxyJump：跳板机（可选）——引用既有主机条目（复用其凭据/TOFU/编辑/审计，
@@ -43,6 +43,10 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
   // attach-or-create 惯用法）。通用原语而非 tmux 专属开关；本机条目无此概念。
   const [integration, setIntegration] = useState(editHost?.shell_integration === true);
   const [startupCmd, setStartupCmd] = useState<string>(editHost?.startup_command ?? "");
+  const sameEndpoint = (h: Host) =>
+    normalizeHostAddress(h.address).toLowerCase() === normalizeHostAddress(address).toLowerCase()
+    && h.port === parsePort(port) && h.username === username.trim() && (h.jump_host_id ?? "") === jumpId;
+  const canKeepPassword = editHost?.auth_type === "Password" && !!editHost.identity_id && sameEndpoint(editHost);
   const [password, setPassword] = useState("");
   const [pem, setPem] = useState("");
   const [passphrase, setPassphrase] = useState("");
@@ -50,7 +54,7 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
   // 出示指纹给用户核对，保存时只引用 identity_id——明文与私钥都不随表单走
   const [identity, setIdentity] = useState<IdentityMeta | null>(null);
   // R21（§265「认证支持已有密钥」）：绑定凭据库里已有的（含取消表单后未绑定的）凭据
-  const [pickedIdentity, setPickedIdentity] = useState<string>("");
+  const [pickedIdentity, setPickedIdentity] = useState<string>(editHost?.auth_type === "Key" ? editHost.identity_id ?? "" : "");
   const [knownIdentities, setKnownIdentities] = useState<IdentityMeta[]>([]);
   const [busy, setBusy] = useState(false);
   // 保存专用在途标记（busy 同时覆盖生成/导入密钥）：只有 upsert 已发出时
@@ -181,24 +185,21 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
       portRef.current?.focus();
       return;
     }
-    // 重名/重址防呆（审查二轮 UX2-2）：此前重复提交静默成功，主机栏出现两张
-    // 一模一样的卡无从分辨。名称撞车一律拦；同地址+端口撞车（多账号录重）提示
-    // 直接用既有条目。编辑排除自身。
+    // 同一地址可经不同跳板访问，也可用不同账号登录。
     const nameDup = nameVal !== editHost?.name && (hosts ?? []).find((h) => h.id !== editHost?.id && h.name === nameVal);
     if (nameDup) {
       setFormErr(t("已存在同名主机「{0}」——请换一个名称，或删除旧条目后再建", nameDup.name), "name");
       nameRef.current?.focus();
       return;
     }
-    // 已导入的同址多账号可以独立修改集成开关；只在新建或改址时检查地址重复。
-    const addressChanged = !editHost || editHost.address !== normalizeHostAddress(address) || editHost.port !== p;
-    const addrDup = addressChanged && (hosts ?? []).find((h) => h.id !== editHost?.id && h.address === normalizeHostAddress(address) && h.port === p);
+    const addrDup = (!editHost || !sameEndpoint(editHost)) && (hosts ?? []).find(h =>
+      h.id !== editHost?.id && sameEndpoint(h));
     if (addrDup) {
-      setFormErr(t("同一地址和端口已有主机「{0}」——如需同一台机器请直接使用该条目", addrDup.name), "address");
+      setFormErr(t("主机「{0}」已使用相同的地址、端口、用户名和跳板机", addrDup.name), "address");
       addressRef.current?.focus();
       return;
     }
-    if (editHost?.auth_type === "Password" && !editHost.identity_id && !password) {
+    if (authMode === "password" && !canKeepPassword && !password) {
       setFormErr(t("请输入密码"), "password");
       passwordRef.current?.focus();
       return;
@@ -207,15 +208,11 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
     setSaving(true);
     try {
       let auth: AuthDraft;
-      if (editing) {
-        // 编辑默认不回传凭据（UI 不持明文）：Keep 语义保持现有认证与密钥/密码；
-        // 密码主机填写了新密码 = 更换凭据（vault 侧新建加密 identity 替换——
-        // 主密钥不匹配/换密码场景的唯一入口，用户走查实锤需求）
-        auth = password ? { Password: { password } } : "Keep";
+      if ((authMode === "password" && !password && canKeepPassword) ||
+          (authMode === "key" && pickedIdentity && editHost?.auth_type === "Key" && pickedIdentity === editHost.identity_id) ||
+          (authMode === "agent" && editHost?.auth_type === "Agent")) {
+        auth = "Keep";
       } else if (authMode === "password") {
-        // 缺密码也聚焦密码框（找茬五轮 D-3）：同表单其余缺项分支都送焦点，唯独
-        // 这支错误文案指着密码、焦点留原地——「报错即聚焦」契约一手有一手没有
-        if (!password) { setFormErr(t("请输入密码"), "password"); passwordRef.current?.focus(); setSaving(false); setBusy(false); return; }
         auth = { Password: { password } };
       } else if (authMode === "agent") {
         auth = "Agent";
@@ -249,8 +246,6 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
       setBusy(false);
     }
   };
-
-  const authLabel = editHost?.auth_type === "Key" ? t("密钥") : editHost?.auth_type === "Agent" ? "SSH Agent" : t("密码");
 
   return (
     <div className="card add-host">
@@ -293,7 +288,7 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
         </div>
         <div className="ah-field" style={{ flex: 1 }}>
           <label htmlFor="ah-auth-mode">{t("认证方式")}</label>
-          <select id="ah-auth-mode" value={authMode} disabled={editing} onChange={(e) => { setFormErr(null); setAuthMode(e.target.value as "password" | "key" | "agent"); }}>
+          <select id="ah-auth-mode" value={authMode} onChange={(e) => { setFormErr(null); setAuthMode(e.target.value as "password" | "key" | "agent"); }}>
             <option value="password">{t("密码登录")}</option>
             <option value="key">{t("私钥登录")}</option>
             <option value="agent">SSH Agent</option>
@@ -304,19 +299,18 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
           字段顺序 = 填写动线：连接信息 → 认证凭据 → 编码/标签等次要项 */}
       {editing ? (
         <>
-          {editHost?.auth_type === "Password" ? (
+          {authMode === "password" && editHost.auth_type === "Password" && (
             <>
               <div className="ah-field" style={{ marginTop: 6 }}>
-                <label htmlFor="ah-password-new">{editHost.identity_id ? t("更换密码（留空保持不变）") : t("待补密码")}</label>
+                <label htmlFor="ah-password-new">{canKeepPassword ? t("更换密码（留空保持不变）") : t("待补密码")}</label>
                 <SecretInput id="ah-password-new" ref={passwordRef} placeholder={t("输入新密码即更换（用当前主密钥重新加密）")} value={password}
                   onChange={(e) => { setPassword(e.target.value); clearErrFor("password"); }}
                   onKeyDown={enterKey(() => submit())} {...errA11y("password")} />
               </div>
-              <div className="dim" style={{ marginTop: 4 }}>{editHost.identity_id
-                ? t("密码留空保持不变。") : t("原密码无法解密，请重新输入。新密码仅保存在 Beta 中。")}</div>
+              <div className="dim" style={{ marginTop: 4 }}>{canKeepPassword
+                ? t("密码留空保持不变。") : editHost.identity_id ? t("连接目标已变更，请重新输入密码。")
+                : t("原密码无法解密，请重新输入。新密码仅保存在 Beta 中。")}</div>
             </>
-          ) : (
-            <div className="dim" style={{ marginTop: 6 }}>{t("认证凭据保持不变（{0}）。如需更换凭据，删除该主机后重新添加。", authLabel)}</div>
           )}
           {/* T34：信任可查证——编辑主机时出示 TOFU 信任状态与指纹原文 */}
           {editHost?.fingerprint ? (
@@ -328,7 +322,8 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
             <div className="dim" style={{ marginTop: 4 }}>{t("主机指纹尚未建立——首次连接时会出示并要求确认。")}</div>
           )}
         </>
-      ) : authMode === "password" ? (
+      ) : null}
+      {authMode === "password" ? editHost?.auth_type === "Password" ? null : (
         <div className="ah-field" style={{ marginTop: 6 }}>
           <label htmlFor="ah-password">{t("密码")}</label>
           <SecretInput id="ah-password" ref={passwordRef} placeholder={t("密码")} value={password}
@@ -340,12 +335,14 @@ export function AddHostForm({ onSaved, editHost, prefill, onCancel, hosts, onSav
       ) : (
         <>
           {/* R21（§265 已有密钥）：绑定凭据库既有凭据——取消表单后未绑定的凭据在此回收 */}
-          {knownIdentities.length > 0 && !identity && (
+          {(knownIdentities.length > 0 || !!pickedIdentity) && !identity && (
             <div className="ah-field" style={{ marginTop: 6 }}>
               <label htmlFor="ah-identity-pick">{t("已有密钥（凭据库）")}</label>
               <select id="ah-identity-pick" value={pickedIdentity}
                 onChange={(e) => { setFormErr(null); setPickedIdentity(e.target.value); }}>
                 <option value="">{t("新密钥（下方生成 / 导入）")}</option>
+                {pickedIdentity && !knownIdentities.some(k => k.id === pickedIdentity) &&
+                  <option value={pickedIdentity}>{t("当前密钥")} · {pickedIdentity}</option>}
                 {knownIdentities.map((k) => (
                   <option key={k.id} value={k.id}>{k.label} · {k.fingerprint.slice(0, 19)}…</option>
                 ))}

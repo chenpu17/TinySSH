@@ -591,18 +591,27 @@ button.tab-scroll:not(:disabled):hover { background: var(--panel2); color: var(-
   position: relative;
 }
 .tab:not(.tab-active):hover { background: var(--quiet-hover); color: var(--text); }
-.tab-active {
-  background: var(--surface-raised);
-  border-color: var(--border);
+/* 选中线只跟随当前标签。分屏由窗格数标识，连接状态和提醒沿用各自的颜色。
+   不占标签宽度，也不覆盖拖动落点的左右阴影。 */
+.tab.tab-active {
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
   color: var(--text);
   box-shadow: var(--shadow-raised);
 }
-/* 分屏成员标记：文字提亮 + 药丸底缘内侧 2px accent 短线（::after 定位，不动
-   box-shadow——激活态阴影与拖拽指示都住 box-shadow，不能互抢） */
-.tab-pane { color: var(--text); }
-.tab-pane::after {
-  content: ""; position: absolute; left: 9px; right: 9px; bottom: 2px; height: 2px;
-  border-radius: 1px; background: color-mix(in srgb, var(--accent) 55%, transparent);
+.tab-active::after {
+  content: "";
+  position: absolute;
+  inset-inline: 9px;
+  bottom: -1px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent-text);
+  pointer-events: none;
+}
+@media (forced-colors: active) {
+  .tab.tab-active { border-color: Highlight; }
+  .tab-active::after { forced-color-adjust: none; background: Highlight; }
 }
 .tab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); flex: none; position: relative; color: var(--dim); }
 /* 过渡只挂在已连接点上：闲置态（下方 .tab-idle，仍带 .ok）的实心↔空心靠它渐变；
@@ -816,8 +825,7 @@ body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; }
    主行动钮（添加主机/快速连接）且常规矮窗不用滚。≥700px 高维持原留白 */
 @media (max-height: 700px) {
   .welcome-box { padding: 20px 28px; }
-  .welcome-mark { width: 48px; height: 48px; border-radius: 14px; margin-bottom: 10px; }
-  .welcome-title { margin-bottom: 12px; }
+  .welcome-mark { width: 36px; height: 36px; border-radius: 9px; }
   .welcome-actions { margin-bottom: 8px; }
   /* 矮窗首屏优先保住四个主行动钮：底部状态句与标签条/按钮信息重复，且在 125%
      字号的最小窗口里只剩半行露在裁切线上（看起来像渲染坏了），矮窗直接收起 */

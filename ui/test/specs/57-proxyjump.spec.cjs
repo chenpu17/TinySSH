@@ -147,16 +147,15 @@ module.exports = {
       return sel.options[sel.selectedIndex]?.textContent ?? "";
     });
     ck.check("编辑表单跳板下拉回显 staging-1", picked.includes("staging-1"), picked);
-    await page.evaluate(() => {
-      const sel = document.querySelector('[data-testid="jump-select"]');
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value").set;
-      setter.call(sel, "");
-      sel.dispatchEvent(new Event("change", { bubbles: true }));
-      const b = [...document.querySelectorAll('[data-testid="add-host-dialog"] button')]
-        .find((x) => x.textContent.includes("保存修改"));
-      b.click();
-    });
-    await page.waitForTimeout(600);
+    await page.getByTestId("jump-select").selectOption("");
+    const save = page.getByRole("button", {name:"保存修改", exact:true});
+    await save.click();
+    await page.locator("#ah-error").waitFor({timeout:3000});
+    ck.check("变更跳板不能沿用原密码", (await page.locator("#ah-error").innerText()).includes("请输入密码")
+      && (await hostCard("jump-target"))?.jumpBadge === true);
+    await page.locator("#ah-password-new").fill("fixture-password");
+    await save.click();
+    await page.getByTestId("add-host-dialog").waitFor({state:"hidden",timeout:5000});
     ck.check("清除跳板保存后 jump-target 徽章消失", (await hostCard("jump-target"))?.jumpBadge === false);
     // staging-1 现在无引用者 → 删除走通
     await hostMenuClick("staging-1", "删除主机");

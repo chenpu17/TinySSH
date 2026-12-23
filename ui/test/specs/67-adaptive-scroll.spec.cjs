@@ -288,5 +288,134 @@ module.exports = {
     ck.eq("真实 xterm：慢速滚动仍逐条立即发出（1:1）",
       JSON.stringify(real.slow), JSON.stringify([1, 2, 3]));
     ck.eq("真实 xterm：新版 MouseService 已安装节流补丁", real.modernPatched, true);
+
+    // KI-183：同步输出刚挤掉旧行、画布尚未重绘时收到滚轮。用首行编号判断
+    // 实际内容位移，不能直接比较 viewportY（满缓冲每裁一行都会减一）。
+    const trim = await page.evaluate(async () => {
+      const term = [...window.__t_terms.values()].find(t => t.element?.clientHeight);
+      const screen = term.element.querySelector(".xterm-screen");
+      const write = s => new Promise(done => term.write(s, done));
+      const frame = () => new Promise(done => requestAnimationFrame(done));
+      const row = n => "row-" + n + "\r\n";
+      const output = n => "\x1b[?2026h" + row(n) + "\x1b[?2026l";
+      const b = term.buffer.normal;
+      const top = () => Number(b.getLine(b.viewportY).translateToString(true).slice(4));
+      const events = [];
+      const sub = term.onData(d => events.push(d));
+      const run = async (live, deltaY) => {
+        term.reset();
+        term.clear();
+        term.options.scrollback = 160;
+        term.options.smoothScrollDuration = 0;
+        await write(Array.from({length: term.rows + 180}, (_, i) => row(i)).join(""));
+        await frame();
+        term.scrollLines(-70);
+        await frame();
+        const start = top();
+        let prev = start, reversed = 0;
+        for (let i = 0; i < 24; i++) {
+          if (live) await write(output(term.rows + 180 + i));
+          // Chromium 合成事件的旧属性和物理滚轮符号相反。xterm 优先读取旧属性。
+          const event = new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true });
+          Object.defineProperty(event, "wheelDeltaY", { value: -deltaY });
+          screen.dispatchEvent(event);
+          await frame();
+          const next = top();
+          if ((next - prev) * deltaY < 0) reversed++;
+          prev = next;
+        }
+        return { moved: prev - start, reversed };
+      };
+      const up = await run(false, -3);
+      const upLive = await run(true, -3);
+      const down = await run(false, 3);
+      const downLive = await run(true, 3);
+      term.scrollToBottom();
+      await write(output(999));
+      await frame();
+      sub.dispose();
+      return { up, upLive, down, downLive, bottom: b.baseY === b.viewportY, data: events.join("") };
+    });
+    ck.check("小幅滚轮基线确实移动", trim.up.moved < 0 && trim.down.moved > 0, JSON.stringify(trim));
+    ck.eq("满回滚同步输出时向上不反跳", trim.upLive.reversed, 0);
+    ck.eq("满回滚同步输出时向上保留不足一行的滚动量", trim.upLive.moved, trim.up.moved);
+    ck.eq("满回滚同步输出时向下不多滑", trim.downLive.moved, trim.down.moved);
+    ck.eq("回到底部后仍跟随新输出", trim.bottom, true);
+    ck.eq("普通屏滚动不发终端输入", trim.data, "");
+
+    // KI-184：静止时连续慢滑。只数 viewportY 会漏掉行内移动，按文字的实际位置测。
+    const pixel = await page.evaluate(async () => {
+      const term = [...window.__t_terms.values()].find(t => t.element?.clientHeight);
+      const screen = term.element.querySelector(".xterm-screen");
+      const { isMacPlatform } = await import("/src/actions.ts");
+      if (!isMacPlatform()) {
+        const { installMacPixelScroll } = await import("/src/terminal/scrollback.ts");
+        installMacPixelScroll(term);
+      }
+      const frame = () => new Promise(done => requestAnimationFrame(done));
+      const waitIdle = () => new Promise(done => setTimeout(done, 320));
+      const write = s => new Promise(done => term.write(s, done));
+      const h = term._core._renderService.dimensions.css.cell.height;
+      const b = term.buffer.active;
+      const pos = () => screen.getBoundingClientRect().top - b.viewportY * h;
+      const fire = deltaY => {
+        const event = new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true });
+        Object.defineProperty(event, "wheelDeltaY", { value: -3 * deltaY }); // Mac WKWebView 精确滚动
+        screen.dispatchEvent(event);
+      };
+      await waitIdle();
+      const initial = pos();
+      const top = screen.getBoundingClientRect().top;
+      const packets = [];
+      const sub = term.onData(d => packets.push(d));
+      let moved = 0, previous = initial;
+      for (let i = 0; i < 32; i++) {
+        const sign = i < 16 ? -1 : 1;
+        fire(sign * 3);
+        const immediate = pos();
+        await frame();
+        const next = pos();
+        if (Math.abs(immediate - previous + sign * 6) <= 1 && next === immediate) moved++;
+        previous = next;
+      }
+      const bottom = pos() === initial && b.viewportY === b.baseY;
+      fire(-4);
+      const whole = pos() - initial;
+      fire(4);
+      for (let i = 0; i < 4; i++) fire(-1);
+      const split = pos() - initial;
+      fire(-8);
+      const stopped = pos();
+      await waitIdle();
+      const drift = pos() - stopped;
+      fire(1);
+      const reverse = pos() - stopped;
+
+      // 新输出裁头只改变缓冲区坐标，行内的偏移仍应保留。
+      const before = screen.getBoundingClientRect().top;
+      const row = () => b.getLine(b.viewportY).translateToString(true);
+      const label = row();
+      await write("\x1b[?2026hnext\r\n\x1b[?2026l");
+      await frame();
+      const stable = row() === label && screen.getBoundingClientRect().top === before;
+      term.scrollToBottom();
+      await frame();
+      const aligned = screen.getBoundingClientRect().top === top && b.viewportY === b.baseY;
+      fire(-2);
+      sub.dispose();
+      await write("\x1b[?1049h\x1b[?1007l");
+      fire(-3);
+      await frame();
+      const alt = screen.getBoundingClientRect().top === top;
+      await write("\x1b[?1049l\x1b[?1007h");
+      return { moved, bottom, whole, split, drift, reverse, stable, aligned, alt, packets };
+    });
+    ck.eq("Mac 双指上下慢滑，每次位移立即生效且下一帧不补滑", pixel.moved, 32);
+    ck.check("同样的位移拆成多次输入速度不变", pixel.whole === 8 && pixel.split === pixel.whole, JSON.stringify(pixel));
+    ck.eq("松手后没有二次移动", pixel.drift, 0);
+    ck.eq("反向起滑直接跟手", pixel.reverse, -2);
+    ck.check("满回滚同步裁行后文字位置不变", pixel.stable, JSON.stringify(pixel));
+    ck.check("上下来回及回到底部恢复整行", pixel.bottom && pixel.aligned, JSON.stringify(pixel));
+    ck.check("备用屏没有残余位移，普通屏无输入", pixel.alt && !pixel.packets.length, JSON.stringify(pixel));
   },
 };

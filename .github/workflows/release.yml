@@ -197,7 +197,7 @@ jobs:
           cp src-tauri/icons/beta/icon.{png,ico,icns} src-tauri/icons/
           echo 'TAURI_CONFIG={"identifier":"com.tinyssh.app.beta","productName":"TinySSH Beta"}' >> "$GITHUB_ENV"
       - name: 前端构建
-        run: npm ci && npm run build
+        run: npm ci && npm run build -- --mode native
         working-directory: ui
       - name: Release 构建（tinyssh-app 便携 + tinyssh CLI）
         run: |
@@ -288,6 +288,7 @@ jobs:
             "$debroot/usr/share/applications" \
             "$debroot/usr/share/icons/hicolor/512x512/apps"
           install -m 755 target/release/tinyssh-app "$debroot/usr/bin/$pkg-app"
+          install -m 755 target/release/tinyssh "$debroot/usr/bin/$pkg"
           cat > "$debroot/DEBIAN/control" <<EOF
           Package: $pkg
           Version: ${VER/-/~}

@@ -9,6 +9,9 @@
 /// - 提交窗口暂停点：`TINYSSH_FAULT_COMMIT_PAUSE=<point>`
 ///   （`pre_publish`=发布前[取消/kill 窗]、`post_verified`=verified 落账后[kill 窗]）
 pub fn active(point: &str) -> bool {
+    if !cfg!(debug_assertions) {
+        return false;
+    }
     match point {
         "drop_link_response" => {
             std::env::var("TINYSSH_FAULT_DROP_LINK_RESPONSE").as_deref() == Ok("1")

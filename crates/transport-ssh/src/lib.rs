@@ -55,6 +55,16 @@ pub enum SshError {
     Raw(#[from] russh::Error),
 }
 
+const MAX_FORWARD_CONNECTIONS: usize = 128;
+
+#[derive(Clone)]
+struct RemoteRoute {
+    target: (String, u16),
+    cancel: CancellationToken,
+    slots: Arc<tokio::sync::Semaphore>,
+}
+type RemoteRoutes = Arc<StdMutex<HashMap<u32, RemoteRoute>>>;
+
 struct ClientHandler {
     host_key_check: Option<HostKeyCheck>,
     seen_fingerprint: Arc<Mutex<Option<String>>>,
@@ -63,7 +73,7 @@ struct ClientHandler {
     /// 连接侧据此滚动续窗；门自身仍受审批 DEFAULT_APPROVAL_TIMEOUT 限时。
     gate_pending: Arc<AtomicBool>,
     /// 远程转发回程路由（T42）：服务器监听端口 → 本地目标。与 SshChannel.forwards 同源注册。
-    router: Arc<StdMutex<HashMap<u32, (String, u16)>>>,
+    router: RemoteRoutes,
 }
 
 impl ClientHandler {
@@ -72,7 +82,10 @@ impl ClientHandler {
             russh::keys::PublicKeyOrCertificate::PublicKey { key, .. } => key
                 .fingerprint(russh::keys::ssh_key::HashAlg::Sha256)
                 .to_string(),
-            russh::keys::PublicKeyOrCertificate::Certificate(_) => "certificate".to_string(),
+            russh::keys::PublicKeyOrCertificate::Certificate(cert) => cert
+                .public_key()
+                .fingerprint(russh::keys::ssh_key::HashAlg::Sha256)
+                .to_string(),
         }
     }
 
@@ -145,15 +158,27 @@ impl client::Handler for ClientHandler {
     ) -> std::result::Result<(), Self::Error> {
         let target = self.router.lock().unwrap().get(&connected_port).cloned();
         match target {
-            Some((host, port)) => {
+            Some(route) => {
+                let Ok(slot) = route.slots.try_acquire_owned() else {
+                    return Ok(());
+                };
+                if route.cancel.is_cancelled() {
+                    return Ok(());
+                }
                 reply.accept().await;
-                let host2 = host.clone();
                 tokio::spawn(async move {
-                    let Ok(mut tcp) = TcpStream::connect((host2.as_str(), port)).await else {
-                        return;
+                    let _slot = slot;
+                    let pump = async {
+                        let Ok(mut tcp) = TcpStream::connect(route.target).await else {
+                            return;
+                        };
+                        let mut stream = channel.into_stream();
+                        let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
                     };
-                    let mut stream = channel.into_stream();
-                    let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
+                    tokio::select! {
+                        _ = route.cancel.cancelled() => (),
+                        _ = pump => (),
+                    }
                 });
             }
             None => {
@@ -173,7 +198,7 @@ pub struct JumpHop {
     pub username: String,
     pub auth_type: AuthType,
     /// password 或解密后的私钥 PEM（与 SshTarget.secret 同语义）
-    pub secret: String,
+    pub secret: zeroize::Zeroizing<String>,
     pub host_key_check: Option<HostKeyCheck>,
     pub kb_prompt_check: Option<KbPromptCheck>,
     /// 失败归因标签（如「第1跳(bastion)」）。
@@ -186,28 +211,13 @@ pub struct SshTarget {
     pub username: String,
     pub auth_type: AuthType,
     /// password 或解密后的私钥 PEM
-    pub secret: String,
+    pub secret: zeroize::Zeroizing<String>,
     pub host_key_check: Option<HostKeyCheck>,
     /// keyboard-interactive 非密码类提示的人工应答门（2FA）。
     pub kb_prompt_check: Option<KbPromptCheck>,
     /// ProxyJump：跳板链（顺序=连接顺序，hops[0] 先连；最终目标经最后一跳的
     /// direct-tcpip 转发流握手）。空 = 直连（现行为）。
     pub hops: Vec<JumpHop>,
-}
-
-// 池命中时临时构造的认证参数也需要清理。
-impl Drop for SshTarget {
-    fn drop(&mut self) {
-        use zeroize::Zeroize;
-        self.secret.zeroize();
-    }
-}
-
-impl Drop for JumpHop {
-    fn drop(&mut self) {
-        use zeroize::Zeroize;
-        self.secret.zeroize();
-    }
 }
 
 // 池只持弱引用。最后一个使用者释放传输时，显式断开 russh 主链与跳板。
@@ -252,6 +262,7 @@ pub struct SshChannel {
     /// 永久退出（core 订阅晚于 establish 的窗口内到达的首包即触发——表现为
     /// 「连上了但终端无输出」，只能手动重连）。常驻一个永不 drop 的 Receiver
     /// 后 send 永不因零订阅失败；环形缓冲有界，不消费也无内存风险。
+    #[allow(dead_code)]
     keepalive_rx: broadcast::Receiver<Vec<u8>>,
     alive: Arc<AtomicBool>,
     /// 连接代际（审查二轮 R2-2）：alive 跨重连代际共享，旧输出泵的临终
@@ -263,11 +274,13 @@ pub struct SshChannel {
     // 端口转发（T42 FR-8）：条目表 + 远程转发回程路由（与 ClientHandler 共享）；
     // self_ref = 自身 Weak（监听任务需要 Arc 逐连接取 handle，sound 地从 &self 升回）
     forwards: StdMutex<HashMap<ForwardId, FwdEntry>>,
-    router: Arc<StdMutex<HashMap<u32, (String, u16)>>>,
+    router: RemoteRoutes,
     self_ref: StdMutex<Option<std::sync::Weak<SshChannel>>>,
     /// 转发状态变化回调（T44 真机冒烟补口）：装配层注入，写口触发——
     /// 见 insert_entry/mark_* 的 cb 参数。
     forward_cb: StdMutex<Option<ForwardStateCb>>,
+    /// 按连接代际缓存 `hardlink@openssh.com` 扩展支持情况，避免每次上传多建一次探针通道。
+    sftp_hardlink_supported: StdMutex<Option<(u64, bool)>>,
 }
 
 /// 转发条目：状态与取消令牌（local/dynamic 监听任务与 remote 的重注册都以 id 寻址）
@@ -451,6 +464,7 @@ impl SshChannel {
             router,
             self_ref: StdMutex::new(None),
             forward_cb: StdMutex::new(None),
+            sftp_hardlink_supported: StdMutex::new(None),
             bridge_only: false,
             retired: AtomicBool::new(false),
             reconnecting: Mutex::new(()),
@@ -485,6 +499,7 @@ impl SshChannel {
             router,
             self_ref: StdMutex::new(None),
             forward_cb: StdMutex::new(None),
+            sftp_hardlink_supported: StdMutex::new(None),
             bridge_only: true,
             retired: AtomicBool::new(false),
             reconnecting: Mutex::new(()),
@@ -552,6 +567,9 @@ impl SshChannel {
     /// 当前传输连接是否仍然存活（同步快速检查，供连接池查表用）。
     pub fn is_transport_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+            && self.handle.try_lock().map_or(true, |handle| {
+                handle.as_ref().is_some_and(|h| !h.is_closed())
+            })
     }
 
     /// 返回本次已核验通过的远端主机密钥指纹（供构建 `BridgeKey` 使用）。
@@ -980,20 +998,33 @@ impl SshChannel {
 
     async fn request_remote(
         &self,
+        id: &str,
         addr: &str,
         port: u16,
         thost: &str,
         tport: u16,
     ) -> std::result::Result<(), String> {
+        let cancel = self
+            .forwards
+            .lock()
+            .unwrap()
+            .get(id)
+            .ok_or("转发已停止")?
+            .cancel
+            .clone();
         let guard = self.handle.lock().await;
         let h = guard.as_ref().ok_or("会话未连接")?;
         h.tcpip_forward(addr.to_string(), port as u32)
             .await
             .map_err(|e| format!("服务器拒绝监听 {addr}:{port}：{e}"))?;
-        self.router
-            .lock()
-            .unwrap()
-            .insert(port as u32, (thost.to_string(), tport));
+        self.router.lock().unwrap().insert(
+            port as u32,
+            RemoteRoute {
+                target: (thost.to_string(), tport),
+                cancel,
+                slots: Arc::new(tokio::sync::Semaphore::new(MAX_FORWARD_CONNECTIONS)),
+            },
+        );
         Ok(())
     }
 
@@ -1033,7 +1064,7 @@ impl SshChannel {
                 ));
             }
         }
-        let r = self.request_remote(addr, port, thost, tport).await;
+        let r = self.request_remote(id, addr, port, thost, tport).await;
         if r.is_ok() && self.forwards.lock().unwrap().get(id).is_none() {
             let guard = self.handle.lock().await;
             if let Some(h) = guard.as_ref() {
@@ -1156,6 +1187,7 @@ struct SshPaneChannel {
     write_half: Mutex<Option<ChannelWriteHalf<russh::client::Msg>>>,
     tx: broadcast::Sender<Vec<u8>>,
     /// 保活订阅者（主通道同款）：零接收者 send 即 Err，读泵会误判「无人听」退出。
+    #[allow(dead_code)]
     #[allow(dead_code)]
     keepalive_rx: broadcast::Receiver<Vec<u8>>,
     /// 引导期积压（Some=尚无订阅者）：subscribe_output 首订时补放。积压推入、
@@ -1556,7 +1588,22 @@ impl ChannelHandle for SshChannel {
         match sig {
             TransportSignal::Interrupt => self.write_bytes(&[0x03]).await,
             TransportSignal::Quit => self.write_bytes(&[0x1c]).await,
-            TransportSignal::Terminate | TransportSignal::Kill => Ok(()),
+            TransportSignal::Terminate | TransportSignal::Kill => {
+                // RFC 4254 §6.9 请求不带回执，成功只代表请求已提交。
+                let signal = if sig == TransportSignal::Terminate {
+                    russh::Sig::TERM
+                } else {
+                    russh::Sig::KILL
+                };
+                let guard = self.shell.lock().await;
+                let shell = guard
+                    .as_ref()
+                    .ok_or_else(|| Error::Io("SSH shell 未连接".into()))?;
+                shell
+                    .signal(signal)
+                    .await
+                    .map_err(|e| Error::Io(format!("SSH signal: {e}")))
+            }
         }
     }
 
@@ -1903,6 +1950,27 @@ impl ChannelHandle for SshChannel {
         })
     }
 
+    async fn supports_hardlink_publish(&self) -> Result<bool> {
+        let gen = self.gen.load(Ordering::Acquire);
+        if let Some((cached_gen, ok)) = *self.sftp_hardlink_supported.lock().unwrap() {
+            if cached_gen == gen {
+                return Ok(ok);
+            }
+        }
+        let s = russh_sftp::client::RawSftpSession::new(self.sftp_stream().await?);
+        let ver = sftp_step(s.init(), |e| {
+            Error::ConnectFailed(format!("sftp init: {e}"))
+        })
+        .await?;
+        let supported = ver
+            .extensions
+            .get("hardlink@openssh.com")
+            .is_some_and(|v| v == "1");
+        drop(s);
+        *self.sftp_hardlink_supported.lock().unwrap() = Some((gen, supported));
+        Ok(supported)
+    }
+
     /// C6/R34 DF6.1：hardlink@openssh.com 原子 no-clobber 发布。
     /// Ok(false)=扩展未声明（init 探明）→ Unsupported；Status 应答=确定未提交
     /// （服务端已裁决失败，含目标已存在竞态）→ Rejected；IO/Timeout 等=请求已
@@ -1930,6 +1998,13 @@ impl ChannelHandle for SshChannel {
         }
     }
 
+    async fn preview_bytes(&self, path: &str, limit: usize) -> Result<Vec<u8>> {
+        text_file::Editor::open(self)
+            .await?
+            .bytes(path, limit)
+            .await
+            .map(|v| v.0)
+    }
     async fn read_remote_text(&self, _path: &str) -> Result<TextSnapshot> {
         text_file::Editor::open(self).await?.read(_path).await
     }
@@ -2231,7 +2306,13 @@ impl SshChannel {
                 let cancel = CancellationToken::new();
                 insert_entry(&self.forwards, &cb, &id, spec, cancel)?;
                 if let Err(msg) = self
-                    .request_remote(&listen_addr, listen_port, &target_host, target_port)
+                    .request_remote_checked(
+                        &id,
+                        &listen_addr,
+                        listen_port,
+                        &target_host,
+                        target_port,
+                    )
                     .await
                 {
                     mark_failed(&self.forwards, &cb, &id, msg);
@@ -2247,7 +2328,8 @@ impl SshChannel {
                         reason: "监听端口须为 1–65535".into(),
                     });
                 }
-                validate_local_listen_addr(&listen_addr)?;
+                let listen_addr = dynamic_loopback(&listen_addr)?;
+
                 let listener = TcpListener::bind((listen_addr.as_str(), listen_port))
                     .await
                     .map_err(|e| Error::ForwardListenFailed {
@@ -2360,7 +2442,30 @@ fn transition_forward(
     }
 }
 
-/// 本地/Dynamic 监听地址校验（R40 §6.6）：地址是显式字段，默认回环。
+// SOCKS5 只有 NO AUTH，拒绝网卡地址和通配符。固定 localhost 避免解析漂移。
+fn dynamic_loopback(addr: &str) -> Result<String> {
+    if addr.eq_ignore_ascii_case("localhost") {
+        return Ok("127.0.0.1".into());
+    }
+    if addr
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+    {
+        return Ok(addr.to_string());
+    }
+    Err(Error::InvalidInput("SOCKS5 仅允许监听本机回环地址".into()))
+}
+#[test]
+fn unauthenticated_dynamic_is_local_only() {
+    for a in ["0.0.0.0", "::", "192.0.2.1", "example.com"] {
+        assert!(dynamic_loopback(a).is_err());
+    }
+    for a in ["127.0.0.1", "::1", "localhost"] {
+        assert!(dynamic_loopback(a).is_ok());
+    }
+}
+
+/// 本地转发监听地址校验（R40 §6.6）：地址是显式字段，默认回环。
 /// 非回环（0.0.0.0/::/具体网卡 IP/主机名）**允许**——设计 §6.6 要求「非回环监听
 /// 显示暴露范围，必须主动选择」，故「主动选择」由 FE 把关（默认 127.0.0.1 +
 /// 暴露范围提示 + 显式确认），核心只拒绝空串/纯空白（bind 会因无效地址自然报错，
@@ -2397,9 +2502,13 @@ async fn run_local_forward(
     fwd_id: ForwardId,
     cancel: CancellationToken,
 ) {
+    // JoinSet owns both pending handshakes and active streams. Stop aborts both.
+    let mut streams = tokio::task::JoinSet::new();
     loop {
         let (mut tcp, _peer) = tokio::select! {
+            biased;
             _ = cancel.cancelled() => break,
+            _ = streams.join_next(), if !streams.is_empty() => continue,
             a = listener.accept() => match a {
                 Ok(x) => x,
                 Err(_) => {
@@ -2408,10 +2517,13 @@ async fn run_local_forward(
                 }
             },
         };
+        if streams.len() >= MAX_FORWARD_CONNECTIONS {
+            continue;
+        }
         let this2 = this.clone();
         let fixed2 = fixed.clone();
         let id2 = fwd_id.clone();
-        tokio::spawn(async move {
+        streams.spawn(async move {
             // dynamic：先解析到目标（方法选择即时回）；CONNECT 应答延后到通道结果。
             // 握手 30s 窗（审查二轮 R2-3）：健康检查/误配探针连上不发字节此前会
             // 挂死一个永不退出的任务，可被缓慢堆高
@@ -2582,6 +2694,43 @@ async fn socks5_parse(tcp: &mut TcpStream) -> Option<(String, u16)> {
 #[cfg(test)]
 mod t44_tests {
     use super::*;
+
+    #[test]
+    fn certificate_fingerprints_follow_the_host_public_key() {
+        use russh::keys::{
+            ssh_key::{
+                certificate::{Builder, CertType},
+                private::Ed25519Keypair,
+                PrivateKey,
+            },
+            PublicKeyOrCertificate,
+        };
+        let make_key = || PrivateKey::from(Ed25519Keypair::from_seed(&rand::random()));
+        let ca = make_key();
+        let certify = |host: &PrivateKey| {
+            let mut builder = Builder::new(
+                vec![1; 32],
+                host.public_key().key_data().clone(),
+                0,
+                u64::MAX,
+            )
+            .unwrap();
+            builder.cert_type(CertType::Host).unwrap();
+            builder.valid_principal("localhost").unwrap();
+            ClientHandler::fingerprint_of(&PublicKeyOrCertificate::Certificate(
+                builder.sign(&ca).unwrap(),
+            ))
+        };
+        let first = make_key();
+        assert_eq!(
+            certify(&first),
+            first
+                .public_key()
+                .fingerprint(russh::keys::ssh_key::HashAlg::Sha256)
+                .to_string()
+        );
+        assert_ne!(certify(&first), certify(&make_key()));
+    }
 
     fn entry_with(state: &str) -> StdMutex<HashMap<ForwardId, FwdEntry>> {
         let mut m = HashMap::new();

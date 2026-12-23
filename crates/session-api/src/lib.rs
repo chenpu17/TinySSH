@@ -840,6 +840,11 @@ pub struct BeginConnectionOpts {
     /// （override → $SHELL → powershell.exe）；仅 host_id="local" 时有意义。
     #[serde(default)]
     pub local_shell: Option<String>,
+    /// 恢复时不重新执行主机启动命令。目录仅用于新建本地 PTY。
+    #[serde(default)]
+    pub restoring: bool,
+    #[serde(default)]
+    pub local_cwd: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -173,7 +173,7 @@ impl SessionManager {
         let (conn_tx, _) = broadcast::channel(64);
         let (shell_tx, _) = broadcast::channel(64);
         let (state_tx, _) = broadcast::channel(64);
-        let (transfer_tx, _) = broadcast::channel(128);
+        let (transfer_tx, _) = broadcast::channel(512);
         let (trigger_tx, _) = broadcast::channel(64);
         let (notice_tx, _) = broadcast::channel(64);
         let center = Arc::new(ApprovalCenter {
@@ -399,10 +399,10 @@ impl SessionManager {
     pub async fn reconnect_session(&self, sid: &str) -> Result<()> {
         let h = self.get(sid)?;
         {
-            let st = *h.state.lock().await;
-            match st {
+            let mut st = h.state.lock().await;
+            match *st {
                 SessionState::Disconnected => {
-                    *h.state.lock().await = SessionState::Reconnecting;
+                    *st = SessionState::Reconnecting;
                 }
                 SessionState::Reconnecting => {
                     return Err(Error::InvalidInput("重连已在进行中".into()));

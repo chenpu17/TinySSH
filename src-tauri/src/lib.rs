@@ -1,5 +1,5 @@
 //! TinySSH 应用壳（L1 §1）：装配各 crate、Tauri commands、Channel 桥。
-//! GUI 与 MCP 双前端对等：本 crate 只依赖 session-api 契约 + core-session 装配。
+//! GUI 通过 session-api 契约连接 core-session。
 //!
 //! 本 crate 同时是 lib（`staticlib`/`cdylib`/`rlib`）与 bin：移动端（Android）
 //! 由 JNI 直接加载 lib 里的 `mobile_entry_point`，桌面 bin 只是 [`run`] 的薄壳。
@@ -19,6 +19,45 @@ mod metrics;
 mod smoke_scripts;
 mod updater;
 mod wire;
+
+// 广播接收端落后时继续转发，并记录缺口。仅记录事件类型和计数，不写载荷。
+fn forward_events<T: Clone + serde::Serialize + Send + 'static>(
+    app: &tauri::AppHandle,
+    event: &'static str,
+    mut rx: tokio::sync::broadcast::Receiver<T>,
+) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        use tokio::sync::broadcast::error::RecvError;
+        loop {
+            match rx.recv().await {
+                Ok(payload) => {
+                    if app.emit(event, payload).is_err() {
+                        tracing::warn!(event, "前端事件发送失败");
+                    }
+                }
+                Err(RecvError::Lagged(count)) => {
+                    tracing::warn!(event, count, "前端事件接收落后");
+                    if let Some(resync) = lag_resync_event(event) {
+                        let _ = app.emit(resync, count);
+                    }
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+fn lag_resync_event(event: &str) -> Option<&'static str> {
+    match event {
+        "transfer-event" => Some("transfer-resync"),
+        "session-state" => Some("session-state-resync"),
+        "forward-event" => Some("forward-resync"),
+        "hostkey-event" => Some("hostkey-resync"),
+        "authprompt-event" => Some("authprompt-resync"),
+        _ => None,
+    }
+}
 use commands::*;
 use diagnostics::{export_diagnostics, APP_STARTED};
 use metrics::{read_host_metrics, read_npu_metrics, read_self_metrics, SelfMeter};
@@ -84,6 +123,7 @@ fn app_platform() -> tinyssh_platform_api::Platform {
 pub fn run() {
     // 运行时长锚点（诊断包用）：装配最前记一次
     let _ = APP_STARTED.set(std::time::Instant::now());
+    #[cfg(debug_assertions)]
     eprintln!(
         "[app] starting, bench={}",
         std::env::var("TINYSSH_BENCH").unwrap_or_default()
@@ -363,51 +403,6 @@ pub fn run() {
         const es = await inv('sftp_list', {{ sid: cur, path: '/root' }});
         title('sftp|n=' + es.length + '|' + es.slice(0, 3).map((e) => (e.is_dir ? 'D:' : 'F:') + e.name).join(','));
       }}
-      // T43：进程内 MCP 端点实证——mcp_status 应回真实绑定地址（含实际端口），
-      // 仍是占位文案（含「递增」字样）即 FAIL（审核低-3：占位回归要被门拦住）
-      const ms = await inv('mcp_status', {{}});
-      const ep = (ms && ms.endpoint) || '';
-      if (!ep || ep.includes('递增')) {{ title('FAIL-mcp-placeholder|' + ep); return; }}
-      title('mcp|' + ep);
-      // 补口（T43 增记）：签发真实 token 经 beacon 交给 shell 侧，由外部带 token
-      // 发 MCP initialize——补齐「真 token 经内嵌端点握手成功」的真机直接证据
-      // （token 仅落隔离 DB /tmp/smoke + 本机 beacon，跑完即弃）
-      const tok = await inv('issue_agent', {{ id: 'smoke-agent', label: '真机冒烟 Agent' }});
-      title('agent-token|' + (tok || 'NONE'));
-      // T44（真机）：Agent 转发审批链——shell 侧 Agent 持真实 token 经内嵌
-      // MCP 端点发 forward_start/forward_stop（阻塞等人工），本脚本扮演人工：
-      // 轮询待批卡→批准，同时观测转发状态机（Listening→停止→Degraded）。
-      // 卡→批→banner→停卡→批→空→坏目标→Degraded 全部经 beacon 行对账；
-      // 转发/停止卡 editable=false 也是 T44 修复批的真机断言点。
-      title('session-id|' + cur);
-      const approvedIds = new Set();
-      let lastSig = '\u0000';
-      const t0 = Date.now();
-      while (Date.now() - t0 < 180000) {{
-        const cards = await inv('list_approvals', {{ pendingOnly: true }});
-        const c = cards && cards[0];
-        if (c && !approvedIds.has(c.id)) {{
-          approvedIds.add(c.id);
-          title('fwd-card|' + (c.command || '').slice(0, 48) + '|editable=' + (c.editable === true));
-          try {{
-            await inv('decide_approval', {{ id: c.id, decision: 'approve' }});
-            title('fwd-approved|' + String(c.id).slice(0, 8));
-          }} catch (e) {{
-            title('fwd-approve-err|' + e);
-          }}
-        }}
-        const fs = cur ? await inv('list_forwards', {{ sid: cur }}) : [];
-        const sig = (fs || []).map((f) => String(f.id).slice(0, 8) + ':' + f.state).join(',');
-        if (sig !== lastSig) {{
-          lastSig = sig;
-          const err0 = (fs && fs[0] && fs[0].error) || '';
-          title('fwd-state|' + sig + (err0 ? '|err=' + String(err0).slice(0, 48) : ''));
-        }}
-        const done = await fetch('http://127.0.0.1:15199/q/AGENT-DONE')
-          .then((r) => r.ok).catch(() => false);
-        if (done) break;
-        await sleep(400);
-      }}
       title('DONE');
     }} catch (e) {{
       title('FAIL|' + e);
@@ -416,7 +411,7 @@ pub fn run() {
 }})();"#
                 )
                 };
-                std::fs::write("/tmp/t40_smoke/last_smoke_script.js", &script).ok();
+                // 驱动脚本可能内嵌测试私钥，只传给隔离 WebView。
                 let r = webview.eval(&script);
                 eprintln!("[app] smoke script injected: {r:?}");
             }
@@ -481,8 +476,16 @@ pub fn run() {
             install_native_ctrl_intercept(api.clone(), terminal_input.clone());
             // T34：原生菜单栏 + 「设置…⌘,」→ 前端事件（打开显示设置面板）
             #[cfg(desktop)]
-            if let Err(e) = install_native_menu(app.handle()) {
-                eprintln!("[app] native menu install failed: {e}");
+            {
+                let saved_locale = api
+                    .center
+                    .vault
+                    .get_setting("ui.v2.locale")
+                    .ok()
+                    .flatten();
+                if let Err(e) = install_native_menu(app.handle(), saved_locale.as_deref()) {
+                    eprintln!("[app] native menu install failed: {e}");
+                }
             }
             // R13 冒烟：menu-settings→统一分发的 FE 半链路实证。NSMenu 项命中与
             // ⌘, 加速器最终都走 app.emit("menu-settings")（上一行 on_menu_event）。
@@ -532,121 +535,32 @@ pub fn run() {
                 eprintln!("[app] NO main window!");
             }
             // 转发状态事件 → 前端
-            let handle_fwd = app.handle().clone();
-            let fwd_rx = api.subscribe_forwards();
-            tauri::async_runtime::spawn(async move {
-                use futures_util::StreamExt;
-                let mut stream = tokio_stream::wrappers::BroadcastStream::new(fwd_rx);
-                while let Some(ev) = stream.next().await {
-                    if let Ok(ev) = ev {
-                        let _ = handle_fwd.emit("forward-event", serde_json::to_value(ev).unwrap_or_default());
-                    }
-                }
-            });
+            forward_events(app.handle(), "forward-event", api.subscribe_forwards());
             // 主机指纹待决事件 → 前端（路线图⑤）
-            let handle_hk = app.handle().clone();
-            let hk_rx = api.subscribe_host_keys();
-            tauri::async_runtime::spawn(async move {
-                use futures_util::StreamExt;
-                let mut stream = tokio_stream::wrappers::BroadcastStream::new(hk_rx);
-                while let Some(ev) = stream.next().await {
-                    if let Ok(ev) = ev {
-                        let _ = handle_hk.emit("hostkey-event", serde_json::to_value(ev).unwrap_or_default());
-                    }
-                }
-            });
+            forward_events(app.handle(), "hostkey-event", api.subscribe_host_keys());
             // 2FA 认证提示事件 → 前端（路线图⑩）
-            let handle_ap = app.handle().clone();
-            let ap_rx = api.subscribe_auth_prompts();
-            tauri::async_runtime::spawn(async move {
-                use futures_util::StreamExt;
-                let mut stream = tokio_stream::wrappers::BroadcastStream::new(ap_rx);
-                while let Some(ev) = stream.next().await {
-                    if let Ok(ev) = ev {
-                        let _ = handle_ap.emit("authprompt-event", serde_json::to_value(ev).unwrap_or_default());
-                    }
-                }
-            });
-            // C1 建连尝试事件 → 前端（R19，沿 approval-event 桥模式）
-            let handle_conn = app.handle().clone();
-            let conn_rx = api.subscribe_connections();
-            tauri::async_runtime::spawn(async move {
-                use futures_util::StreamExt;
-                let mut stream = tokio_stream::wrappers::BroadcastStream::new(conn_rx);
-                while let Some(ev) = stream.next().await {
-                    if let Ok(ev) = ev {
-                        let _ = handle_conn.emit("connection-event", serde_json::to_value(ev).unwrap_or_default());
-                    }
-                }
-            });
+            forward_events(app.handle(), "authprompt-event", api.subscribe_auth_prompts());
+            // C1 建连尝试事件 → 前端（R19）
+            forward_events(app.handle(), "connection-event", api.subscribe_connections());
             // C3 shell 集成状态事件 → 前端（R24，同桥模式）
-            let handle_shell = app.handle().clone();
-            let shell_rx = api.subscribe_shell_integration();
-            tauri::async_runtime::spawn(async move {
-                use futures_util::StreamExt;
-                let mut stream = tokio_stream::wrappers::BroadcastStream::new(shell_rx);
-                while let Some(ev) = stream.next().await {
-                    if let Ok(ev) = ev {
-                        let _ = handle_shell.emit("shell-integration-event", serde_json::to_value(ev).unwrap_or_default());
-                    }
-                }
-            });
+            forward_events(app.handle(), "shell-integration-event", api.subscribe_shell_integration());
             // R26（§6.4）：会话状态事件（断线/自动重连次数/重确认）即时推送——
             // 3s 列表轮询只做兜底对账，横幅与重试计数不进盲窗。
-            let handle_state = app.handle().clone();
-            let state_rx = api.center.state_tx.subscribe();
-            tauri::async_runtime::spawn(async move {
-                use futures_util::StreamExt;
-                let mut stream = tokio_stream::wrappers::BroadcastStream::new(state_rx);
-                while let Some(ev) = stream.next().await {
-                    if let Ok(ev) = ev {
-                        let _ = handle_state.emit("session-state", serde_json::to_value(ev).unwrap_or_default());
-                    }
-                }
-            });
+            forward_events(app.handle(), "session-state", api.center.state_tx.subscribe());
             // P2-b：输出触发器命中事件 → 前端 toast/铃（同桥模式）
-            let handle_trigger = app.handle().clone();
-            let trigger_rx = api.center.trigger_tx.subscribe();
-            tauri::async_runtime::spawn(async move {
-                use futures_util::StreamExt;
-                let mut stream = tokio_stream::wrappers::BroadcastStream::new(trigger_rx);
-                while let Some(ev) = stream.next().await {
-                    if let Ok(ev) = ev {
-                        let _ = handle_trigger.emit("trigger-event", serde_json::to_value(ev).unwrap_or_default());
-                    }
-                }
-            });
+            forward_events(app.handle(), "trigger-event", api.center.trigger_tx.subscribe());
             // 2.0 终端提醒事件（OSC 9 / 99 / 777；Claude Code / Codex 任务完成提醒）→ 前端标签关注点 + toast
-            let handle_notice = app.handle().clone();
-            let notice_rx = api.center.notice_tx.subscribe();
-            tauri::async_runtime::spawn(async move {
-                use futures_util::StreamExt;
-                let mut stream = tokio_stream::wrappers::BroadcastStream::new(notice_rx);
-                while let Some(ev) = stream.next().await {
-                    if let Ok(ev) = ev {
-                        let _ = handle_notice.emit("terminal-notification", serde_json::to_value(ev).unwrap_or_default());
-                    }
-                }
-            });
+            forward_events(app.handle(), "terminal-notification", api.center.notice_tx.subscribe());
             // C5（R32）：传输任务事件（进度/状态，revision 单调）即时推送——
             // 任务卡不进轮询盲窗；漏收由 list_transfers 查询对账兜底。
-            let handle_xfer = app.handle().clone();
-            let xfer_rx = api.transfer_tx.subscribe();
-            tauri::async_runtime::spawn(async move {
-                use futures_util::StreamExt;
-                let mut stream = tokio_stream::wrappers::BroadcastStream::new(xfer_rx);
-                while let Some(ev) = stream.next().await {
-                    if let Ok(ev) = ev {
-                        let _ = handle_xfer.emit("transfer-event", serde_json::to_value(ev).unwrap_or_default());
-                    }
-                }
-            });
+            forward_events(app.handle(), "transfer-event", api.transfer_tx.subscribe());
             // KI-059 v1 保活：有活动会话/传输时挂前台服务（常驻通知），归零即撤。
             // 真源是 SessionManager 快照；watcher 订阅上面三条事件广播做 250ms 防抖
             // 重算，启动先算一次。桌面没有后台冻结问题，不装配。
             #[cfg(target_os = "android")]
             keepalive::install(api.clone());
-            // dev harness：TINYSSH_AUTOCONNECT=host_id[,host_id] 启动即建会话（原生走查用）
+            // dev harness：TINYSSH_AUTOCONNECT=host_id[,host_id] 启动即建会话（原生走查用；仅 debug）
+            #[cfg(debug_assertions)]
             if let Ok(list) = std::env::var("TINYSSH_AUTOCONNECT") {
                 let api2 = api.clone();
                 tauri::async_runtime::spawn(async move {
@@ -708,7 +622,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            list_hosts, remote_editor, connection_archive, reconcile_beta, upsert_host, delete_host, create_identity, identity_public_key, list_identities, upload_clipboard_png, remove_clipboard_png, delete_identity,
+            list_hosts, preview_file, remote_editor, connection_archive, reconcile_beta, upsert_host, delete_host, create_identity, identity_public_key, list_identities, upload_clipboard_png, remove_clipboard_png, delete_identity,
             ssh_config_preview, ssh_config_import,
             list_sessions, session_detail, create_session, begin_connection, begin_connection_draft, connection_status, cancel_connection, set_session_logging, session_log_path, set_tab_name, set_view_id,
             close_session, reconnect_session, stop_auto_reconnect, tmux_probe, tmux_wall_snapshot, tmux_wall_input, tmux_wall_fit, tmux_wall_fit_restore, tmux_session_create, tmux_restore,
@@ -750,6 +664,9 @@ pub fn run() {
         // 带退出码的一律放行——quit_app 的 app.exit(0)、Windows 便携更新的
         // app.exit(0)、mac 更新的 restart（RESTART_EXIT_CODE）都是程序化受控退出。
         // confirmed 是二次保险，防止将来出现不带 code 的受控退出口被误拦。
+        if matches!(&event, tauri::RunEvent::Exit) {
+            commands::try_close_editor();
+        }
         if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
             use tauri::Manager as _;
             let guard = app_handle.state::<Arc<CloseGuard>>();
@@ -826,6 +743,7 @@ fn arm_close_guard(app: &tauri::AppHandle) {
                     .is_ok()
                 {
                     tracing::error!("webview 已死且退出确认无应答——强制退出");
+                    commands::try_close_editor();
                     std::process::exit(0);
                 }
                 return;
@@ -888,6 +806,7 @@ async fn quit_app(app: tauri::AppHandle, state: ApiState<'_>) -> CmdResult<()> {
     // 稳定轮（余量项）：退出前主动收口会话——远端 shell 干净断开、审批作废/
     // 会话行收口走同一 close_session 口径；卡住的会话按 shutdown_all 内部
     // 预算强制摘表，退出不被网络悬挂拖住。
+    commands::close_editor().await;
     let closed = state.api.shutdown_all().await;
     if closed > 0 {
         tracing::info!("退出收口：已关闭 {closed} 个会话");
@@ -1037,5 +956,30 @@ mod wire_error_tests {
         let v = serde_json::to_value(WireError::from(E::AuthFailed)).unwrap();
         assert_eq!(v["kind"], "auth_failed");
         assert!(v.get("detail").is_none());
+    }
+
+    #[test]
+    fn lag_resync_covers_critical_event_channels() {
+        assert_eq!(
+            super::lag_resync_event("transfer-event"),
+            Some("transfer-resync")
+        );
+        assert_eq!(
+            super::lag_resync_event("session-state"),
+            Some("session-state-resync")
+        );
+        assert_eq!(
+            super::lag_resync_event("forward-event"),
+            Some("forward-resync")
+        );
+        assert_eq!(
+            super::lag_resync_event("hostkey-event"),
+            Some("hostkey-resync")
+        );
+        assert_eq!(
+            super::lag_resync_event("authprompt-event"),
+            Some("authprompt-resync")
+        );
+        assert_eq!(super::lag_resync_event("trigger-event"), None);
     }
 }

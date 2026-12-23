@@ -1,0 +1,180 @@
+.ad-dialog {
+  width: min(680px, 90vw);
+  height: min(670px, 88vh);
+  margin: auto 18px auto auto;
+  padding: 18px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border-hover);
+  border-radius: 14px;
+  box-shadow: 0 16px 64px var(--shadow-dialog);
+  font-size: calc(13px * var(--ui-font-scale));
+  line-height: 1.5;
+}
+.ad-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ad-dialog::backdrop {
+  background: #0003;
+}
+.ad-dialog :is(nav, header, footer, .ad-row, .ad-controls, .ad-task) {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.ad-dialog :is(nav, .ad-controls) {
+  flex-wrap: wrap;
+}
+.ad-dialog header strong {
+  font-size: 1.14em;
+  white-space: nowrap;
+}
+.ad-dialog header bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+}
+.ad-dialog header button,
+.ad-dialog footer button {
+  margin-left: auto;
+}
+.ad-dialog main {
+  min-height: 0;
+  overflow: auto;
+  flex: 1;
+}
+.ad-dialog button[aria-pressed="true"],
+.ad-dialog .ad-task[data-attention="true"] strong {
+  color: var(--accent-text);
+  background: var(--quiet-hover);
+}
+.ad-dialog :is(select, input, textarea) {
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px;
+}
+.ad-dialog .ad-controls :is(select, input) {
+  flex: 1;
+}
+.ad-dialog textarea {
+  width: 100%;
+  min-height: 120px;
+  height: 19vh;
+  resize: vertical;
+  box-sizing: border-box;
+  user-select: text;
+}
+.ad-dialog .ad-result,
+.ad-dialog .ad-task,
+.ad-git {
+  border-top: 1px solid var(--border);
+  padding: 10px 4px;
+}
+.ad-dialog .ad-task {
+  width: 100%;
+  background: none;
+  text-align: left;
+  white-space: normal;
+  color: var(--text);
+  border-radius: 0;
+}
+.ad-dialog .ad-task:hover {
+  background: var(--quiet-hover);
+}
+.ad-dialog .ad-task bdi,
+.ad-dialog .ad-path {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.ad-dialog .ad-path {
+  background: none;
+  border: none;
+  white-space: normal;
+  color: var(--accent-text);
+  padding: 2px 4px;
+}
+.ad-dialog .ad-path:hover {
+  text-decoration: underline;
+}
+.ad-dialog summary {
+  cursor: pointer;
+  color: var(--dim);
+  font-size: 0.9em;
+}
+.ad-dialog pre {
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg);
+  padding: 10px;
+}
+.ad-dialog [role="alert"] {
+  overflow: auto;
+  max-height: 6em;
+  overflow-wrap: anywhere;
+}
+.ad-dialog .ad-row button.ghost {
+  flex: none;
+}
+.ad-dialog label {
+  display: block;
+  margin: 8px 0;
+}
+
+.ir-review {
+  min-height: 0;
+  overflow: auto;
+}
+.ir-review .ad-controls {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-block: 8px;
+}
+.ir-review input {
+  flex: 1;
+  min-width: 80px;
+}
+.ir-review [aria-pressed="true"] {
+  color: var(--accent-text);
+  background: var(--quiet-hover);
+}
+.ir-stage {
+  margin: auto;
+  position: relative;
+  overflow: hidden;
+}
+.ir-stage canvas,
+.ir-stage img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+  cursor: crosshair;
+}
+.ir-stage img {
+  object-fit: contain;
+  background: var(--bg);
+  pointer-events: none;
+}
+.ir-stage i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: white;
+  box-shadow: 0 0 2px black;
+  pointer-events: none;
+}

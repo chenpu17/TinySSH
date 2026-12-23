@@ -557,6 +557,9 @@
   overflow: hidden;
 }
 
+.sc-completion .sc-hist-list { max-height: min(180px, 26vh); }
+.sc-completion .sc-hist-item { white-space: pre; }
+
 .sc-hist-head {
   display: flex;
   align-items: center;
@@ -780,21 +783,38 @@
   color: var(--danger);
 }
 
-.host-persistent { margin: 3px 0 8px 12px; padding-left: 5px; border-left: 1px solid var(--border); }
-.host-persistent button.ghost {
+.host-session-group { margin: 3px 0 8px 12px; padding-left: 5px; border-left: 1px solid var(--border); }
+.host-session-group button.ghost {
   display: flex; gap: 7px; align-items: center; width: 100%; border: none; background: none;
   box-shadow: none; padding: 5px 7px; min-height: 29px; color: var(--text-sub);
   border-radius: calc(var(--radius-control) - 2px); font-size: var(--type-control);
   justify-content: flex-start; text-align: left;
 }
-.host-persistent .ico { flex: none; color: var(--dim); }
-.host-persistent button.hp-group { font-size: var(--type-caption); font-weight: var(--weight-label); }
-.host-persistent .hp-group small { margin-left: auto; font-variant-numeric: tabular-nums; }
-.host-persistent button[aria-current=true] { background: var(--quiet); color: var(--text); }
-.host-persistent button[aria-current=true] .ico { color: var(--accent-text); }
-.host-persistent button.ghost:hover { background: var(--panel3); color: var(--text); }
-.host-persistent bdi { flex: 1; min-width: 0; text-overflow: ellipsis; overflow: hidden; text-align: left; white-space: nowrap; }
-.host-persistent small { color: var(--dim); white-space: nowrap; }
+.host-session-group .ico { flex: none; color: var(--dim); }
+.host-session-group button.hp-group { font-size: var(--type-caption); font-weight: var(--weight-label); }
+.host-session-group .hp-group small { margin-left: auto; font-variant-numeric: tabular-nums; }
+.host-session-group button[aria-current=true] { background: var(--quiet); color: var(--text); }
+.host-session-group button[aria-current=true] .ico { color: var(--accent-text); }
+.host-session-group button.ghost:hover { background: var(--panel3); color: var(--text); }
+.host-session-group bdi { flex: 1; min-width: 0; text-overflow: ellipsis; overflow: hidden; text-align: left; white-space: nowrap; }
+.host-session-group small { color: var(--dim); white-space: nowrap; }
+
+/* 长列表独立滚动，保留相邻主机和持久任务的入口。 */
+.host-terminal-list { position: relative; max-height: min(36vh, 320px); overflow-y: auto; }
+.host-terminals button.host-terminal { min-width: 0; padding: 4px 6px; }
+.host-terminals .session-symbol { width: 20px; height: 20px; border-radius: 5px; }
+.host-terminals .session-symbol .ico { color: inherit; }
+.host-terminals .host-terminal[aria-current=true] {
+  box-shadow: inset 2px 0 var(--accent-text);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: var(--weight-label);
+}
+.host-terminal small { max-width: 46%; overflow: hidden; text-overflow: ellipsis; font-size: var(--type-caption); }
+.host-terminal[data-notice] small { color: var(--warn-text); }
+.host-terminal[data-notice="failed"] small { color: var(--danger); }
+.host-terminal:is([data-notice="done"],[data-notice="exit"]) small { color: var(--accent-text); }
+
 .pi-default { display: flex; align-items: center; gap: 7px; margin-bottom: 12px; }
 .pi-overlay { position: fixed; z-index: 85; }
 .pi-card { max-width: 540px; max-height: 100%; overflow: auto; }
@@ -989,41 +1009,6 @@
 .clip-image img { display: block; width: 100%; height: min(28vh, 215px); margin: 14px 0 6px; object-fit: contain; border-radius: 8px; background: var(--bg); }
 .clip-image footer { display: flex; justify-content: flex-end; gap: 10px; }
 
-/* 单个标签的保留方式与主机默认配置分开。 */
-.pi-retention {
-  display:flex; align-items:center; justify-content:space-between; gap:12px;
-  background:var(--quiet); padding:12px; border-radius:10px; margin-bottom:12px;
-}
-.pi-retention small { display:block; margin-top:3px; color:var(--text-sub); }
-.pi-retention button[role=switch] { display:inline-flex; flex:none; align-items:center; gap:8px; }
-.pi-retention [role=switch] > span {
-  display:flex; box-sizing:border-box; padding:2px; width:32px; height:18px;
-  background:var(--text-sub); border-radius:12px;
-}
-.pi-retention [role=switch] > span::after {
-  content:""; width:14px; height:14px; border-radius:50%; background:var(--panel);
-}
-.pi-retention [aria-checked=true] > span { background:var(--accent-text); justify-content:flex-end; }
-.tabbar .tab button.tab-retention {
-  display:inline-flex; flex:none; align-items:center; justify-content:center;
-  width:20px; height:22px; min-width:0; min-height:0; border:0; border-radius:6px;
-  padding:0; color:var(--text-sub);
-}
-.tabbar .tab button.tab-retention[aria-pressed=true] { color:var(--accent-text); }
-.tabbar .tab button.tab-retention:hover { background:var(--quiet); }
-
-.pi-policy {
-  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
-  gap:6px; margin-bottom:12px; color:var(--text-sub); font-size:var(--type-control);
-}
-.pi-policy > div { display:flex; flex-wrap:wrap; padding:3px; border-radius:9px; background:var(--quiet); }
-.pi-policy label { position:relative; margin:0; cursor:pointer; }
-.pi-policy input { position:absolute; width:100%; height:100%; opacity:0; inset:0; margin:0; cursor:pointer; }
-.pi-policy label span { display:block; padding:5px 9px; border-radius:7px; border:1px solid transparent; }
-.pi-policy label:hover span { color:var(--text); }
-.pi-policy input:checked + span { background:var(--panel); border-color:var(--border); color:var(--accent-text); font-weight:600; }
-.pi-policy input:focus-visible + span { outline:2px solid var(--accent-text); }
-
 .pi-agent { display:grid; gap:5px; margin: 0 0 16px; }
 .pi-agent-row { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .pi-agent-row strong { margin-inline-end:auto; }
@@ -1035,3 +1020,8 @@
 .pi-new { display:flex; gap:12px; flex-wrap:wrap; }
 .pi-new .pi-create { flex:1 1 175px; min-width:0; }
 .pi-new select { width:100%; min-width:0; padding:6px 8px; font:inherit; color:inherit; background:var(--quiet); border:1px solid var(--border); border-radius:8px; }
+
+.restore-prompt p { margin: 8px 0; color: var(--text-sub); }
+.restore-prompt label { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+.restore-prompt input { accent-color: var(--accent); }
+.restore-prompt footer { margin-top: 20px; }

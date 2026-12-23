@@ -56,10 +56,19 @@ fn collect_log_tail(paths: &[std::path::PathBuf]) -> Option<String> {
         if f.seek(SeekFrom::End(-(want as i64))).is_err() {
             continue;
         }
-        let mut buf = String::new();
-        if f.take(want).read_to_string(&mut buf).is_err() {
-            continue; // 非法 UTF-8 的日志按整段放弃（不输出半截乱码）
+        let mut bytes = Vec::new();
+        if f.take(want).read_to_end(&mut bytes).is_err() {
+            continue;
         }
+        let mut start = 0;
+        if want < len {
+            while start < 3 && bytes.get(start).is_some_and(|b| b & 0xc0 == 0x80) {
+                start += 1;
+            }
+        }
+        let Ok(buf) = std::str::from_utf8(&bytes[start..]) else {
+            continue;
+        };
         let tail = utf8_tail(buf.trim_start(), DIAG_LOG_TAIL_CAP);
         if !tail.trim().is_empty() {
             parts.push(tail.to_string());
@@ -174,6 +183,16 @@ mod diagnostics_tests {
     use super::{utf8_tail, DiagFacts, DIAG_LOG_TAIL_CAP};
 
     /// UTF-8 安全尾部截断：多字节字符不撕半截；不超 cap；小输入原样返回。
+    #[test]
+    fn log_seek_inside_utf8_keeps_latest_entries() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let text = format!("中{}最新", "x".repeat(DIAG_LOG_TAIL_CAP - 8));
+        std::fs::write(file.path(), text).unwrap();
+        let tail = super::collect_log_tail(&[file.path().to_owned()]).unwrap();
+        assert!(tail.ends_with("最新"));
+        assert!(!tail.contains('�'));
+    }
+
     #[test]
     fn utf8_tail_keeps_char_boundary() {
         // 全 ASCII 直取

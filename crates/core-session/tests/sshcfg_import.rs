@@ -296,7 +296,7 @@ async fn imported_agent_host_connects_via_ssh_agent() {
     test_master_key();
 
     let dir = tempfile::tempdir().unwrap();
-    let keep = dir.into_path(); // agent/容器清理前不能删
+    let keep = dir.keep(); // agent/容器清理前不能删
     let key = keep.join("id_agent");
     let kg = std::process::Command::new("ssh-keygen")
         .args([

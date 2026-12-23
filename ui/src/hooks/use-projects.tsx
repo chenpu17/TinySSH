@@ -89,9 +89,9 @@ export function useProjects(props: Options) {
       setPanel({ hostId: host.id, selected, folder });
     },
   };
-  if (!open || !host) return { open: false, show, close, list, files, removeHost, view: null };
-  const route = projectRoute(host, hosts);
+  const route = host && projectRoute(host, hosts);
   const matched = route && (!current || matchesRoute(current, endpoints.get(current.id), route));
+  if (!open || !host) return { open:false, show, close, list, files, removeHost, gitRoute:matched ? route : undefined, view:null };
   const scope = matched ? JSON.stringify(route) : undefined;
   const openTabs = sessions.filter(s => s.host_id === host.id && s.state === "Connected" &&
     route && matchesRoute(s, endpoints.get(s.id), route))
@@ -158,7 +158,7 @@ export function useProjects(props: Options) {
           const cap = await invoke("shell_capability", { sid: target }).catch(() => null);
           if (!foreground()) return stopped();
           if (cap?.integration_present && cap.prompt_ready) {
-            const cancel = action.endsWith("_status") && (project.tool === "claude" || project.tool === "codex")
+            const cancel = typeof action === "string" && action.endsWith("_status") && (project.tool === "claude" || project.tool === "codex")
               ? props.armProjectHooks(target, project.path, project.tool) : undefined;
             try {
               await invoke("launch_workspace_project", { sid: target, project: { path: project.path, action, route } });
@@ -178,7 +178,7 @@ export function useProjects(props: Options) {
     } catch (e) { toast("err", friendlyError(e)); }
     finally { inFlight.current = false; }
   };
-  return { open, show, close, list, files, removeHost, view: <ProjectPanel host={host} projects={list} scope={scope}
+  return { open, show, close, list, files, removeHost, gitRoute: matched ? route : undefined, view: <ProjectPanel host={host} projects={list} scope={scope}
     git={current?.state === "Connected" && matched && route ?
       {sid:current.id, canCreate:!current.persistent_read_only, route} : undefined}
     currentRef={currentRef} linked={linked} resumeTask={resume}

@@ -197,6 +197,9 @@ impl ChannelHandle for R34Channel {
             }),
         }
     }
+    async fn supports_hardlink_publish(&self) -> Result<bool> {
+        Ok(!matches!(self.link, LinkPlan::Unsupported))
+    }
     async fn publish_hardlink(&self, existing: &str, new: &str) -> Result<PublishOutcome> {
         self.ensure_remote(existing);
         self.ensure_remote(new);
@@ -811,7 +814,6 @@ async fn r34_download_overwrite_published() {
     let base = std::env::temp_dir().join(format!("r34-ow-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&base).unwrap();
     let dest = base.join("out.bin");
-    let dest_s = dest.display().to_string();
     // 首次下载铺底：本地已是远端旧版本（T 字节）
     let t1 = m
         .download(
@@ -1769,4 +1771,200 @@ async fn r34_reject_expired_decision() {
     m.reject_expired_decision(&Actor::Human, t.id.clone())
         .await
         .unwrap();
+}
+
+/// 长中文文件名临时文件防 ENAMETOOLONG：超 255 字节退化为定长 `.tinyssh-part-{tid}`。
+#[test]
+fn r34_part_temp_name_handles_long_utf8_filename() {
+    let tid = "t-01234567-89ab-cdef-0123-456789abcdef";
+    let short = SessionManager::part_temp_name(tid, "report.pdf");
+    assert_eq!(short, format!(".tinyssh-part-{tid}-report.pdf"));
+    assert!(short.len() <= 255);
+
+    // 70 个中文字符 = 210 字节，加上 53 字节前缀 = 263 字节 > 255
+    let long_cn = format!("{}.txt", "中文".repeat(35));
+    assert!(long_cn.len() <= 255, "目标文件名本身在 255 字节内");
+    let temp = SessionManager::part_temp_name(tid, &long_cn);
+    assert_eq!(temp, format!(".tinyssh-part-{tid}"));
+    assert!(temp.len() <= 255);
+}
+
+/// 跨主机同路径并行上传：lock_key 含 host_id，主机 A 的冲突等待不得阻塞主机 B。
+#[tokio::test]
+async fn r34_cross_host_same_target_parallel() {
+    let m = mgr();
+    let make_ssh = |sid: &str, host_id: &str| {
+        let host = Host {
+            id: host_id.into(),
+            name: host_id.into(),
+            address: "127.0.0.1".into(),
+            port: 22,
+            username: "t".into(),
+            auth_type: AuthType::Key,
+            identity_id: None,
+            tags: vec![],
+            fingerprint: None,
+            charset: Charset::Utf8,
+            shell_integration: None,
+            jump_host_id: None,
+            startup_command: None,
+        };
+        let screen = term_core::Screen::new(term_core::ScreenConfig {
+            cols: 80,
+            rows: 24,
+            scrollback: 100,
+            lossless_cap: 1 << 20,
+        });
+        let c = Arc::new(R34Channel {
+            up: TxPlan::Succeed {
+                total: T,
+                chunk: T,
+                pause_ms: 1,
+            },
+            down: TxPlan::Fail { total: 1 },
+            link: LinkPlan::Committed,
+            fs: Arc::new(StdMutex::new(BTreeMap::new())),
+            race_path: StdMutex::new(None),
+            race_at_hit: AtomicU32::new(2),
+            stat_hits: AtomicU32::new(0),
+        });
+        let h = SessionHandle::new(
+            sid.into(),
+            host,
+            "ssh".into(),
+            c.clone(),
+            screen,
+            m.center.clone(),
+        );
+        register(&m, h);
+        c
+    };
+    std::fs::create_dir_all("/tmp").unwrap();
+    std::fs::write("/tmp/src.bin", b"r34-src").unwrap();
+    let ca = make_ssh("s-host-a", "host-a");
+    let _cb = make_ssh("s-host-b", "host-b");
+    ca.seed("/root/shared.bin", 123);
+
+    // 主机 A 命中同名冲突进入 AwaitingDecision
+    let ta = m
+        .upload(
+            &Actor::Human,
+            "s-host-a".into(),
+            std::path::Path::new("/tmp/src.bin"),
+            "/root/shared.bin",
+            None,
+        )
+        .await
+        .unwrap();
+    wait_status(&m, &ta.id, TransferStatus::AwaitingDecision).await;
+
+    // 主机 B 上传相同远端路径 /root/shared.bin，必须立即完成不受主机 A 锁阻塞
+    let tb = m
+        .upload(
+            &Actor::Human,
+            "s-host-b".into(),
+            std::path::Path::new("/tmp/src.bin"),
+            "/root/shared.bin",
+            None,
+        )
+        .await
+        .unwrap();
+    let done_b = wait_terminal(&m, &tb.id).await;
+    assert_eq!(done_b.status, TransferStatus::Succeeded);
+    m.cancel_transfer(&Actor::Human, ta.id).await.unwrap();
+}
+
+/// 预检冲突待决释放并发闸：同会话 2 个冲突任务停在 AwaitingDecision 时，
+/// 第 3 个不冲突任务必须立即完成，不被 5 分钟决策窗饿死。
+#[tokio::test]
+async fn r34_awaiting_decision_releases_concurrency_gates() {
+    let m = mgr();
+    let (h, c) = mk(
+        m.center.clone(),
+        TxPlan::Succeed {
+            total: T,
+            chunk: T,
+            pause_ms: 1,
+        },
+        TxPlan::Fail { total: 1 },
+        LinkPlan::Committed,
+    );
+    register(&m, h);
+    c.seed("/root/c1.bin", 10);
+    c.seed("/root/c2.bin", 20);
+
+    let t1 = m
+        .upload(
+            &Actor::Human,
+            "s-r34".into(),
+            std::path::Path::new("/tmp/a.bin"),
+            "/root/c1.bin",
+            None,
+        )
+        .await
+        .unwrap();
+    let t2 = m
+        .upload(
+            &Actor::Human,
+            "s-r34".into(),
+            std::path::Path::new("/tmp/b.bin"),
+            "/root/c2.bin",
+            None,
+        )
+        .await
+        .unwrap();
+    wait_status(&m, &t1.id, TransferStatus::AwaitingDecision).await;
+    wait_status(&m, &t2.id, TransferStatus::AwaitingDecision).await;
+
+    // 会话并发上限为 2，但前两张已释放闸等待裁决，第 3 个不冲突任务应直接跑通
+    let t3 = m
+        .upload(
+            &Actor::Human,
+            "s-r34".into(),
+            std::path::Path::new("/tmp/c.bin"),
+            "/root/fresh.bin",
+            None,
+        )
+        .await
+        .unwrap();
+    let done3 = wait_terminal(&m, &t3.id).await;
+    assert_eq!(done3.status, TransferStatus::Succeeded);
+
+    m.cancel_transfer(&Actor::Human, t1.id).await.unwrap();
+    m.cancel_transfer(&Actor::Human, t2.id).await.unwrap();
+}
+
+/// 服务端不支持 hardlink@openssh.com 时在预检即快速失败，不进入数据阶段浪费带宽。
+#[tokio::test]
+async fn r34_upload_preflight_hardlink_unsupported_skips_data_phase() {
+    let m = mgr();
+    let (h, c) = mk(
+        m.center.clone(),
+        TxPlan::Succeed {
+            total: 1024 * 1024,
+            chunk: 65_536,
+            pause_ms: 1,
+        },
+        TxPlan::Fail { total: 1 },
+        LinkPlan::Unsupported,
+    );
+    register(&m, h);
+    let t = m
+        .upload(
+            &Actor::Human,
+            "s-r34".into(),
+            std::path::Path::new("/tmp/src.bin"),
+            "/root/no-hardlink.bin",
+            None,
+        )
+        .await
+        .unwrap();
+    let done = wait_terminal(&m, &t.id).await;
+    assert_eq!(done.status, TransferStatus::Failed);
+    assert_eq!(done.bytes_done, 0, "预检拦下时不应传输任何字节");
+    assert!(
+        c.get(&format!("/root/.tinyssh-part-{}-no-hardlink.bin", t.id))
+            .is_none(),
+        "不应产生远端临时文件"
+    );
 }

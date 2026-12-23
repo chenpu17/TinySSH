@@ -30,13 +30,15 @@ module.exports = {
     await page2.goto(BASE, { waitUntil: "domcontentloaded" });
     await page2.waitForTimeout(1200);
     const hostTxt2 = await page2.evaluate(() => document.body.innerText);
-    ck.check("en 启动：主机栏「本机」节头变 This machine（卡名=主机数据不译）",
+    ck.check("en 启动：主机栏「本机」节头变 This machine",
       (await page2.evaluate(() => document.querySelector('[data-testid="local-host-section"] h4')?.textContent)) === "This machine",
       await page2.evaluate(() => document.querySelector('[data-testid="local-host-section"]')?.innerText ?? "NO SECTION"));
     ck.check("en 启动：欢迎页主行动钮变 Add host",
       hostTxt2.includes("Add host"), "");
     ck.check("en 启动：状态栏传输 chip 变 Transfers",
       hostTxt2.includes("Transfers"), "");
+    ck.eq("英文文档语言", await page2.locator("html").getAttribute("lang"), "en");
+    ck.eq("内置本机名已翻译", await page2.locator(".host-name").filter({ hasText: "This machine" }).count(), 1);
     await page2.click(".hb-settings");
     await page2.waitForTimeout(600);
     ck.check("en 启动：设置标题变 Settings",

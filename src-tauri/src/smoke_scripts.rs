@@ -2570,8 +2570,6 @@ pub(crate) fn r41_smoke_script(run_id: &str, mode: &str) -> String {
     item.click();
     return 'ok';
   };
-  const logRows = () => [...document.querySelectorAll('[data-testid="log-row"]')];
-  const logMetas = () => [...document.querySelectorAll('[data-testid="log-row"] .tl-meta')].map((m) => m.textContent || '');
   const openSettingsCreds = async () => {
     click('.hb-settings');
     if (!await waitFor(() => (document.querySelector('[data-testid="settings-cat-credentials"]') ? true : null), 60)) return false;
@@ -2631,85 +2629,6 @@ pub(crate) fn r41_smoke_script(run_id: &str, mode: &str) -> String {
         await markSync('r41a-snapshot-hold（主机改名改址后，详情仍是连接当时身份）');
         click('[data-testid="cd-close"]');
         return title('r41a-DONE');
-      }
-
-      if (MODE === 'r41b') {
-        // 真审计库决定有哪些动作——不预设「必有 exec」（本容器无 shell 集成，Shell 模式执行会被拒，
-        // 硬编码 exec 会把「筛选坏了」和「这类事件不存在」混为一谈）。取真实存在的动作来验筛选。
-        const probe = await inv('audit_query', { sid: sess.id, limit: 100 });
-        if (!probe.events.length) return title('FAIL-no-audit-events');
-        const pick = probe.events[0].action;
-        await sleep(300);
-        const op = await openTools('活动记录');
-        if (op !== 'ok') return title('FAIL-open-log:' + op);
-        if (!await waitFor(() => (document.querySelector('[data-testid="log-note"]') ? true : null), 60)) return title('FAIL-no-log');
-        if (txt('[data-testid="tp-title"]') !== '活动记录') return title('FAIL-not-workspace-view:' + txt('[data-testid="tp-title"]'));
-        await markSync('r41b-panel-ok（活动记录=右侧工作区视图）');
-        // 默认当前会话 + 真实身份（主机名/会话 id 来自真审计库）
-        if (document.querySelector('[data-testid="log-scope-current"]')?.getAttribute('aria-pressed') !== 'true') return title('FAIL-default-scope');
-        const nCur = logRows().length ? logRows().length : (await waitFor(() => (logRows().length ? logRows().length : null), 80)) || 0;
-        if (nCur === 0) return title('FAIL-no-current-rows|note=' + txt('[data-testid="log-note"]') + '|empty=' + (txt('[data-testid="log-empty"]') || txt('[data-testid="log-empty-nosession"]') || txt('[data-testid="log-err"]') || '?'));
-        const metas = logMetas();
-        if (!metas.every((m) => m.includes('r41-a') && m.includes(sess.id.slice(0, 8)))) return title('FAIL-identity:' + metas[0]);
-        if (!metas.every((m) => stampOk(m))) return title('FAIL-time-date:' + metas[0]);
-        if (!/UTC[+-]\d{2}:\d{2}/.test(txt('[data-testid="log-note"]') || '')) return title('FAIL-tz-note');
-        await markSync('r41b-identity-ok（默认当前会话；行含主机名/会话 id/日期/时区）');
-        // 全部会话 ⊇ 当前
-        click('[data-testid="log-scope-all"]');
-        await waitFor(() => (logRows().length !== nCur ? true : null), 60);
-        await sleep(300);
-        const nAll = logRows().length;
-        if (nAll < nCur) return title('FAIL-scope-subset:' + nCur + '->' + nAll);
-        await markSync('r41b-scope-ok（可切全部会话且为超集）');
-        // 事件类型筛选：选一个真存在的动作，结果应全为该动作
-        const opt = [...document.querySelectorAll('[data-testid="log-action"] option')].find((o) => o.value === pick);
-        if (!opt) return title('FAIL-action-not-selectable:' + pick);
-        setSelect('[data-testid="log-action"]', pick);
-        await sleep(700);
-        const acts = logRows().map((r) => r.dataset.action);
-        if (acts.length === 0 || !acts.every((a) => a === pick)) return title('FAIL-filter-action:' + pick + '|' + acts.join(','));
-        await markSync('r41b-filter-action-ok（事件类型筛选：全为 ' + pick + '）');
-        setSelect('[data-testid="log-action"]', '');
-        await sleep(600);
-        // 人类/Agent 筛选
-        setSelect('[data-testid="log-actor"]', 'human');
-        await sleep(700);
-        const hs = logRows().map((r) => r.dataset.actor);
-        if (hs.length === 0 || !hs.every((a) => a === 'human')) return title('FAIL-filter-human:' + hs.join(','));
-        setSelect('[data-testid="log-actor"]', 'agent');
-        await sleep(700);
-        const ags = logRows().map((r) => r.dataset.actor);
-        if (!ags.every((a) => a === 'agent')) return title('FAIL-filter-agent:' + ags.join(','));
-        // 真审计库侧交叉对账：人类/Agent 两类各自纯净，且两类之和 = 全量（筛选不丢行）
-        const qh = await inv('audit_query', { sid: null, limit: 500, actorKind: 'human' });
-        const qa = await inv('audit_query', { sid: null, limit: 500, actorKind: 'agent' });
-        const qAll = await inv('audit_query', { sid: null, limit: 500 });
-        if (!qh.events.length || !qh.events.every((e) => e.actor_kind === 'human')) return title('FAIL-store-human');
-        if (!qa.events.every((e) => e.actor_kind === 'agent')) return title('FAIL-store-agent');
-        if (qh.total + qa.total !== qAll.total) return title('FAIL-actor-partition:' + qh.total + '+' + qa.total + '!=' + qAll.total);
-        await markSync('r41b-filter-actor-ok（人类/Agent 筛选各自成立，两类之和=全量）');
-        setSelect('[data-testid="log-actor"]', '');
-        await sleep(600);
-        // seq 游标翻页：真审计库口径，不重不漏、total 稳定
-        const p1 = await inv('audit_query', { sid: null, limit: 2 });
-        const p2 = await inv('audit_query', { sid: null, limit: 2, beforeSeq: p1.events[p1.events.length - 1].seq });
-        const s1 = p1.events.map((e) => e.seq), s2 = p2.events.map((e) => e.seq);
-        if (!(s2.length > 0 && s2.every((s) => s < s1[s1.length - 1]))) return title('FAIL-cursor-order:' + s1 + '|' + s2);
-        if (!s1.every((s) => !s2.includes(s))) return title('FAIL-cursor-overlap:' + s1 + '|' + s2);
-        if (p1.total !== p2.total || p1.total <= 0) return title('FAIL-cursor-total:' + p1.total + '|' + p2.total);
-        await markSync('r41b-cursor-ok（seq 游标翻页不重不漏、total 不缩水）');
-        // 会话关闭后记录仍在，且仍带主机身份（§6.1 快照）
-        const before = logRows().length;
-        await inv('close_session', { sid: sess.id });
-        await sleep(900);
-        click('[data-testid="log-refresh"]');
-        await sleep(900);
-        const metas2 = logMetas();
-        if (metas2.length < before) return title('FAIL-rows-lost:' + before + '->' + metas2.length);
-        const mine = metas2.filter((m) => m.includes(sess.id.slice(0, 8)));
-        if (mine.length === 0 || !mine.every((m) => m.includes('r41-a'))) return title('FAIL-identity-after-close:' + (mine[0] || '（无）'));
-        await markSync('r41b-after-close-ok（会话关闭后记录仍在并保留主机身份）');
-        return title('r41b-DONE');
       }
 
       if (MODE === 'r41c') {
@@ -2961,15 +2880,13 @@ pub(crate) fn r26_smoke_script(run_id: &str) -> String {
 "#;
     base.replace("__RUN__", run_id)
 }
-/// 对共享 docker sshd 双主机验证 shell 集成治理与委托：
+/// 对共享 docker sshd 双主机验证 shell 集成启用与禁用：
 /// A) r24-on（shell_integration 显式 true）——UI 点卡真路径建连 → TOFU/密码 →
 ///    integration Ready（事件+list_sessions 双证）→ shell_capability 全真 →
 ///    exec_human（Shell 模式）成功；
 /// B) r24-off（显式 false，DC3.2 新建默认关的显式变体）——建连 → integration
 ///    Disabled、无注入 → shell_capability host_setting=false → exec_human 拒绝
 ///    shell_integration_unavailable（available 载荷对账）；
-/// C) delegate_session（Human）→ control_owner 翻 Agent + 审计 session_delegated；
-/// D) B01：AUTOCONNECT local 会话 owner=Human + 审计 session_created.owner。
 /// Fresh 模式放行路径无 tauri 面（exec_human 恒 Shell 模式）——由 core r24_tests
 /// B12 覆盖，此处不主张。事件监听同 r19（transformCallback 内部通道，失败降级）。
 pub(crate) fn r24_smoke_script(run_id: &str) -> String {
@@ -3083,23 +3000,6 @@ pub(crate) fn r24_smoke_script(run_id: &str) -> String {
       const avail = (denied && denied.detail && denied.detail.available) || {};
       if (avail.host_setting !== false || avail.integration_present !== false) return title('FAIL-off-exec-payload:' + JSON.stringify(denied.detail));
       await markSync('r24-off-rejected');
-      // C) 委派（DC2.2）：Human → Agent + 审计
-      await inv('delegate_session', { sid: sOff.id, goal: 'r24-smoke-goal' });
-      const dl = await waitFor(async () => {
-        const ss = await inv('list_sessions', {});
-        const row = ss.find((x) => x.id === sOff.id);
-        return row && row.control_owner === 'Agent' ? row : null;
-      }, 30);
-      if (!dl) return title('FAIL-delegate-owner');
-      const aud = await inv('audit_query', { sid: null, limit: 100 });
-      const ev = (aud.events || []).find((x) => x.action === 'session_delegated');
-      if (!ev) return title('FAIL-delegate-audit');
-      await markSync('r24-delegate-ok');
-      // D) B01：AUTOCONNECT local 会话 owner=Human（审计 session_created.owner）
-      const cr = (aud.events || []).filter((x) => x.action === 'session_created');
-      if (!cr.length || !cr.every((x) => x.payload_json && x.payload_json.owner === 'Human'))
-        return title('FAIL-b01-owner:' + JSON.stringify(cr.map((x) => x.payload_json)));
-      await markSync('r24-b01-ok');
       // 事件面：r24-on 收到 Ready（监听成功才断言）
       if (evOn) {
         const onEvs = evs.filter((x) => x.session_id === sOn.id).map((x) => x.state);

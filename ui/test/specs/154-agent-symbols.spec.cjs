@@ -46,6 +46,7 @@ module.exports = {
     await finish(original);
     await mark(original,"'~/bin/gemini' --resume");
     await active.locator('[data-kind="gemini"]').waitFor();
+    ck.eq("侧栏普通会话同步前台工具",await page.locator('.host-terminal[data-sid="s-demo-0001"] .session-symbol').getAttribute("data-kind"),"gemini");
     await page.evaluate(() => window.releaseRecognition());
     await page.waitForTimeout(80);
     ck.eq("迟到的旧请求不能覆盖当前命令",await active.locator(".session-symbol").getAttribute("data-kind"),"gemini");
@@ -95,7 +96,7 @@ module.exports = {
         tab: el.parentElement.clientWidth, retention: el.parentElement.querySelector(".tab-retention")?.clientWidth,
       })));
       ck.check(scope + " 小窗放大后图标和标签仍可见", widths.length === 3 &&
-        widths.every(t => t.icon >= 14 && t.label >= 30 && t.retention >= 20), JSON.stringify(widths));
+        widths.every(t => t.icon >= 14 && t.label >= 30 && !t.retention), JSON.stringify(widths));
     }
     await page.locator(".tab-all").click();
     await id("session-filter").fill("PROD claude");

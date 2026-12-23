@@ -30,7 +30,21 @@ async fn capture_roundtrip_contains_scene() {
         .extend(["logs".to_string(), "db".to_string()]);
     let n = m.capture_restore_snapshots().await;
     assert_eq!(n, 1, "一个会话应出一条快照");
+    let raw = m.center.vault.get_setting(RESTORE_KV_KEY).unwrap().unwrap();
+    assert!(
+        raw.starts_with("sealed:v1:") && !raw.contains("scene-line-42") && !raw.contains("h-t")
+    );
     let entries = m.read_restore_snapshots().await;
+    let legacy = serde_json::to_string(&entries).unwrap();
+    m.center.vault.set_setting(RESTORE_KV_KEY, &legacy).unwrap();
+    assert_eq!(m.read_restore_snapshots().await.len(), 1);
+    let migrated = m.center.vault.get_setting(RESTORE_KV_KEY).unwrap().unwrap();
+    assert!(migrated.starts_with("sealed:v1:") && migrated != raw);
+    m.center
+        .vault
+        .set_setting(RESTORE_KV_KEY, &(raw + "AAAA"))
+        .unwrap();
+    assert!(m.read_restore_snapshots().await.is_empty());
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].host_id, "h-t");
     assert!(!entries[0].saved_at.is_empty());
@@ -333,6 +347,7 @@ fn entry_of(host: &str, huge: bool) -> RestoreEntry {
         tmux_panes: Vec::new(),
         tab_name: None,
         local_shell: None,
+        local_cwd: None,
         view_id: None,
         checkpoint: session_api::ScreenCheckpoint {
             cols: 80,
@@ -386,4 +401,62 @@ fn guard_entries_caps_and_filters_oversize() {
     let kept2 = guard_entries(many);
     assert_eq!(kept2.len(), 8);
     assert_eq!(kept2[0].host_id, "h4", "丢最旧");
+}
+
+#[tokio::test]
+async fn cancelled_exec_removes_waiter_before_slot_is_granted() {
+    let (_m, h) = harness().await;
+    let _slot = h.exec_slot.lock().await;
+    let pending = h.clone();
+    let task =
+        tokio::spawn(async move { pending.exec(&Actor::Human, "pwd", Default::default()).await });
+    tokio::task::yield_now().await;
+    assert_eq!(h.pending.lock().unwrap().len(), 1);
+    task.abort();
+    let _ = task.await;
+    assert_eq!(h.queue_waiters.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(h.pending.lock().unwrap().is_empty());
+    assert!(h.live_execs.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn shell_cancel_or_abort_clears_running_and_active_capture() {
+    for abort in [false, true] {
+        let (m, h) = harness().await;
+        h.screen
+            .lock()
+            .await
+            .feed(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        let pending = h.clone();
+        let task = tokio::spawn(async move {
+            pending
+                .exec(
+                    &Actor::Human,
+                    "pwd",
+                    session_api::ExecOpts {
+                        mode: session_api::ExecMode::Shell,
+                        ..Default::default()
+                    },
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+        let id = h.running.lock().unwrap().keys().next().unwrap().clone();
+        h.screen.lock().await.feed(b"\x1b]133;C\x07partial");
+        if abort {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+        } else {
+            m.cancel_exec(&Actor::Human, h.id.clone(), id.clone())
+                .await
+                .unwrap();
+            assert!(matches!(
+                task.await.unwrap(),
+                Err(session_api::Error::Cancelled)
+            ));
+        }
+        assert!(h.running.lock().unwrap().is_empty());
+        assert!(h.live_execs.lock().unwrap().is_empty());
+        assert!(!h.screen.lock().await.cancel_capture(&id));
+    }
 }

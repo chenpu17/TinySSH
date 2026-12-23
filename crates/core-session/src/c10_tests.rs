@@ -142,6 +142,8 @@ fn mk_attempt(id: &str, phase: AttemptPhase, age_secs: i64) -> Arc<AttemptEntry>
         cancel_rx,
         term: AtomicBool::new(phase.is_terminal()),
         local_shell: None,
+        restoring: false,
+        local_cwd: None,
     })
 }
 

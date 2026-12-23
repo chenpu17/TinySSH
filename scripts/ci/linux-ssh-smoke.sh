@@ -70,6 +70,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 unset TINYSSH_LIVE_INSTALL_PUBKEY TINYSSH_LIVE_DB TINYSSH_LIVE_HOST_ID TINYSSH_LIVE_KEY_PASSPHRASE
 export TINYSSH_DB="$tmp/smoke.db"
+export TINYSSH_CONTAINER_PREVIEW_HTTP=1
 export TINYSSH_LIVE_ADDRESS=127.0.0.1 TINYSSH_LIVE_USER=tester TINYSSH_LIVE_SSH_KEY="$tmp/id"
 export TINYSSH_LIVE_SESSIOND_BIN="${CARGO_TARGET_DIR:-$PWD/target}/$target/release/tinyssh-sessiond"
 export "CARGO_TARGET_$(printf %s "$target" | tr 'a-z-' 'A-Z_')_LINKER=rust-lld"
@@ -83,6 +84,10 @@ container=$(docker run -d --init --platform "linux/$platform" -p 127.0.0.1::22 \
     if ! apk info -e openssh-server bash vim htop procps coreutils >/dev/null; then
       apk add --no-cache openssh-server bash vim htop procps coreutils
     fi
+    mkdir -p /tmp/preview-http
+    echo TINYSSH_PREVIEW_OK > /tmp/preview-http/result.txt
+    if ! command -v httpd >/dev/null; then apk add --no-cache busybox-extras; fi
+    httpd -p 127.0.0.1:5173 -h /tmp/preview-http
     adduser -D -s /bin/bash tester
     passwd -d tester
     mkdir -p /run/sshd /home/tester/.ssh

@@ -89,7 +89,7 @@ C=客户端，S=远端。请求使用非零 request_id；异步事件使用 0。
 | 12/13 | RENEW_WRITER/RENEWED | C→S/S→C, stream | attachment_id,control_epoch；回复 ttl_ms；服务端单调时钟 |
 | 14/15 | RELEASE_WRITER/REVOKED | C→S/S→C, stream | attachment_id,control_epoch；回复或异步撤销 reason |
 | 16/17 | INPUT/INPUT_RESULT | C→S/S→C, stream | §7 二进制；结果 input_id,status,written_bytes nullable |
-| 28/17 | AGENT_INPUT/INPUT_RESULT | C→S/S→C, stream | 需同时协商 `foreground_agent_v1` 与 `agent_status_v1`。沿用 §7 的单帧输入、附件标识、写租约、输入序号与回执，仅允许固定的 Claude Code 或 Codex 临时 Hook 启动模板。禁用自动重放 |
+| 28/17 | AGENT_INPUT/INPUT_RESULT | C→S/S→C, stream | 需同时协商 `foreground_agent_v1` 与 `agent_status_v1`。沿用 §7 的单帧输入、附件标识、写租约、输入序号与回执，仅允许固定的 Claude Code 或 Codex 临时 Hook 启动模板。双方另行协商 `codex_model_hook_v1` 后，Codex 模板额外包含 `PreModelRequest` 和 `Interrupt`。旧端仍用原五项模板。禁用自动重放 |
 | 18/19 | RESIZE/RESIZED | C→S/S→C, stream | attachment_id,control_epoch,cols,rows；实际结果 event_seq 或 unchanged；仍由 RESIZE_EVENT 在数据序列中重放 |
 | 1A/1B | DETACH/DETACHED | C→S/S→C, stream | attachment_id；释放 lease/stream，不终止 PTY |
 | 1C/1D | TERMINATE/TERMINATE_RESULT | C→S/S→C, 0 | op_id,session_id,session_epoch,termination_policy；明确用户授权；结果 accepted/exited/unknown |

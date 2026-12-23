@@ -10,10 +10,12 @@ import { isTurnRunning } from "./types";
 
 export interface StreamConsoleProps {
   drafts: Map<string, string>;
+  appendRef?: React.RefObject<((value:string)=>void)|null>;
   inert: boolean;
   onPasteLive: (text: string | null, start: string | null) => void;
   session: SessionInfo;
   username?: string;
+  searchRef?: React.RefObject<(() => void) | null>;
   contextBar?: false | ((search: React.ReactNode) => React.ReactNode);
   recovery?: React.ReactNode;
   blocks: BlockInfo[];
@@ -40,7 +42,7 @@ export interface StreamConsoleProps {
  */
 export function StreamConsole({
   inert,
-  drafts,
+  drafts, appendRef,
   onPasteLive,
   session,
   username, contextBar, recovery,
@@ -55,6 +57,7 @@ export function StreamConsole({
   onOpenUrl,
   onOpenPath,
   onInterrupt,
+  searchRef,
   onSwitchClassic,
 }: StreamConsoleProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -64,6 +67,16 @@ export function StreamConsole({
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
   const [failedOnly, setFailedOnly] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (!searchRef || isAltScreen || !contextBar) return;
+    searchRef.current = () => {
+      setSearching(true);
+      searchInput.current?.focus();
+      searchInput.current?.select();
+    };
+    return () => { searchRef.current = null; };
+  }, [searchRef, isAltScreen, !!contextBar]);
   const searchToggle = useRef<HTMLButtonElement>(null);
   const closeSearch = () => {
     setSearching(false);
@@ -137,6 +150,7 @@ export function StreamConsole({
     };
     const onScroll = () => {
       const top = list.scrollTop;
+      list.toggleAttribute("data-scrolled", top > 0);
       // 历史占位行替换或折叠时，浏览器会先收紧滚动上限，随后才报告新高度。
       // 无滚动手势且内容刚重排的回退不算上翻。读历史期间只在真正回到底部时恢复跟随。
       if (pinned && top < lastTop && awaitingTurn.current && inner.offsetHeight !== lastHeight) {
@@ -207,7 +221,7 @@ export function StreamConsole({
           searchToggle.current?.focus();
         }
       }}>
-        <input autoFocus data-testid="turn-search" value={query} onChange={e=>setQuery(e.target.value)}
+        <input autoFocus ref={searchInput} data-testid="turn-search" value={query} onChange={e=>setQuery(e.target.value)}
           placeholder={t("搜索命令和输出")} aria-label={t("搜索命令和输出")}/>
         <span className="mono" role="status">{results.length}/{blocks.length}</span>
         <button type="button" className="ghost" data-testid="turn-errors" aria-pressed={failedOnly}
@@ -242,6 +256,7 @@ export function StreamConsole({
             searching && !results.length ? <div className="sc-empty" data-testid="turn-no-results">{t("当前记录中没有匹配的命令")}</div> :
             <TurnWindow>{results.map(i => (
               <TurnCard
+                onSwitchClassic={onSwitchClassic}
                 key={turnKeys[i]}
                 block={blocks[i]}
                 index={i}
@@ -268,9 +283,10 @@ export function StreamConsole({
       )}
 
       <CommandComposer
+        local={session.kind === "local"}
         inert={inert}
         sessionId={session.id}
-        drafts={drafts}
+        drafts={drafts} appendRef={appendRef}
         onPasteLive={onPasteLive}
         hostName={username ? `${username}@${session.host_name}` : session.host_name}
         cwd={cwd}
