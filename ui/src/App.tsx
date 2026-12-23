@@ -188,7 +188,8 @@ import { HostPersistent } from "./components/host-persistent";
 import { resumeStatus } from "./console/resume";
 import { SessionOfferBar } from "./components/session-offer";
 import { useSessionRetention, type SessionOffer } from "./workspace/useSessionRetention";
-import { localForRemote, remoteKey } from "./workspace/persistent";
+import { useRemotePersistentSync } from "./workspace/useRemotePersistentSync";
+import { localForRemote, mergePersistentRefs, remoteKey } from "./workspace/persistent";
 import { HostSymbol } from "./components/host-symbol";
 import { ToolHint } from "./components/tool-hint";
 import { SessionPicker } from "./components/session-picker";
@@ -1933,6 +1934,15 @@ export default function App() {
     if (token === refRevision.current && Array.isArray(rows)) setPersistentRefs(rows);
   }, []);
   useEffect(() => { void refreshPersistentRefs(); }, [sid, refreshPersistentRefs]);
+  const remotePersistent = useRemotePersistentSync(sessions, persistentRefs, retention.muted, refreshPersistentRefs);
+  const navPersistentRefs = useMemo(
+    () => mergePersistentRefs(persistentRefs, remotePersistent.liveByHost),
+    [persistentRefs, remotePersistent.liveByHost],
+  );
+  const savedPersistentKeys = useMemo(
+    () => new Set(persistentRefs.map(remoteKey)),
+    [persistentRefs],
+  );
   const dismissPersistentRef = useCallback((ref: RemoteSessionRef) => {
     void invoke("remove_persistent_ref", { hostId: ref.host_id, sessionId: ref.session_id, epoch:ref.session_epoch })
       .then(() => { forgetHistory(ref); return refreshPersistentRefs(); })
@@ -1941,6 +1951,7 @@ export default function App() {
   remoteEnded.current = session => {
     const row = persistentRefs.find(r => localForRemote([session],r));
     if (row) dismissPersistentRef(row);
+    remotePersistent.refreshHost(session.host_id);
     pushToast("info", t("远端会话已结束"));
   };
   const openPersistentModal = useCallback((sess: Pick<SessionInfo,"id" | "host_id" | "host_name">) => {
@@ -7763,6 +7774,7 @@ export default function App() {
             const ref = persistentRefs.find(x => x.host_id === confirm.hostId && x.session_id === remoteId && x.session_epoch === epoch);
             if (ref) forgetHistory(ref);
             await refreshPersistentRefs();
+            remotePersistent.refreshHost(confirm.hostId);
           } catch (e) {
             pushToast("err", friendlyError(e));
             return;
@@ -10230,6 +10242,7 @@ export default function App() {
   // 「已优化」的错觉；数组本身构建很便宜（几个循环），改为普通求值。
   const nextAppearance = APPEARANCES[(APPEARANCES.findIndex((a) => a.id === appearance) + 1) % APPEARANCES.length];
   const resumeRows = useMemo(() => resumeOrder(persistentRefs, sessionHistory), [persistentRefs, sessionHistory]);
+  const navResumeRows = useMemo(() => resumeOrder(navPersistentRefs, sessionHistory), [navPersistentRefs, sessionHistory]);
   const paletteItems = (() => {
     const items: PaletteItem[] = [];
     const active = sessions.find((x) => x.id === sid);
@@ -10553,7 +10566,7 @@ export default function App() {
     if (waiting) addWaiting(s.host_id);
     return waiting || notices.has(s.id) || completed.has(s.id);
   });
-  const detachedWaiting = persistentRefs.flatMap(row => {
+  const detachedWaiting = navPersistentRefs.flatMap(row => {
     const key = remoteKey(row);
     const agent = remoteAgents.get(key);
     if (agent?.phase !== "waiting" || localForRemote(sessions,row)) return [];
@@ -10735,7 +10748,7 @@ export default function App() {
     agentTasks.push({id:s.id,label:[...new Set([s.host_name,sessionLabels.get(s.id),agent.project].filter(Boolean))].join(" · "),
       agent:agent.name,status,attention,pick:()=>void attachSession(s.id)});
   }
-  for(const ref of persistentRefs){
+  for(const ref of navPersistentRefs){
     if(localForRemote(sessions,ref))continue;
     const key=remoteKey(ref),agent=remoteAgents.get(key);
     if(!agent)continue;
@@ -10868,11 +10881,11 @@ export default function App() {
             quickSessions={ordinaryTerminals("quick-", t("快速连接"))}
             hostSessions={(h, expanded) => {
               if (h.id === "local") return ordinaryTerminals(h.id, t("本地终端"));
-              const rows = (!sid && byHost && h.id === scopeId ? resumeRows : persistentRefs).filter(r => r.host_id === h.id);
+              const rows = (!sid && byHost && h.id === scopeId ? navResumeRows : navPersistentRefs).filter(r => r.host_id === h.id);
               return <>
                 {ordinaryTerminals(h.id, t("普通 SSH"))}
                 <HostPersistent remoteAgents={remoteAgents} live={liveSids} resumed={resumedOutput} notices={notices}
-                  activeAgents={activeAgents} history={sessionHistory} host={h.name} rows={rows} names={tabNames} current={sid} sessions={sessions}
+                  activeAgents={activeAgents} history={sessionHistory} host={h.name} rows={rows} savedKeys={savedPersistentKeys} names={tabNames} current={sid} sessions={sessions}
                   selected={expanded || !byHost || h.id === scopeId} pending={attaching} onOpen={row=>void reattachPersistentRef(row)}
                   onMenu={(row, x, y) => setSessionMenu({row,x,y})} />
               </>;
@@ -11521,6 +11534,8 @@ export default function App() {
           !persistentModal && !preferredHosts.has(current.host_id) &&
           <SessionOfferBar key={current.id} offer={retention.offer}
             restore={startupConfigured ? startupMode === "restore" : null}
+            remoteCount={remotePersistent.liveByHost.get(retention.offer.hostId)?.length ?? 0}
+            onViewRemote={() => { retention.dismiss(current.host_id); openPersistentModal(current); }}
             enable={auto => void confirmPersistentSession(current.host_name, undefined, retention.offer, auto && !startupConfigured)}
             dismiss={never => retention.dismiss(current.host_id, never)} />}
         {connError && (
@@ -11583,7 +11598,8 @@ export default function App() {
           const {name} = sessionSummary(row, hosts.find(h=>h.id===row.host_id)?.name ?? "",sessionHistory,
             local ? sessionLabels.get(local.id) : undefined);
           return <SessionMenu target={sessionMenu} local={local} name={name} close={()=>setSessionMenu(null)}
-            open={()=>void reattachPersistentRef(row)} forget={()=>dismissPersistentRef(row)}
+            open={()=>void reattachPersistentRef(row)}
+            forget={savedPersistentKeys.has(remoteKey(row)) ? ()=>dismissPersistentRef(row) : undefined}
             rename={value => local ? commitTabRename(local.id,value) : renameRemote(row,value)}
             detach={()=>local && requestCloseSession(local,"detach")}
             end={async ()=>{
@@ -11680,7 +11696,7 @@ export default function App() {
           onPointerDownCapture={attachHint ? () => setAttachHint(false) : undefined}
           onKeyDownCapture={attachHint ? () => setAttachHint(false) : undefined}>
           {!sid && workspaceHost ? (
-            <HostStart projects={projects.list} onProjects={projects.show} host={workspaceHost} rows={resumeRows.filter(r => r.host_id === workspaceHost.id)}
+            <HostStart projects={projects.list} onProjects={projects.show} host={workspaceHost} rows={navResumeRows.filter(r => r.host_id === workspaceHost.id)}
               history={sessionHistory} attaching={attaching} connecting={connectingIds.has(workspaceHost.id)}
               preferred={preferredHosts.has(workspaceHost.id)} resume={r=>void reattachPersistentRef(r)}
               connect={()=>void createSession(workspaceHost)} />
@@ -11958,6 +11974,7 @@ export default function App() {
                 setPersistentModal(null);
                 requestCloseSession(local,"end");
               }}
+              onRemoteDirectory={rows => remotePersistent.applyDirectory(persistentModal.hostId, rows)}
               hostName={persistentModal.hostName}
               targetArch={persistentModal.targetArch}
               version={persistentModal.targetVersion ?? appVersion ?? APP_VERSION}

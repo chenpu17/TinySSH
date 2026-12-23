@@ -363,3 +363,216 @@ async fn bridge_identity_tracks_credentials_and_jump_changes_without_exposing_se
         Err(Error::SessionNotFound)
     ));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn discover_remote_sessions_syncs_other_client_and_prunes_stale_refs() {
+    use remote_daemon::bridge::serve_bridge_connection;
+    use remote_daemon::manager::{spawn_session_manager, DaemonConfig, DaemonHandle};
+    use remote_protocol::client::BridgeClient;
+    use remote_protocol::id::{Geometry, Id128};
+    use remote_protocol::messages::TerminalProfile;
+    use session_api::transport::ExecBridgeIo;
+    use std::sync::Mutex as StdMutex;
+
+    // 1. Verify --no-autospawn does not create runtime_dir when no daemon is running.
+    let missing_dir = tempfile::tempdir().unwrap().keep().join("never-created");
+    assert!(remote_daemon::connect_or_spawn_daemon(&missing_dir, false)
+        .await
+        .is_err());
+    assert!(!missing_dir.exists());
+
+    // 2. Spin up a real in-process remote daemon and create a session from "Mac client".
+    let daemon = spawn_session_manager(DaemonConfig {
+        session_ring_bytes: 256 * 1024,
+        writer_ttl_ms: 15_000,
+        shell_override: Some(("/bin/sh".into(), vec![])),
+    });
+    let (a, b) = tokio::io::duplex(64 * 1024);
+    let (ar, aw) = tokio::io::split(a);
+    let (br, bw) = tokio::io::split(b);
+    let d_clone = daemon.clone();
+    tokio::spawn(async move {
+        let _ = serve_bridge_connection(br, bw, d_clone).await;
+    });
+    let mac_client = BridgeClient::connect(ar, aw, std::time::Duration::from_secs(5))
+        .await
+        .unwrap();
+    let mac_session = mac_client
+        .create(
+            Id128::random(),
+            "mac-claude",
+            Geometry::new(120, 32),
+            TerminalProfile::default(),
+        )
+        .await
+        .unwrap();
+
+    struct BridgeStubChannel {
+        daemon: StdMutex<Option<DaemonHandle>>,
+        seen_cmds: StdMutex<Vec<String>>,
+    }
+    #[async_trait::async_trait]
+    impl ChannelHandle for BridgeStubChannel {
+        async fn write(&self, _data: &[u8]) -> Result<()> {
+            Ok(())
+        }
+        async fn resize(&self, _cols: u16, _rows: u16) -> Result<()> {
+            Ok(())
+        }
+        async fn exec_fresh(
+            &self,
+            _cmd: &str,
+            _opts: &ExecOpts,
+            _deadline: std::time::Instant,
+            _cancel: &session_api::transport::tokio_util_sync::CancellationToken,
+        ) -> Result<FreshOutcome> {
+            Err(Error::InvalidInput("stub".into()))
+        }
+        async fn signal(&self, _sig: TransportSignal) -> Result<()> {
+            Ok(())
+        }
+        async fn force_close(&self) -> Result<()> {
+            Ok(())
+        }
+        fn subscribe_output(&self) -> broadcast::Receiver<Vec<u8>> {
+            broadcast::channel(1).1
+        }
+        async fn is_alive(&self) -> bool {
+            true
+        }
+        async fn reconnect(&self) -> Result<()> {
+            Ok(())
+        }
+        async fn close(&self) -> Result<()> {
+            Ok(())
+        }
+        async fn upload(
+            &self,
+            _local: &std::path::Path,
+            _remote: &str,
+            _cancel: &session_api::transport::tokio_util_sync::CancellationToken,
+            _progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+        ) -> Result<u64> {
+            Err(Error::InvalidInput("stub".into()))
+        }
+        async fn download(
+            &self,
+            _remote: &str,
+            _local: &std::path::Path,
+            _cancel: &session_api::transport::tokio_util_sync::CancellationToken,
+            _progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+        ) -> Result<u64> {
+            Err(Error::InvalidInput("stub".into()))
+        }
+        async fn list_dir(&self, _path: &str) -> Result<Vec<DirEntryS>> {
+            Ok(vec![])
+        }
+        async fn open_exec_bridge_io(&self, cmd: &str) -> Result<Box<dyn ExecBridgeIo>> {
+            self.seen_cmds.lock().unwrap().push(cmd.to_owned());
+            let Some(daemon) = self.daemon.lock().unwrap().clone() else {
+                return Err(Error::ConnectFailed("no daemon running".into()));
+            };
+            let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+            let (sr, sw) = tokio::io::split(server_io);
+            tokio::spawn(async move {
+                let _ = serve_bridge_connection(sr, sw, daemon).await;
+            });
+            Ok(Box::new(client_io))
+        }
+    }
+
+    let m = mgr();
+    let host_a = seed_host(&m, "prod-a", "10.0.0.1", Charset::Utf8).await;
+    let host_a_id = host_a.id.clone();
+    let ch = Arc::new(BridgeStubChannel {
+        daemon: StdMutex::new(Some(daemon.clone())),
+        seen_cmds: StdMutex::new(vec![]),
+    });
+    let screen = term_core::Screen::new(term_core::ScreenConfig {
+        cols: 80,
+        rows: 24,
+        scrollback: 100,
+        lossless_cap: 1 << 20,
+    });
+    let sid = "s-discover-a".to_string();
+    let handle = SessionHandle::new(
+        sid.clone(),
+        host_a,
+        "ssh".into(),
+        Arc::clone(&ch) as Arc<dyn ChannelHandle>,
+        screen,
+        m.center.clone(),
+    );
+    *handle.state.lock().await = SessionState::Connected;
+    register(&m, handle);
+
+    // Seed one stale ref for host_a and one ref for another host h-b.
+    m.save_persistent_ref_record(RemoteSessionRef {
+        foreground_agent: None,
+        host_id: host_a_id.clone(),
+        remote_uid: None,
+        session_id: "a".repeat(32),
+        session_epoch: "b".repeat(32),
+        name: "stale-on-a".into(),
+        cols: 80,
+        rows: 24,
+        last_cursor_event: 0,
+        last_cursor_byte: 0,
+    })
+    .unwrap();
+    m.save_persistent_ref_record(RemoteSessionRef {
+        foreground_agent: None,
+        host_id: "h-b".into(),
+        remote_uid: None,
+        session_id: "c".repeat(32),
+        session_epoch: "d".repeat(32),
+        name: "keep-on-b".into(),
+        cols: 80,
+        rows: 24,
+        last_cursor_event: 0,
+        last_cursor_byte: 0,
+    })
+    .unwrap();
+
+    // 3. Windows client discovers Mac's session over existing SSH channel with --no-autospawn.
+    let discovered = m
+        .discover_remote_sessions(&sid)
+        .await
+        .unwrap()
+        .expect("daemon responded");
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].host_id, host_a_id);
+    assert_eq!(discovered[0].session_id, mac_session.session_id.to_hex());
+    assert_eq!(discovered[0].session_epoch, mac_session.session_epoch.to_hex());
+    assert_eq!(discovered[0].name, "mac-claude");
+    assert_eq!(
+        ch.seen_cmds.lock().unwrap().as_slice(),
+        &[crate::persistent_channel::DEFAULT_REMOTE_BRIDGE_NO_AUTOSPAWN_CMD]
+    );
+
+    // Stale ref for host_a was pruned; ref for h-b was preserved; Mac's session was NOT forced into Vault.
+    let refs = m.list_persistent_ref_records();
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].host_id, "h-b");
+
+    // 4. When no daemon is running, discover returns Ok(None) and does NOT prune refs.
+    m.save_persistent_ref_record(RemoteSessionRef {
+        foreground_agent: None,
+        host_id: host_a_id,
+        remote_uid: None,
+        session_id: "e".repeat(32),
+        session_epoch: "f".repeat(32),
+        name: "offline-keep".into(),
+        cols: 80,
+        rows: 24,
+        last_cursor_event: 0,
+        last_cursor_byte: 0,
+    })
+    .unwrap();
+    *ch.daemon.lock().unwrap() = None;
+    assert_eq!(m.discover_remote_sessions(&sid).await.unwrap(), None);
+    assert_eq!(m.list_persistent_ref_records().len(), 2);
+
+    daemon.shutdown().await;
+}

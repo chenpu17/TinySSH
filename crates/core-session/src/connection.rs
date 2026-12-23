@@ -468,13 +468,24 @@ impl SessionManager {
                     && semver::Version::parse(s).is_ok()
             })
             .map(str::to_owned);
-        let rows = list
-            .entries
+        let rows = Self::map_running_remote_sessions(&host.id, list.entries);
+        let alerts = hello
+            .caps
+            .iter()
+            .any(|c| c == remote_protocol::messages::CAP_AGENT_STATUS_V1);
+        Ok((version, rows, alerts))
+    }
+
+    fn map_running_remote_sessions(
+        host_id: &str,
+        entries: Vec<remote_protocol::messages::SessionEntry>,
+    ) -> Vec<RemoteSessionRef> {
+        entries
             .into_iter()
             .filter(|entry| entry.lifecycle == remote_protocol::messages::SessionLifecycle::Running)
             .map(|entry| RemoteSessionRef {
                 foreground_agent: entry.foreground_agent.map(|a| a.as_str().into()),
-                host_id: host.id.clone(),
+                host_id: host_id.to_owned(),
                 remote_uid: None,
                 session_id: entry.session_id.to_hex(),
                 session_epoch: entry.session_epoch.to_hex(),
@@ -484,12 +495,96 @@ impl SessionManager {
                 last_cursor_event: 0,
                 last_cursor_byte: 0,
             })
-            .collect();
-        let alerts = hello
-            .caps
+            .collect()
+    }
+
+    fn prune_stale_persistent_refs_for_host(&self, host_id: &str, live: &[RemoteSessionRef]) {
+        let live_keys: std::collections::HashSet<(&str, &str)> = live
             .iter()
-            .any(|c| c == remote_protocol::messages::CAP_AGENT_STATUS_V1);
-        Ok((version, rows, alerts))
+            .map(|r| (r.session_id.as_str(), r.session_epoch.as_str()))
+            .collect();
+        let attached_keys: std::collections::HashSet<(String, String)> = {
+            let guard = self.sessions.lock().unwrap();
+            guard
+                .values()
+                .filter(|s| s.host.id == host_id)
+                .filter_map(|s| s.channel.persistent_resume_report())
+                .map(|r| (r.session_id, r.session_epoch))
+                .collect()
+        };
+        let _lock = self.persistent_refs_lock.lock().unwrap();
+        let mut refs = self.list_persistent_ref_records();
+        let before = refs.len();
+        refs.retain(|r| {
+            if r.host_id != host_id {
+                return true;
+            }
+            live_keys.contains(&(r.session_id.as_str(), r.session_epoch.as_str()))
+                || attached_keys.contains(&(r.session_id.clone(), r.session_epoch.clone()))
+        });
+        if refs.len() != before {
+            if let Ok(json) = serde_json::to_string(&refs) {
+                let _ = self
+                    .center
+                    .vault
+                    .set_setting(Self::PERSISTENT_REFS_SETTING_KEY, &json);
+            }
+        }
+    }
+
+    /// 只读发现已连接 SSH 会话所在主机上**正在运行**的远端持久会话（含其他设备创建的会话）。
+    ///
+    /// 安全与零侵入约束：
+    /// - 仅复用已连接会话（或已存在的复用桥），绝不新开 SSH 连接、绝不触发认证/指纹弹窗；
+    /// - 远端仅调用 `bridge --no-autospawn`，若远端未安装助手或当前没有运行中的守护进程，
+    ///   直接返回 `Ok(None)`，绝不自动拉起新的守护进程，也不清理本机已保存索引；
+    /// - 当远端运行中的守护进程正常应答 `list()` 时，同步清理本主机已确认消失且未接入的过期本机索引。
+    pub async fn discover_remote_sessions(&self, sid: &str) -> Result<Option<Vec<RemoteSessionRef>>> {
+        let h = self.get(sid)?;
+        if h.kind != "ssh" || *h.state.lock().await != SessionState::Connected {
+            return Ok(None);
+        }
+        let host_id = h.host.id.clone();
+
+        // 1. 优先零开销复用当前主机的活跃持久会话桥。
+        let list = if let Some(client) = self
+            .persistent
+            .get_live_bridge(&self.build_bridge_key(&h.host))
+        {
+            match client.list().await {
+                Ok(list) => list,
+                Err(_) => return Ok(None),
+            }
+        } else {
+            // 2. 在既有 SSH 会话上临时执行 --no-autospawn 桥接，仅探测已运行中的守护进程。
+            let Ok(stream) = h
+                .channel
+                .open_exec_bridge_io(
+                    crate::persistent_channel::DEFAULT_REMOTE_BRIDGE_NO_AUTOSPAWN_CMD,
+                )
+                .await
+            else {
+                return Ok(None);
+            };
+            let (r, w) = tokio::io::split(stream);
+            let Ok(client) = remote_protocol::client::BridgeClient::connect(
+                r,
+                w,
+                std::time::Duration::from_secs(5),
+            )
+            .await
+            else {
+                return Ok(None);
+            };
+            match client.list().await {
+                Ok(list) => list,
+                Err(_) => return Ok(None),
+            }
+        };
+
+        let rows = Self::map_running_remote_sessions(&host_id, list.entries);
+        self.prune_stale_persistent_refs_for_host(&host_id, &rows);
+        Ok(Some(rows))
     }
 
     fn attached_session(

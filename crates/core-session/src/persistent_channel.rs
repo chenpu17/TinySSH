@@ -44,6 +44,11 @@ use crate::persistent::PersistentBridgeRegistry;
 pub const DEFAULT_REMOTE_BRIDGE_CMD: &str =
     "exec \"$HOME/.tinyssh/sessiond/current/tinyssh-sessiond\" bridge";
 
+/// Read-only discovery bridge command: attaches ONLY to an already-running daemon without
+/// spawning a new background daemon process on hosts that do not currently run one.
+pub const DEFAULT_REMOTE_BRIDGE_NO_AUTOSPAWN_CMD: &str =
+    "exec \"$HOME/.tinyssh/sessiond/current/tinyssh-sessiond\" bridge --no-autospawn";
+
 /// Async callback used by `PersistentChannelHandle::reconnect()` to obtain a fresh `BridgeClient`.
 pub type BridgeReconnectFn =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Arc<BridgeClient>>> + Send>> + Send + Sync>;
@@ -1402,6 +1407,14 @@ impl ChannelHandle for PersistentChannelHandle {
     }
     async fn read_remote_text(&self, _path: &str) -> Result<TextSnapshot> {
         self.require_ssh()?.read_remote_text(_path).await
+    }
+
+    async fn open_exec_bridge_io(
+        &self,
+        cmd: &str,
+    ) -> Result<Box<dyn session_api::transport::ExecBridgeIo>> {
+        let stream = self.require_ssh()?.open_exec_bridge(cmd).await?;
+        Ok(Box::new(stream))
     }
     async fn replace_remote_text(
         &self,

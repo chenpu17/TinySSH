@@ -82,11 +82,26 @@ module.exports = {
     ck.check("Home 回到首个主题", await tiles.first().evaluate(el => document.activeElement === el));
     const choose = id => page.getByTestId("chrome-palette-" + id).click();
     const switching = () => page.evaluate(() => document.documentElement.classList.contains("theme-switching"));
-    await choose("sage");
-    await page.waitForTimeout(200);
-    await choose("tokyo");
-    await page.waitForTimeout(155);
-    ck.check("连续切换色板保留最后一次过渡", await switching());
+    // 在页面内用原生定时完成两次点击与 155ms 检查，避免 Playwright 慢渲染下 click() 往返耗时吃掉 320ms 过渡窗口。
+    const rapidPulse = await page.evaluate(async () => {
+      const btn = (id) => document.querySelector(`[data-testid="chrome-palette-${id}"]`);
+      const hasClass = () => document.documentElement.classList.contains("theme-switching");
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      btn("sage").click();
+      const afterFirst = hasClass();
+      await wait(200);
+      btn("tokyo").click();
+      const afterSecond = hasClass();
+      await wait(155);
+      // 距首次点击已超过 355ms（>320ms），距第二次点击约 155ms（<320ms）：仍带类即证明定时器被重置。
+      const keptAfterReset = hasClass();
+      return { afterFirst, afterSecond, keptAfterReset };
+    });
+    ck.check(
+      "连续切换色板保留最后一次过渡",
+      rapidPulse.afterFirst && rapidPulse.afterSecond && rapidPulse.keptAfterReset,
+      JSON.stringify(rapidPulse),
+    );
     await choose("eink");
     ck.check("墨水屏立即清除过渡", !(await switching()));
     await page.emulateMedia({ reducedMotion: "reduce" });

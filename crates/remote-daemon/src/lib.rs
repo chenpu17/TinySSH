@@ -127,6 +127,13 @@ pub async fn connect_or_spawn_daemon(
     runtime_dir: &Path,
     autospawn: bool,
 ) -> Result<UnixStream, IpcError> {
+    if !autospawn {
+        let sock = validate_socket_for_connect(runtime_dir)?;
+        let stream = UnixStream::connect(&sock).await?;
+        verify_peer_uid(&stream)?;
+        return Ok(stream);
+    }
+
     ipc::ensure_private_runtime_dir(runtime_dir)?;
 
     if let Ok(sock) = validate_socket_for_connect(runtime_dir) {
@@ -134,13 +141,6 @@ pub async fn connect_or_spawn_daemon(
             verify_peer_uid(&stream)?;
             return Ok(stream);
         }
-    }
-
-    if !autospawn {
-        let sock = validate_socket_for_connect(runtime_dir)?;
-        let stream = UnixStream::connect(&sock).await?;
-        verify_peer_uid(&stream)?;
-        return Ok(stream);
     }
 
     spawn_detached_daemon(runtime_dir)?;

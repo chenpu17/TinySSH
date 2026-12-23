@@ -23,7 +23,7 @@ export interface SessionOffer {
 export function useSessionRetention(toast: (kind:"err", text:string)=>void) {
   const [preferred, setPreferred] = useState(() => new Set([...ids("ui.persistentHosts"), ...ids("ui.managedHosts.v1")]));
   const saved = useRef(preferred);
-  const [muted] = useState(() => new Set(ids("ui.persistenceMuted")));
+  const [muted, setMuted] = useState(() => new Set(ids("ui.persistenceMuted")));
   const prompted = useRef(new Set<string>());
   const [offer, setOffer] = useState<SessionOffer>();
   const [detach, setDetach] = useState(() => {
@@ -37,10 +37,14 @@ export function useSessionRetention(toast: (kind:"err", text:string)=>void) {
     prompted.current.add(id);
     setOffer(prev => prev?.hostId === id ? undefined : prev);
     if (never) {
-      muted.add(id);
-      save("ui.persistenceMuted", JSON.stringify([...muted]));
+      setMuted(prev => {
+        const next = new Set(prev);
+        next.add(id);
+        save("ui.persistenceMuted", JSON.stringify([...next]));
+        return next;
+      });
     }
-  }, [muted, save]);
+  }, [save]);
   const configure = useCallback((id: string, enabled: boolean, remove = false) => {
     if (id === "local" || id.startsWith("quick-")) return;
     const next = new Set(saved.current);
@@ -51,10 +55,15 @@ export function useSessionRetention(toast: (kind:"err", text:string)=>void) {
     save("ui.managedHosts.v1", "[]");
     dismiss(id, !enabled && !remove);
     if (enabled || remove) {
-      muted.delete(id);
-      save("ui.persistenceMuted", JSON.stringify([...muted]));
+      setMuted(prev => {
+        if (!prev.has(id)) return prev;
+        const copy = new Set(prev);
+        copy.delete(id);
+        save("ui.persistenceMuted", JSON.stringify([...copy]));
+        return copy;
+      });
     }
-  }, [dismiss, muted, save]);
+  }, [dismiss, save]);
   const suggest = useCallback(async (host: Host, sid: string, current: () => boolean) => {
     const id = host.id;
     const skip = () => prompted.current.has(id) || muted.has(id) || saved.current.has(id) || !current();
@@ -68,5 +77,5 @@ export function useSessionRetention(toast: (kind:"err", text:string)=>void) {
     setDetach(on);
     save("ui.detachOnClose", on ? "1" : "0");
   };
-  return { preferred, configure, offer, dismiss, suggest, detach, rememberDetach };
+  return { preferred, muted, configure, offer, dismiss, suggest, detach, rememberDetach };
 }

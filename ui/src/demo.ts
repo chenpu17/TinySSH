@@ -2933,6 +2933,15 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
     }
     case "list_remote_sessions":
       return [null, [...demoRemoteSessions.values()].filter(x => x.host_id === args?.hostId), true];
+    case "discover_remote_sessions": {
+      const sid = args?.sid as string;
+      const s = demoState.sessions.find(x => x.id === sid);
+      if (!s || s.kind !== "ssh" || s.state !== "Connected") return null;
+      const rows = [...demoRemoteSessions.values()].filter(x => x.host_id === s.host_id);
+      const installed = demoState.settings.get(`v2.persistent.demoInstalled:${s.host_id}`) === "1" || rows.length > 0;
+      if (!installed && !s.persistent) return null;
+      return rows;
+    }
     case "set_session_retention":
     case "terminate_attached_session": {
       const s = demoState.sessions.find(x => x.id === args?.sid);

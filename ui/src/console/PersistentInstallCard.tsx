@@ -42,6 +42,7 @@ export interface PersistentInstallCardProps {
   onDetach: (local: SessionInfo) => void;
   onAttach: (ref: RemoteSessionRef, local?: SessionInfo) => void;
   onTerminate: (local: SessionInfo, name: string) => void;
+  onRemoteDirectory?: (rows: RemoteSessionRef[]) => void;
   onDecline: () => void;
 }
 
@@ -62,7 +63,7 @@ export function PersistentInstallCard({
   onBundleDirChange,
   onPickBundleDir,
   busy = false,
-  target, promptState, onLaunch, autoDetach, setAutoDetach, onAuthorize, hostId, preferPersistent, setPreferred, sessions, onAttach, onTerminate,
+  target, promptState, onLaunch, autoDetach, setAutoDetach, onAuthorize, hostId, preferPersistent, setPreferred, sessions, onAttach, onTerminate, onRemoteDirectory,
   onDecline, activeSid, onDetach,
 }: PersistentInstallCardProps) {
   const ref = useRef<HTMLDivElement>(null);
@@ -100,6 +101,7 @@ export function PersistentInstallCard({
       setSupportsAlerts(alerts);
       setRunning(version);
       setRemote(rows);
+      onRemoteDirectory?.(rows);
       // Listing can start an idle daemon. Sample only after it returns, once per refresh.
       if (!targetSid) { setUsage(null); return; }
       void invoke("persistent_daemon_usage", { sid: targetSid })

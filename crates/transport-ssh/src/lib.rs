@@ -1298,6 +1298,14 @@ impl session_api::transport::InteractiveChannel for SshPaneChannel {
 
 #[async_trait]
 impl ChannelHandle for SshChannel {
+    async fn open_exec_bridge_io(
+        &self,
+        cmd: &str,
+    ) -> Result<Box<dyn session_api::transport::ExecBridgeIo>> {
+        let stream = self.open_exec_bridge(cmd).await?;
+        Ok(Box::new(stream))
+    }
+
     async fn write(&self, data: &[u8]) -> Result<()> {
         self.write_bytes(data).await
     }

@@ -15,7 +15,7 @@ export function SessionMenu({target, local, name, close, rename, open, detach, e
   open: () => void;
   detach: () => void;
   end: () => void;
-  forget: () => void;
+  forget?: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(name);
@@ -43,7 +43,7 @@ export function SessionMenu({target, local, name, close, rename, open, detach, e
       <button type="button" className="sm-item" role="menuitem" onClick={act(open)}>{local && local.state !== "Disconnected" ? t("切换到标签") : t("继续")}</button>
       <button type="button" className="sm-item" role="menuitem" onClick={()=>setEditing(true)}>{t("重命名会话")}</button>
       {local && <button type="button" className="sm-item" role="menuitem" onClick={act(detach)}>{t("断开连接")}</button>}
-      {!local && <button type="button" className="sm-item" role="menuitem" onClick={act(forget)}>{t("移除本机记录")}</button>}
+      {!local && forget && <button type="button" className="sm-item" role="menuitem" onClick={act(forget)}>{t("移除本机记录")}</button>}
       {(!local || (local.state==="Connected" && !local.persistent_read_only)) &&
         <button type="button" className="sm-item tm-danger" role="menuitem" onClick={act(end)}>{local ? t("结束会话") : t("接回并确认结束…")}</button>}
     </div>

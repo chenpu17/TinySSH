@@ -6,9 +6,9 @@ import { IconChevronDown, IconChevronRight } from "../icons";
 import { localForRemote, remoteKey } from "../workspace/persistent";
 import { AgentActivity, agentPhase, phaseText } from "./agent-activity";
 import { SessionSymbol } from "./session-symbol";
-import { noticeText, type AgentNotice, sessionSummary, viewedAgo, type ActiveAgents, type HistoryMap } from "../workspace/session-history";
+import { agentLabel, noticeText, type AgentNotice, sessionSummary, viewedAgo, type ActiveAgents, type HistoryMap } from "../workspace/session-history";
 
-export function HostPersistent({ remoteAgents, live, resumed, notices, activeAgents, history, host, rows, sessions, current, names, pending, onOpen, onMenu, selected }: {
+export function HostPersistent({ remoteAgents, live, resumed, notices, activeAgents, history, host, rows, savedKeys, sessions, current, names, pending, onOpen, onMenu, selected }: {
   host: string;
   live: ReadonlySet<string>;
   resumed: ReadonlySet<string>;
@@ -17,6 +17,7 @@ export function HostPersistent({ remoteAgents, live, resumed, notices, activeAge
   remoteAgents: ActiveAgents;
   notices: ReadonlyMap<string, AgentNotice>;
   rows: RemoteSessionRef[];
+  savedKeys?: ReadonlySet<string>;
   sessions: SessionInfo[];
   current: string | null;
   names: Record<string, string>;
@@ -44,15 +45,16 @@ export function HostPersistent({ remoteAgents, live, resumed, notices, activeAge
           {t("持久会话")} <small>{rows.length}</small>
         </button>
         {open && rows.map(row => {
+          const key = remoteKey(row);
           const local = localForRemote(sessions, row);
           const active = local?.id === current;
-          const info = local ? activeAgents.get(local.id) : remoteAgents.get(remoteKey(row));
+          const info = local ? activeAgents.get(local.id) : remoteAgents.get(key);
           const notice = local && notices.get(local.id);
-          const agent = info?.name;
+          const agent = info?.name || (!local ? agentLabel(row.foreground_agent) : undefined);
           const phase = local ? agentPhase(local, activeAgents, live, notices, resumed) : info?.phase === "done" ? undefined : info?.phase;
           const { name, viewed, tool } = sessionSummary(row, host, history, local && names[local.id], (info ?? notice)?.project);
           const ago = active ? "" : viewedAgo(viewed, now);
-          const connection = local ? stateLabel(local.state).text : t("已断开");
+          const connection = local ? stateLabel(local.state).text : (savedKeys && !savedKeys.has(key) ? t("远端运行中") : t("已断开"));
           const activity = phase ? phaseText(phase) : info?.phase === "done" ? t("本轮已完成") : notice ? noticeText(notice) : "";
           const state = [connection, local?.persistent_read_only && t("只读"), activity].filter(Boolean).join(" · ");
           const busy = pending.has(remoteKey(row));

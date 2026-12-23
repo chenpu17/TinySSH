@@ -1,7 +1,7 @@
 # 已知问题 / 待排期
 
 > 记录用户反馈与开发中发现的非阻塞问题。修复后把「状态」改为已修复，并补验证方式。
-> 最后更新于 2026-12-22
+> 最后更新于 2026-12-23
 
 ### KI-191 · 2.1 重连后短时无法输入、文档相对链接失败和退出残留编辑副本
 
@@ -103,7 +103,7 @@ KI-188 追加复验发现切换目录后立即点击相对路径时，悬停信�
 
 2.1 开发分支修复。macOS 原生窗口中启动 agy、退出并立即运行 Claude Code，曾观察到 Zsh 将光标报告的行列号拼进下一条命令，返回 127。此前本地 PTY 读取线程对所有系统、每次 DSR 查询都回送固定位置，终端也会发送真实位置。现由 Unix 终端负责应答，Windows 保留启动阶段的单次 ConPTY 兜底握手。
 
-验证方式为 `cargo test -p transport-pty conpty_dsr_only` 与 `node scripts/ci/desktop-smoke.mjs --local-stream --offline-agents`。独立查询只许收到一份 CPR。修复后实测 Codex 与 agy 能依次退出，Claude Code 正常进入联网检查，隔离环境不允许联网。Windows 仅验证跨分片解析逻辑，仍需原生 ConPTY 复验。
+验证方式为 `cargo test -p transport-pty conpty_dsr_only` 与 `node scripts/ci/desktop-smoke.mjs --local-stream --offline-agents`。独立查询只许收到一份 CPR。修复后实测 Codex 与 agy 能依次退出，Claude Code 正常进入联网检查，隔离环境不允许联网。2026-12-23 已在 Windows 实机补验原生 ConPTY DSR 污染检查，未出现光标位置回显污染下一条命令。
 
 ### KI-175 · 持久会话退出后连接回收延迟及凭据变更后复用
 
@@ -155,7 +155,7 @@ Beta 4 本地修正版已处理。手动上翻仍可阅读历史，提交或重�
 
 Beta 1–3 与 1.1.4 默认共用数据库和写锁，无法双开。Beta 4 起桌面端分开安装和存储，启动时只读同步正式版的主机与凭据。不会反向写入、传播删除或同步运行中的会话。两版各自编辑同一主机时优先保留 Beta 的本地配置。自定义库与 Android 不参与自动同步。
 
-macOS 双窗口与独立写锁已经验证。Windows、Linux 双开与系统钥匙串授权仍待真机复验。详见[验收清单](architecture/v2.0-release-checklist.md)。
+macOS 双窗口与独立写锁已经验证。2026-12-23 已在 Windows 实机补验正式版与 Beta（schema 9/10）双版本并存、单向同步与删除不传播、独占写锁弹窗提示以及 Windows 凭据管理器读取；Linux 双开与系统钥匙串授权仍待真机复验。详见[验收清单](architecture/v2.0-release-checklist.md)。
 
 ### KI-167 · 流式运行时的组合输入和交互延迟
 

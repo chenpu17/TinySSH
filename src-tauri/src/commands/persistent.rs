@@ -65,6 +65,18 @@ pub(crate) async fn list_remote_sessions(
 }
 
 #[tauri::command]
+pub(crate) async fn discover_remote_sessions(
+    state: ApiState<'_>,
+    sid: SessionId,
+) -> CmdResult<Option<Vec<RemoteSessionRef>>> {
+    state
+        .api
+        .discover_remote_sessions(&sid)
+        .await
+        .map_err(WireError::from)
+}
+
+#[tauri::command]
 pub(crate) async fn launch_persistent_agent(
     state: ApiState<'_>,
     sid: SessionId,

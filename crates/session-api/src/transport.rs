@@ -299,7 +299,18 @@ pub trait ChannelHandle: Send + Sync {
     async fn terminate_persistent(&self, _force: bool) -> Result<()> {
         self.force_close().await
     }
+
+    /// 在已建立的 SSH 传输上打开无 PTY `exec` 桥接字节流（不新建 SSH 连接、不弹窗认证）。
+    async fn open_exec_bridge_io(&self, _cmd: &str) -> Result<Box<dyn ExecBridgeIo>> {
+        Err(crate::Error::Unsupported(
+            "该通路不支持远端持久会话桥接".into(),
+        ))
+    }
 }
+
+/// 双向异步字节流（供 `exec` 桥接复用既有 SSH 会话）。
+pub trait ExecBridgeIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + ?Sized> ExecBridgeIo for T {}
 
 /// tmux 面板的单条附加交互 PTY 通道（`open_interactive_channel` 的产物）。
 /// 输出走可丢 broadcast + 引导期积压（subscribe_output 首订补放订阅前的字节
