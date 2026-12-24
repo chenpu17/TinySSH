@@ -117,21 +117,47 @@ pub async fn acquire_daemon_bundle(
         .filter(|s| !s.is_empty())
         .unwrap_or(base_url);
 
-    let client = reqwest::Client::builder()
-        .https_only(!cfg!(debug_assertions))
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(30))
-        .user_agent(format!("TinySSH/{version}"))
-        .build()
-        .map_err(|e| Error::Io(format!("初始化下载客户端失败: {e}")))?;
-
     let manifest_url = format!("{base_url}/{asset_name}.manifest.json");
     let sig_url = format!("{base_url}/{asset_name}.manifest.json.sig");
     let bin_url = format!("{base_url}/{asset_name}");
 
-    let manifest_bytes = download_capped(&client, &manifest_url, 64 * 1024, "manifest").await?;
-    let sig_bytes = download_capped(&client, &sig_url, 1024, "signature").await?;
-    let bin_bytes = download_capped(&client, &bin_url, MAX_DAEMON_ARTIFACT_BYTES, "binary").await?;
+    // 依次尝试：系统代理(HTTP/2) → 系统代理(HTTP/1.1) → 直连/TUN(HTTP/1.1)。
+    // 命中可用策略后后续文件优先复用同一客户端，单个文件若再遇网络/代理异常则自动切换下一策略。
+    let (mut active_transport, mut client, manifest_bytes) =
+        download_with_fallback(version, None, &manifest_url, 64 * 1024, "manifest").await?;
+    let sig_bytes = match download_capped(&client, &sig_url, 1024, "signature").await {
+        Ok(b) => b,
+        Err(Error::Io(_)) => {
+            let (next_t, next_c, b) = download_with_fallback(
+                version,
+                Some(active_transport),
+                &sig_url,
+                1024,
+                "signature",
+            )
+            .await?;
+            active_transport = next_t;
+            client = next_c;
+            b
+        }
+        Err(e) => return Err(e),
+    };
+    let bin_bytes =
+        match download_capped(&client, &bin_url, MAX_DAEMON_ARTIFACT_BYTES, "binary").await {
+            Ok(b) => b,
+            Err(Error::Io(_)) => {
+                let (_, _, b) = download_with_fallback(
+                    version,
+                    Some(active_transport),
+                    &bin_url,
+                    MAX_DAEMON_ARTIFACT_BYTES,
+                    "binary",
+                )
+                .await?;
+                b
+            }
+            Err(e) => return Err(e),
+        };
 
     let manifest = verify_manifest_and_artifact(
         &manifest_bytes,
@@ -212,6 +238,75 @@ fn load_and_verify_bundle_from_dir(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DownloadTransport {
+    SystemProxyAuto,
+    SystemProxyHttp1,
+    DirectHttp1,
+}
+
+impl DownloadTransport {
+    fn label(self) -> &'static str {
+        match self {
+            Self::SystemProxyAuto => "系统代理",
+            Self::SystemProxyHttp1 => "系统代理/HTTP1",
+            Self::DirectHttp1 => "直连/HTTP1",
+        }
+    }
+
+    fn build_client(self, version: &str) -> Result<reqwest::Client> {
+        let mut builder = reqwest::Client::builder()
+            .https_only(!cfg!(debug_assertions))
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(30))
+            .user_agent(format!("TinySSH/{version}"));
+        match self {
+            Self::SystemProxyAuto => {}
+            Self::SystemProxyHttp1 => {
+                builder = builder.http1_only();
+            }
+            Self::DirectHttp1 => {
+                builder = builder.no_proxy().http1_only();
+            }
+        }
+        builder.build().map_err(|e| {
+            Error::Io(format!(
+                "初始化下载客户端失败: {}",
+                format_reqwest_error(&e)
+            ))
+        })
+    }
+}
+
+async fn download_with_fallback(
+    version: &str,
+    skip_transport: Option<DownloadTransport>,
+    url: &str,
+    max_bytes: u64,
+    label: &str,
+) -> Result<(DownloadTransport, reqwest::Client, Vec<u8>)> {
+    let strategies = [
+        DownloadTransport::SystemProxyAuto,
+        DownloadTransport::SystemProxyHttp1,
+        DownloadTransport::DirectHttp1,
+    ];
+    let mut errors = Vec::new();
+    for transport in strategies {
+        if skip_transport == Some(transport) {
+            continue;
+        }
+        let client = transport.build_client(version)?;
+        match download_capped_once(&client, url, max_bytes, label).await {
+            Ok(bytes) => return Ok((transport, client, bytes)),
+            Err(Error::Io(msg)) => {
+                errors.push(format!("[{}] {}", transport.label(), msg));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(Error::Io(errors.join("；")))
+}
+
 async fn download_capped(
     client: &reqwest::Client,
     url: &str,
@@ -232,17 +327,32 @@ async fn download_capped(
     Err(last_err.unwrap_or_else(|| Error::Io(format!("下载远端助手 {label} 失败（{url}）"))))
 }
 
+fn format_reqwest_error(e: &reqwest::Error) -> String {
+    use std::error::Error as _;
+    let mut parts = vec![e.to_string()];
+    let mut cur = e.source();
+    while let Some(src) = cur {
+        let s = src.to_string();
+        if !s.is_empty() && parts.last().map(|p| p.as_str()) != Some(s.as_str()) {
+            parts.push(s);
+        }
+        cur = src.source();
+    }
+    parts.join(": ")
+}
+
 async fn download_capped_once(
     client: &reqwest::Client,
     url: &str,
     max_bytes: u64,
     label: &str,
 ) -> Result<Vec<u8>> {
-    let mut resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| Error::Io(format!("下载远端助手 {label} 失败（{url}）: {e}")))?;
+    let mut resp = client.get(url).send().await.map_err(|e| {
+        Error::Io(format!(
+            "下载远端助手 {label} 失败（{url}）: {}",
+            format_reqwest_error(&e)
+        ))
+    })?;
     if !resp.status().is_success() {
         let code = resp.status().as_u16();
         let msg = format!("下载远端助手 {label} 返回 HTTP {code}（{url}）");
@@ -261,11 +371,12 @@ async fn download_capped_once(
         }
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| Error::Io(format!("读取远端助手 {label} 响应失败: {e}")))?
-    {
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        Error::Io(format!(
+            "读取远端助手 {label} 响应失败: {}",
+            format_reqwest_error(&e)
+        ))
+    })? {
         if bytes.len().saturating_add(chunk.len()) as u64 > max_bytes {
             return Err(Error::InvalidInput(format!(
                 "远端助手 {label} 超过安全上限 {max_bytes} B"
@@ -1010,5 +1121,65 @@ mod tests {
         assert!(cmds
             .iter()
             .any(|c| c.contains("ln -s ") && c.matches("mv -Tf").count() == 2));
+    }
+
+    #[tokio::test]
+    async fn download_fallback_recovers_from_dead_proxy_and_formats_root_cause() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = sock.read(&mut req).await;
+            let body = b"hello-manifest";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.write_all(body).await;
+        });
+
+        let prev_http = std::env::var_os("HTTP_PROXY");
+        let prev_http_lower = std::env::var_os("http_proxy");
+        let prev_no = std::env::var_os("NO_PROXY");
+        let prev_no_lower = std::env::var_os("no_proxy");
+        // 指向不可达代理端口，验证自动回退到 DirectHttp1 成功拉取
+        std::env::set_var("HTTP_PROXY", "http://127.0.0.1:1");
+        std::env::set_var("http_proxy", "http://127.0.0.1:1");
+        std::env::remove_var("NO_PROXY");
+        std::env::remove_var("no_proxy");
+
+        let url = format!("http://{addr}/manifest.json");
+        let res = download_with_fallback("2.1.2", None, &url, 1024, "manifest").await;
+
+        for (k, v) in [
+            ("HTTP_PROXY", prev_http),
+            ("http_proxy", prev_http_lower),
+            ("NO_PROXY", prev_no),
+            ("no_proxy", prev_no_lower),
+        ] {
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+        server.await.unwrap();
+
+        let (transport, _client, bytes) = res.expect("应自动绕过坏代理通过直连拉取成功");
+        assert!(transport == DownloadTransport::DirectHttp1);
+        assert_eq!(bytes, b"hello-manifest");
+
+        // 不可达直连端口时，错误链必须包含底层原因而非仅 "error sending request for url"
+        let err = download_with_fallback("2.1.2", None, "http://127.0.0.1:1/x", 1024, "manifest")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("[直连/HTTP1]") && err.len() > 80,
+            "错误应保留完整策略与底层原因链: {err}"
+        );
     }
 }

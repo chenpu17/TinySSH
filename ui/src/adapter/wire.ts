@@ -71,6 +71,59 @@ export interface SshImportOutcome {
   skipped_reason: SshSkipReason | null;
 }
 
+export interface LocalSshSyncHostPreview {
+  host_id: HostId;
+  name: string;
+  address: string;
+  port: number;
+  username: string;
+  auth_type: AuthType;
+  jump_host_id: HostId | null;
+  jump_host_name: string | null;
+  synced: boolean;
+  alias: string;
+  missing_credential: boolean;
+}
+
+export interface LocalSshSyncPreview {
+  key_path: string;
+  key_exists: boolean;
+  key_fingerprint: string | null;
+  needs_passphrase_pubkey: boolean;
+  managed_config_path: string;
+  ssh_config_path: string;
+  hosts: LocalSshSyncHostPreview[];
+}
+
+export interface LocalSshSyncSelection {
+  host_id: HostId;
+  alias?: string | null;
+}
+
+export type LocalSshKeyAction =
+  | "added"
+  | "already_present"
+  | "removed"
+  | "not_present"
+  | "local_only";
+
+export interface LocalSshSyncOutcome {
+  host_id: HostId;
+  host_name: string;
+  alias: string;
+  ok: boolean;
+  key_action: LocalSshKeyAction | null;
+  error: string | null;
+}
+
+export interface LocalSshSyncReport {
+  key_path: string;
+  key_fingerprint: string | null;
+  key_generated: boolean;
+  managed_config_path: string;
+  outcomes: LocalSshSyncOutcome[];
+}
+
 export interface SessionInfo {
   end_on_close?: boolean;
   persistent_read_only?: boolean;

@@ -24,6 +24,8 @@ use zeroize::Zeroizing;
 pub mod db;
 #[cfg(not(feature = "mobile"))]
 pub mod desktop;
+#[cfg(not(feature = "mobile"))]
+pub mod local_ssh;
 pub mod sshcfg;
 
 pub use db::{SCHEMA_V1, SCHEMA_V5};

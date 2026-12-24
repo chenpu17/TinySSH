@@ -656,6 +656,7 @@ export default function App() {
   const [sessionIdent, setSessionIdent] = useState<Map<string, string>>(() => new Map());
   // R41（§6.6/S11）设置：左侧分类 + 右侧内容单对话框；凭据类目下的新建/删除**显式提交**
   const [settingsCat, setSettingsCat] = useState<SettingsCat>("appearance");
+  const [localSshPreselectHostId, setLocalSshPreselectHostId] = useState<string | null>(null);
   const [credNewOpen, setCredNewOpen] = useState(false);
   const [credLabel, setCredLabel] = useState("");
   const [credPem, setCredPem] = useState("");
@@ -12321,6 +12322,11 @@ export default function App() {
             hostMenu={hostMenu} setHostMenu={setHostMenu}
             openDirect={h=>void createSession(h,false,undefined,undefined,true,undefined,true)}
             onProbeRemotePersistent={h => void checkRemotePersistentForHost(h)}
+            onOpenLocalSshSync={(h) => {
+              setLocalSshPreselectHostId(h.id);
+              setSettingsCat("credentials");
+              setShowSettings(true);
+            }}
             recentMenu={recentMenu} setRecentMenu={setRecentMenu}
             openHere={openHere} createSession={createSession} toggleFavorite={toggleFavorite}
             setEditingHost={setEditingHost} setPrefillEntry={setPrefillEntry}
@@ -12503,6 +12509,8 @@ export default function App() {
               hosts={hosts}
               referencedIdentityIds={referencedIdentityIds}
               refreshArchive={() => { void refreshLists(); void refreshIdentities(); }}
+              localSshPreselectHostId={localSshPreselectHostId}
+              onClearLocalSshPreselect={() => setLocalSshPreselectHostId(null)}
               credNewOpen={credNewOpen}
               setCredNewOpen={setCredNewOpen}
               credNewErr={credNewErr}

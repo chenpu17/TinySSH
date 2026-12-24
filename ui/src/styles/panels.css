@@ -960,3 +960,26 @@ button.wr-row:not(:disabled):hover { border-color: var(--accent-line); backgroun
 .bm-row > span { min-width: 0; display: grid; gap: 3px; }
 .bm-row > input[type=checkbox] { flex: none; width: 16px; height: 16px; margin: 3px 0; }
 .bm-row:focus-within { background: var(--accent-soft); }
+.local-ssh-card summary { cursor: pointer; font-weight: 550; }
+.local-ssh-body { display: grid; gap: 10px; padding-top: 10px; overflow-wrap: anywhere; font-size: calc(12px * var(--ui-font-scale)); }
+.lss-key-line { padding: 7px 9px; border-radius: 7px; background: var(--bg); border: 1px solid var(--border); font-size: calc(11px * var(--ui-font-scale)); }
+.lss-toolbar { align-items: center; gap: 8px; flex-wrap: wrap; }
+.lss-list { max-height: min(36vh, 360px); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 8px; }
+.lss-row { display: flex; gap: 10px; padding: 9px 10px; align-items: flex-start; border-top: 1px solid var(--border); }
+.lss-row:first-child { border-top: none; }
+.lss-row.on { background: var(--accent-soft); }
+.lss-row > input[type=checkbox] { flex: none; width: 16px; height: 16px; margin: 3px 0; }
+.lss-main { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.lss-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.lss-badge { font-size: calc(10.5px * var(--ui-font-scale)); padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+.lss-badge.synced { color: var(--ok); border-color: var(--ok); }
+.lss-badge.warn { color: var(--warn); border-color: var(--warn); }
+.lss-endpoint { font-size: calc(11px * var(--ui-font-scale)); }
+.lss-alias-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.lss-alias-input { width: min(220px, 100%); min-width: 120px; padding: 3px 7px; font-size: calc(11.5px * var(--ui-font-scale)); }
+.lss-alias-input.invalid { border-color: var(--danger); }
+.lss-copy { padding: 2px 8px; font-size: calc(11px * var(--ui-font-scale)); }
+.lss-msg { font-size: calc(11px * var(--ui-font-scale)); }
+.lss-opt-check { display: flex; gap: 8px; align-items: flex-start; font-size: calc(11.5px * var(--ui-font-scale)); color: var(--muted); cursor: pointer; }
+.lss-opt-check > input[type=checkbox] { flex: none; width: auto; margin-top: 2px; }
+.lss-actions { flex-wrap: wrap; gap: 8px; align-items: center; }

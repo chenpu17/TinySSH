@@ -234,7 +234,7 @@ impl SessionManager {
         Ok(sid)
     }
 
-    async fn persistent_transport(
+    pub(crate) async fn persistent_transport(
         &self,
         ctx: &Actor,
         host_id: &str,

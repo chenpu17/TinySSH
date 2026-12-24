@@ -411,7 +411,15 @@ end
 pub fn shell_integration_powershell() -> String {
     // 注意 $esc/$bel 必须放在 $? 读取之后：PowerShell 的赋值语句本身会把 $?
     // 置 true（实测 2026-10-19：cmd /c exit 7 后执行 $y=2 再读 $? 得 True）——先读后用。
+    // 同时把控制台与管道编码切到无 BOM UTF-8，避免中文 Windows 下 PowerShell 5.1
+    // 默认 GBK/CP936 与 ConPTY UTF-8 流错配导致中文输入输出乱码。
     r#"
+try {
+  $__tinyssh_utf8 = [System.Text.UTF8Encoding]::new($false)
+  [Console]::InputEncoding = $__tinyssh_utf8
+  [Console]::OutputEncoding = $__tinyssh_utf8
+  $OutputEncoding = $__tinyssh_utf8
+} catch {}
 $global:__tinyssh_orig_prompt = $function:prompt
 function global:prompt {
   $__tinyssh_rc = if ($?) { 0 } elseif ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { $LASTEXITCODE } else { 1 }
@@ -492,6 +500,15 @@ pub fn plan_shell_spawn(shell: &str, tmpdir: &std::path::Path) -> ShellSpawn {
         "zsh" => {
             let zdot = tmpdir.join("zdotdir");
             std::fs::create_dir_all(&zdot).ok();
+            // 保留用户自己的 .zshenv（例如 PATH / LANG / 代理设置），但暂不复位 ZDOTDIR，
+            // 让 zsh 紧接着加载我们的 .zshrc 完成集成并复位 ZDOTDIR。
+            let zshenv = r#"if [[ -n ${TINYSSH_ORIG_ZDOTDIR+x} ]]; then
+  [[ -r "${TINYSSH_ORIG_ZDOTDIR}/.zshenv" ]] && source "${TINYSSH_ORIG_ZDOTDIR}/.zshenv"
+else
+  [[ -r "$HOME/.zshenv" ]] && source "$HOME/.zshenv"
+fi
+"#;
+            let _ = private_rc(&zdot.join(".zshenv"), zshenv);
             let prelude = r#"if [[ -n ${TINYSSH_ORIG_ZDOTDIR+x} ]]; then
   export ZDOTDIR="$TINYSSH_ORIG_ZDOTDIR"
   unset TINYSSH_ORIG_ZDOTDIR
@@ -886,6 +903,12 @@ impl LocalPtyChannel {
             }
         }
         cmd.env("TERM", "xterm-256color");
+        if let Some(locale) = missing_utf8_locale_fallback() {
+            cmd.env("LANG", locale);
+            if std::env::var_os("LC_CTYPE").is_some() {
+                cmd.env_remove("LC_CTYPE");
+            }
+        }
 
         let (cols, rows) = *self.size.lock().await;
         let pair = pty_system
@@ -896,6 +919,8 @@ impl LocalPtyChannel {
                 pixel_height: 0,
             })
             .map_err(|e| Error::Io(format!("openpty: {e}")))?;
+        #[cfg(unix)]
+        enable_pty_iutf8(pair.master.as_ref());
         let child = pair
             .slave
             .spawn_command(cmd)
@@ -1118,6 +1143,12 @@ impl ChannelHandle for LocalPtyChannel {
                 command.arg("--").arg(cmd);
             } else {
                 command.arg("-c").arg(cmd);
+            }
+        }
+        if let Some(locale) = missing_utf8_locale_fallback() {
+            command.env("LANG", locale);
+            if std::env::var_os("LC_CTYPE").is_some() {
+                command.env_remove("LC_CTYPE");
             }
         }
         for (k, v) in &opts.env {
@@ -1474,9 +1505,117 @@ async fn copy_file(
     Ok(total)
 }
 
+/// 判断环境变量值是否已显式指定 UTF-8 locale。
+fn is_utf8_locale(v: &std::ffi::OsStr) -> bool {
+    let lower = v.to_string_lossy().to_ascii_lowercase();
+    lower.contains("utf-8") || lower.contains("utf8")
+}
+
+/// 空串、`C` 或 `POSIX` 视作未配置多字节编码。
+fn is_empty_or_posix(v: Option<&std::ffi::OsStr>) -> bool {
+    match v {
+        None => true,
+        Some(s) => {
+            let trimmed = s.to_string_lossy();
+            let trimmed = trimmed.trim();
+            trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("c")
+                || trimmed.eq_ignore_ascii_case("posix")
+        }
+    }
+}
+
+fn default_utf8_locale() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        if std::path::Path::new("/usr/share/locale/en_US.UTF-8").exists() {
+            return "en_US.UTF-8";
+        }
+        "C.UTF-8"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "C.UTF-8"
+    }
+}
+
+/// 桌面 GUI 启动（尤其是 macOS `.app` 由 launchd 拉起）通常不继承 `LANG`/`LC_CTYPE`，
+/// 会让 zsh/bash 落回 C/POSIX locale，输入中文时出现字节错位、退格仅删 1 字节或触发
+/// bash Meta 补全。仅当环境未配置任何 UTF-8 locale 且未显式指定非 POSIX locale 时补齐。
+fn utf8_locale_fallback_for(
+    lc_all: Option<&std::ffi::OsStr>,
+    lc_ctype: Option<&std::ffi::OsStr>,
+    lang: Option<&std::ffi::OsStr>,
+) -> Option<&'static str> {
+    if lc_all.is_some_and(|v| !v.to_string_lossy().trim().is_empty()) {
+        return None;
+    }
+    if lc_ctype.is_some_and(is_utf8_locale) || lang.is_some_and(is_utf8_locale) {
+        return None;
+    }
+    if is_empty_or_posix(lc_ctype) && is_empty_or_posix(lang) {
+        return Some(default_utf8_locale());
+    }
+    None
+}
+
+fn missing_utf8_locale_fallback() -> Option<&'static str> {
+    let lc_all = std::env::var_os("LC_ALL");
+    let lc_ctype = std::env::var_os("LC_CTYPE");
+    let lang = std::env::var_os("LANG");
+    utf8_locale_fallback_for(lc_all.as_deref(), lc_ctype.as_deref(), lang.as_deref())
+}
+
+/// 开启 Unix PTY 的 `IUTF8` 标志：macOS `openpty()` 默认关闭 `IUTF8`，规范行模式下
+/// （如 `cat`、`read`、`python input()`）按退格键只会删除中文字符的 1 个 UTF-8 字节，
+/// 留下损坏的半截多字节序列。
+#[cfg(unix)]
+fn enable_pty_iutf8(master: &dyn portable_pty::MasterPty) {
+    let Some(fd) = master.as_raw_fd() else {
+        return;
+    };
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd"
+    ))]
+    unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut t) == 0 && (t.c_iflag & libc::IUTF8) == 0 {
+            t.c_iflag |= libc::IUTF8;
+            let _ = libc::tcsetattr(fd, libc::TCSANOW, &t);
+        }
+    }
+}
+
 #[cfg(test)]
 mod plan_tests {
     use super::*;
+
+    #[test]
+    fn utf8_locale_fallback_rules() {
+        use std::ffi::OsStr;
+        assert!(utf8_locale_fallback_for(None, None, None).is_some());
+        assert!(utf8_locale_fallback_for(None, None, Some(OsStr::new("C"))).is_some());
+        assert!(utf8_locale_fallback_for(None, Some(OsStr::new("POSIX")), None).is_some());
+        assert_eq!(
+            utf8_locale_fallback_for(None, None, Some(OsStr::new("zh_CN.UTF-8"))),
+            None
+        );
+        assert_eq!(
+            utf8_locale_fallback_for(None, Some(OsStr::new("UTF-8")), None),
+            None
+        );
+        assert_eq!(
+            utf8_locale_fallback_for(Some(OsStr::new("C")), None, None),
+            None
+        );
+        assert_eq!(
+            utf8_locale_fallback_for(None, None, Some(OsStr::new("ja_JP.eucJP"))),
+            None
+        );
+    }
 
     #[cfg(unix)]
     #[test]
@@ -1487,7 +1626,7 @@ mod plan_tests {
         assert_eq!(mode(&tmp), 0o700);
         plan_shell_spawn("bash", &tmp);
         plan_shell_spawn("zsh", &tmp);
-        for rc in ["bashrc", "zdotdir/.zshrc"] {
+        for rc in ["bashrc", "zdotdir/.zshenv", "zdotdir/.zshrc"] {
             assert_eq!(mode(&tmp.join(rc)), 0o600);
         }
         std::fs::remove_dir_all(tmp).unwrap();

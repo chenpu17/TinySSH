@@ -701,6 +701,7 @@ function demoCheckpoint(s: DemoSession): ScreenCheckpoint {
 }
 // 自增起点避开全部种子 id（曾用 2 与种子区段相邻，易在对比时混淆）
 let demoSeq = 100;
+const demoLocalSshSynced = new Map<string, string>();
 // R26：自动重连模拟链（demo_drop_session 建链，stop_auto_reconnect 断链）
 const dropChains = new Map<string, { stop: boolean; timers: number[] }>();
 
@@ -1066,6 +1067,88 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         });
         return { name, host_id: id, error: null, skipped_reason: null };
       });
+    }
+    case "local_ssh_sync_preview": {
+      const hostById = new Map(demoState.hosts.map((h) => [h.id, h]));
+      const hosts = demoState.hosts
+        .filter((h) => h.id !== "local")
+        .map((h) => {
+          const synced = demoLocalSshSynced.has(h.id);
+          const fallback = h.name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || `tinyssh-${h.id}`;
+          return {
+            host_id: h.id,
+            name: h.name,
+            address: h.address,
+            port: h.port ?? 22,
+            username: h.username,
+            auth_type: h.auth_type,
+            jump_host_id: h.jump_host_id ?? null,
+            jump_host_name: h.jump_host_id ? (hostById.get(h.jump_host_id)?.name ?? null) : null,
+            synced,
+            alias: demoLocalSshSynced.get(h.id) ?? fallback,
+            missing_credential: h.auth_type === "Password" && !h.ident_id,
+          };
+        });
+      return {
+        key_path: "~/.ssh/id_ed25519",
+        key_exists: true,
+        key_fingerprint: "SHA256:DemoLocalEd25519KeyFingerprint",
+        needs_passphrase_pubkey: false,
+        managed_config_path: "~/.ssh/tinyssh_config",
+        ssh_config_path: "~/.ssh/config",
+        hosts,
+      };
+    }
+    case "local_ssh_sync_apply": {
+      const selections = (args?.selections as Array<{ host_id: string; alias?: string | null }>) ?? [];
+      const outcomes = selections.map((sel) => {
+        const h = demoState.hosts.find((x) => x.id === sel.host_id);
+        if (!h) {
+          return { host_id: sel.host_id, host_name: "", alias: sel.alias ?? "", ok: false, key_action: null, error: "找不到该主机" };
+        }
+        const alias = (sel.alias ?? "").trim() || h.name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || `tinyssh-${h.id}`;
+        const existed = demoLocalSshSynced.has(h.id);
+        demoLocalSshSynced.set(h.id, alias);
+        return {
+          host_id: h.id,
+          host_name: h.name,
+          alias,
+          ok: true,
+          key_action: existed ? "already_present" : "added",
+          error: null,
+        };
+      });
+      return {
+        key_path: "~/.ssh/id_ed25519",
+        key_fingerprint: "SHA256:DemoLocalEd25519KeyFingerprint",
+        key_generated: false,
+        managed_config_path: "~/.ssh/tinyssh_config",
+        outcomes,
+      };
+    }
+    case "local_ssh_sync_revoke": {
+      const hostIds = (args?.hostIds as string[]) ?? [];
+      const removeRemoteKey = Boolean(args?.removeRemoteKey);
+      const outcomes = hostIds.map((id) => {
+        const h = demoState.hosts.find((x) => x.id === id);
+        const alias = demoLocalSshSynced.get(id) ?? "";
+        demoLocalSshSynced.delete(id);
+        return {
+          host_id: id,
+          host_name: h?.name ?? id,
+          alias,
+          ok: true,
+          key_action: removeRemoteKey ? "removed" : "local_only",
+          error: null,
+        };
+      });
+      return {
+        key_path: "~/.ssh/id_ed25519",
+        key_fingerprint: "SHA256:DemoLocalEd25519KeyFingerprint",
+        key_generated: false,
+        managed_config_path: "~/.ssh/tinyssh_config",
+        outcomes,
+      };
     }
     case "create_session": {
       const hid = args?.hostId as string;

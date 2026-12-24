@@ -429,6 +429,72 @@ pub struct SshImportOutcome {
     pub skipped_reason: Option<SshSkipReason>,
 }
 
+/// 本机免密登录预览：默认密钥状态 + 托管配置路径 + 可选主机清单。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSshSyncPreview {
+    pub key_path: String,
+    pub key_exists: bool,
+    pub key_fingerprint: Option<String>,
+    pub needs_passphrase_pubkey: bool,
+    pub managed_config_path: String,
+    pub ssh_config_path: String,
+    pub hosts: Vec<LocalSshSyncHostPreview>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSshSyncHostPreview {
+    pub host_id: HostId,
+    pub name: String,
+    pub address: String,
+    pub port: u16,
+    pub username: String,
+    pub auth_type: AuthType,
+    pub jump_host_id: Option<HostId>,
+    pub jump_host_name: Option<String>,
+    /// 当前是否已同步到 `~/.ssh/tinyssh_config`
+    pub synced: bool,
+    /// 当前已同步别名，或未同步时的默认建议别名
+    pub alias: String,
+    /// 密码认证且未存凭据（需先补录密码才能连接推送公钥）
+    pub missing_credential: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSshSyncSelection {
+    pub host_id: HostId,
+    #[serde(default)]
+    pub alias: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalSshKeyAction {
+    Added,
+    AlreadyPresent,
+    Removed,
+    NotPresent,
+    LocalOnly,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSshSyncOutcome {
+    pub host_id: HostId,
+    pub host_name: String,
+    pub alias: String,
+    pub ok: bool,
+    pub key_action: Option<LocalSshKeyAction>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSshSyncReport {
+    pub key_path: String,
+    pub key_fingerprint: Option<String>,
+    pub key_generated: bool,
+    pub managed_config_path: String,
+    pub outcomes: Vec<LocalSshSyncOutcome>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IdentityKind {
     Ed25519,

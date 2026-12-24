@@ -8,6 +8,8 @@ mod fault;
 mod handle;
 pub mod installer;
 mod local_metrics;
+#[cfg(not(feature = "mobile"))]
+pub mod local_ssh_sync;
 pub mod manifest;
 pub mod paste_guard;
 pub mod persistent;

@@ -1,5 +1,6 @@
 import { BetaMigration } from "./beta-migration";
 import { ConnectionArchive } from "./connection-archive";
+import { LocalSshSyncCard } from "./local-ssh-sync";
 // 设置面板（App.tsx 拆分②）：单实例六分类对话框（外观/快捷键/终端/输出触发器/凭据/关于）。
 // 从 App.tsx 原样出仓——全部状态与动作仍归 App()（切分类草稿丢弃守卫、关闭即清草稿、
 // useDialogFocus 焦点陷阱都留在宿主），本组件只收 props 呈现，零语义变更。
@@ -239,6 +240,8 @@ interface SettingsPanelProps {
   hosts: Host[];
   referencedIdentityIds: Set<string>;
   refreshArchive: () => void;
+  localSshPreselectHostId?: string | null;
+  onClearLocalSshPreselect?: () => void;
   credNewOpen: boolean;
   setCredNewOpen: (v: boolean) => void;
   credNewErr: string | null;
@@ -283,7 +286,7 @@ export function SettingsPanel({
   comfortActive, onApplyComfortPreset, onUndoComfortPreset,
   termWheelRate, onChangeTermWheelRate,
   identities, hosts, referencedIdentityIds,
-  refreshArchive, credNewOpen, setCredNewOpen, credNewErr, setCredNewErr, credNewOk, setCredNewOk,
+  refreshArchive, localSshPreselectHostId, onClearLocalSshPreselect, credNewOpen, setCredNewOpen, credNewErr, setCredNewErr, credNewOk, setCredNewOk,
   credLabel, setCredLabel, credPem, setCredPem, credPass, setCredPass,
   credBusy, credErr, setCredErr, credDraftTo, setCredDraftTo, discardCredDraft, submitNewIdentity, setConfirm,
   loadTriggers, saveTriggers,
@@ -834,6 +837,13 @@ export function SettingsPanel({
 
                 {settingsCat === "credentials" && (<>
                 {!mobilePlatform && <BetaMigration refresh={refreshArchive} />}
+                {!mobilePlatform && (
+                  <LocalSshSyncCard
+                    hostsRevision={hosts.length}
+                    preselectHostId={localSshPreselectHostId}
+                    onClearPreselect={onClearLocalSshPreselect}
+                  />
+                )}
                 <ConnectionArchive refresh={refreshArchive} />
                 {/* R41（§231/§238/§267）设置 → 凭据：创建/删除/授权使用**显式提交**
                     （不即时保存）；未绑定态明确；删除前检查引用，不破坏其他主机认证。 */}

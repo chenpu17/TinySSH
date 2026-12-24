@@ -63,6 +63,9 @@ interface CmdArgs {
   delete_identity: { id: string };
   ssh_config_preview: { path?: string | null };
   ssh_config_import: { path?: string | null; names: string[]; overwrite?: boolean };
+  local_ssh_sync_preview: undefined;
+  local_ssh_sync_apply: { selections: wire.LocalSshSyncSelection[] };
+  local_ssh_sync_revoke: { hostIds: string[]; removeRemoteKey?: boolean };
   list_sessions: undefined;
   session_detail: { sid: string };
   create_session: { hostId: string };  // tauri v2 JS 侧实参为 camelCase，自动映射 rust host_id
@@ -224,6 +227,9 @@ interface CmdRet {
   delete_identity: void;
   ssh_config_preview: wire.SshConfigPreview[];
   ssh_config_import: wire.SshImportOutcome[];
+  local_ssh_sync_preview: wire.LocalSshSyncPreview;
+  local_ssh_sync_apply: wire.LocalSshSyncReport;
+  local_ssh_sync_revoke: wire.LocalSshSyncReport;
   list_sessions: wire.SessionInfo[];
   session_detail: wire.SessionDetail;
   create_session: wire.SessionId;

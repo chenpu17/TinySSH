@@ -171,3 +171,64 @@ pub(crate) async fn reconcile_beta(
         .map_err(WireError::from)
     }
 }
+
+/// 本机免密登录预览（仅桌面端）：本机默认密钥状态 + 可选主机列表与已同步状态。
+#[tauri::command]
+pub(crate) async fn local_ssh_sync_preview(state: ApiState<'_>) -> CmdResult<LocalSshSyncPreview> {
+    #[cfg(feature = "mobile")]
+    {
+        let _ = state;
+        Err(Error::InvalidInput("仅支持桌面端".into()).into())
+    }
+    #[cfg(not(feature = "mobile"))]
+    {
+        state
+            .api
+            .local_ssh_sync_preview(&human())
+            .await
+            .map_err(WireError::from)
+    }
+}
+
+/// 仅为选中主机部署本机公钥并同步 `~/.ssh/tinyssh_config`。
+#[tauri::command]
+pub(crate) async fn local_ssh_sync_apply(
+    state: ApiState<'_>,
+    selections: Vec<LocalSshSyncSelection>,
+) -> CmdResult<LocalSshSyncReport> {
+    #[cfg(feature = "mobile")]
+    {
+        let _ = (state, selections);
+        Err(Error::InvalidInput("仅支持桌面端".into()).into())
+    }
+    #[cfg(not(feature = "mobile"))]
+    {
+        state
+            .api
+            .local_ssh_sync_apply(&human(), selections)
+            .await
+            .map_err(WireError::from)
+    }
+}
+
+/// 撤销选中主机的本机免密配置，并可选从远端 `~/.ssh/authorized_keys` 移除对应公钥。
+#[tauri::command]
+pub(crate) async fn local_ssh_sync_revoke(
+    state: ApiState<'_>,
+    host_ids: Vec<String>,
+    remove_remote_key: Option<bool>,
+) -> CmdResult<LocalSshSyncReport> {
+    #[cfg(feature = "mobile")]
+    {
+        let _ = (state, host_ids, remove_remote_key);
+        Err(Error::InvalidInput("仅支持桌面端".into()).into())
+    }
+    #[cfg(not(feature = "mobile"))]
+    {
+        state
+            .api
+            .local_ssh_sync_revoke(&human(), host_ids, remove_remote_key.unwrap_or(false))
+            .await
+            .map_err(WireError::from)
+    }
+}

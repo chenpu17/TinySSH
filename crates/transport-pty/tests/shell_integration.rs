@@ -141,3 +141,117 @@ async fn fresh_exec_deadline_fires_without_output() {
         "deadline 后应及时返回，实际 {elapsed:?}"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_pty_handles_chinese_utf8_input_and_backspace_without_parent_locale() {
+    // 模拟 macOS `.app` 由 launchd 启动：父进程无 LANG / LC_CTYPE / LC_ALL。
+    let prev_lang = std::env::var_os("LANG");
+    let prev_ctype = std::env::var_os("LC_CTYPE");
+    let prev_all = std::env::var_os("LC_ALL");
+    std::env::remove_var("LANG");
+    std::env::remove_var("LC_CTYPE");
+    std::env::remove_var("LC_ALL");
+
+    let spawned = transport_pty::spawn_local_pty(120, 32, None).await;
+
+    if let Some(v) = prev_lang {
+        std::env::set_var("LANG", v);
+    }
+    if let Some(v) = prev_ctype {
+        std::env::set_var("LC_CTYPE", v);
+    }
+    if let Some(v) = prev_all {
+        std::env::set_var("LC_ALL", v);
+    }
+
+    let (channel, cleanup) = spawned.expect("spawn local pty without parent locale");
+    let mut screen = Screen::new(ScreenConfig::default());
+    let mut rx = channel.subscribe_output();
+    let (tx, rx_feed) = std_mpsc::channel::<Vec<u8>>();
+    tokio::task::spawn_blocking(move || loop {
+        match rx.blocking_recv() {
+            Ok(data) => {
+                if tx.send(data).is_err() {
+                    break;
+                }
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            Err(_) => continue,
+        }
+    });
+
+    let drain = |screen: &mut Screen, rx_feed: &std_mpsc::Receiver<Vec<u8>>| {
+        while let Ok(data) = rx_feed.try_recv() {
+            screen.feed(&data);
+        }
+    };
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        drain(&mut screen, &rx_feed);
+        if screen.shell_integration_present() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "等待提示符超时; screen:\n{}",
+            screen.snapshot_text()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 1) 验证 PTY 已开启内核 IUTF8 标志，且子 shell 具备 UTF-8 locale。
+    let cmd = "printf 'LOC=%s|%s STTY=%s\\n' \"$LANG\" \"$LC_CTYPE\" \"$(stty -a)\"\r";
+    channel.write(cmd.as_bytes()).await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        drain(&mut screen, &rx_feed);
+        let snap = screen.snapshot_text();
+        if snap.contains("LOC=") && snap.contains("STTY=") {
+            assert!(
+                snap.to_ascii_lowercase().contains("utf-8")
+                    || snap.to_ascii_lowercase().contains("utf8"),
+                "未补齐 UTF-8 locale; screen:\n{snap}"
+            );
+            assert!(
+                !snap.contains("-iutf8"),
+                "Unix PTY 未开启 IUTF8 标志; screen:\n{snap}"
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "未收到 locale/stty 输出; screen:\n{snap}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 2) 输入中文并按一次退格删除末尾「好」，应完整输出「OK:中文测试」而非损坏字节。
+    channel
+        .write("echo OK:中文测试好\x7f\r".as_bytes())
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        drain(&mut screen, &rx_feed);
+        let snap = screen.snapshot_text();
+        if snap.contains("OK:中文测试") && !snap.contains("OK:中文测试好") {
+            assert!(
+                !snap.contains('\u{fffd}'),
+                "中文输入/退格出现损坏 UTF-8 替换字符; screen:\n{snap}"
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "中文输入或退格未生效; screen:\n{snap}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    drop(channel);
+    if let Some(d) = cleanup {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
