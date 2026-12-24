@@ -2524,6 +2524,10 @@ const EN: Record<string, string> = {
   "已撤销 {0} 台主机的本机免密配置": "Revoked local passwordless SSH for {0} host(s)",
   "撤销成功 {0} 台，失败 {1} 台": "Revoked {0}, failed {1}",
   "操作失败": "Operation failed",
+  // —— GitHub Bug 反馈入口 ——
+  "反馈 Bug（GitHub）": "Report a Bug (GitHub)",
+  "去 GitHub 反馈": "Report on GitHub",
+  "遇到 Bug 可先导出诊断包（不含凭据与主机信息），再前往 GitHub Issues 直接反馈。": "Found a bug? Export a diagnostics bundle (no credentials or host info included) and submit it on GitHub Issues.",
 };
 
 export const LOCALE_OPTIONS: { id: Locale; label: string }[] = [

@@ -136,7 +136,7 @@ import type { DragDropEvent } from "@tauri-apps/api/webview";
 import "@xterm/xterm/css/xterm.css";
 // 拆分①抽出的共享层：数据/工具/hooks（app-data）与自包含组件（components/*）
 import {
-  altMetaSequence, APPEARANCES, APP_VERSION,
+  altMetaSequence, APPEARANCES, APP_VERSION, buildBugReportUrl,
   byName, hostMatches, needsHostPassword, phaseText,
   ChromePalette, ctrlCharOf, dateLocale, exitText,
   FONT_DEFAULT, FONT_MAX, FONT_MIN, friendlyError, inputBlockedState,
@@ -4885,10 +4885,14 @@ export default function App() {
       .then((p) => pushToast("ok", t("诊断包已导出（不含凭据与主机信息）"), {
         label: t("打开所在文件夹"), title: p,
         run: () => { invoke("reveal_path", { path: p }).catch(() => {}); },
+        quick: {
+          label: t("去 GitHub 反馈"),
+          run: () => openExternal(buildBugReportUrl(appVersion ?? APP_VERSION, buildTime)),
+        },
       }))
       .catch((e) => pushToast("err", t("诊断包导出失败：{0}", friendlyError(e))))
       .finally(() => setDiagBusy(false));
-  }, [diagBusy, pushToast]);
+  }, [diagBusy, pushToast, openExternal, appVersion, buildTime]);
   useEffect(() => {
     if (!inTauri) return;
     // 走统一分发（R13 §7.2）：原生菜单加速器与键盘快捷键同一 action 语义

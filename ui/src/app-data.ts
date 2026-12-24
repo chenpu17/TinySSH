@@ -13,6 +13,53 @@ import type { Host } from "./adapter/wire";
 import { version as pkgVersion } from "../package.json";
 export const APP_VERSION: string = pkgVersion;
 
+export const GITHUB_ISSUES_URL = "https://github.com/chenpu17/TinySSH/issues/new";
+
+export function buildBugReportUrl(version: string, buildTime?: string | null): string {
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  const os = /Android/i.test(ua)
+    ? "Android"
+    : /Mac|Macintosh/i.test(ua)
+      ? "macOS"
+      : /Windows/i.test(ua)
+        ? "Windows"
+        : /Linux/i.test(ua)
+          ? "Linux"
+          : "Unknown";
+  const verLine = buildTime ? `TinySSH v${version} (${buildTime})` : `TinySSH v${version}`;
+  const body = localeNow() === "en"
+    ? [
+        `<!-- Please do not paste passwords, private keys, or sensitive host addresses -->`,
+        `- Version: ${verLine}`,
+        `- Platform: ${os}`,
+        "",
+        "### What happened",
+        "",
+        "",
+        "### Steps to reproduce",
+        "1. ",
+        "",
+        "### Diagnostics (optional)",
+        "You can export a diagnostics bundle in Settings -> About (no credentials or host info included) and attach it here.",
+      ].join("\n")
+    : [
+        `<!-- 请勿粘贴密码、私钥或敏感主机地址 -->`,
+        `- 版本：${verLine}`,
+        `- 平台：${os}`,
+        "",
+        "### 问题描述",
+        "",
+        "",
+        "### 复现步骤",
+        "1. ",
+        "",
+        "### 诊断包（可选）",
+        "可在「设置 → 关于 → 导出诊断包」（不含凭据与主机信息）后拖入此处作为附件。",
+      ].join("\n");
+  const params = new URLSearchParams({ labels: "bug", body });
+  return `${GITHUB_ISSUES_URL}?${params.toString()}`;
+}
+
 export function needsHostPassword(host: Host): boolean {
   return host.id !== "local" && host.auth_type === "Password" && host.identity_id === null;
 }

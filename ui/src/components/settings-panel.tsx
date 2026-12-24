@@ -8,7 +8,7 @@ import { LocalSshSyncCard } from "./local-ssh-sync";
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
-  APP_VERSION,
+  APP_VERSION, buildBugReportUrl,
   APPEARANCES, FONT_DEFAULT, FONT_MAX, FONT_MIN, PALETTES, SETTINGS_CATS,
   fmtBytes, friendlyError,
   settingsCatIcon, settingsCatLabel,
@@ -1013,14 +1013,19 @@ export function SettingsPanel({
                       {t("启动时也会自动检测一次")}
                     </span>
                   </div>
-                  {/* 发布轮：诊断包导出（报障附件，Rust 侧从源头封死泄露通道） */}
-                  <div style={{ marginTop: 6 }}>
+                  {/* 发布轮：诊断包导出（报障附件，Rust 侧从源头封死泄露通道）+ GitHub Issue 反馈入口 */}
+                  <div style={{ marginTop: 6, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
                     <button className="ghost" data-testid="diag-export-btn" disabled={diagBusy} onClick={onExportDiagnostics}>
                       {diagBusy ? t("导出中…") : t("导出诊断包")}
                     </button>
-                    <span className="dim" style={{ marginLeft: 8, fontSize: "calc(11px * var(--ui-font-scale))" }}>
-                      {t("版本/平台/日志尾——不含凭据与主机信息")}
-                    </span>
+                    <button className="ghost" data-testid="about-feedback-btn"
+                      title="https://github.com/chenpu17/TinySSH/issues"
+                      onClick={() => onOpenUrl(buildBugReportUrl(appVersion ?? APP_VERSION, buildTime))}>
+                      {t("反馈 Bug（GitHub）")}
+                    </button>
+                  </div>
+                  <div className="dim" style={{ marginTop: 2, fontSize: "calc(11px * var(--ui-font-scale))" }}>
+                    {t("遇到 Bug 可先导出诊断包（不含凭据与主机信息），再前往 GitHub Issues 直接反馈。")}
                   </div>
                 </div>
                 {/* 自身开销监控（本轮）：本进程 CPU/内存 2s 实时采样；核心不可达时整块自隐藏 */}
