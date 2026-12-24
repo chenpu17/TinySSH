@@ -539,7 +539,10 @@ impl SessionManager {
     /// - 远端仅调用 `bridge --no-autospawn`，若远端未安装助手或当前没有运行中的守护进程，
     ///   直接返回 `Ok(None)`，绝不自动拉起新的守护进程，也不清理本机已保存索引；
     /// - 当远端运行中的守护进程正常应答 `list()` 时，同步清理本主机已确认消失且未接入的过期本机索引。
-    pub async fn discover_remote_sessions(&self, sid: &str) -> Result<Option<Vec<RemoteSessionRef>>> {
+    pub async fn discover_remote_sessions(
+        &self,
+        sid: &str,
+    ) -> Result<Option<Vec<RemoteSessionRef>>> {
         let h = self.get(sid)?;
         if h.kind != "ssh" || *h.state.lock().await != SessionState::Connected {
             return Ok(None);
@@ -605,6 +608,17 @@ impl SessionManager {
             return Err(Error::SessionNotFound);
         }
         Ok(handle)
+    }
+
+    pub async fn acquire_persistent_writer(&self, sid: &str) -> Result<bool> {
+        let h = self.get(sid)?;
+        if !h.channel.is_persistent() {
+            return Ok(true);
+        }
+        if *h.state.lock().await != SessionState::Connected {
+            return Err(Error::Io("持久会话未连接，请先重连".into()));
+        }
+        h.channel.acquire_persistent_writer().await
     }
 
     pub async fn launch_persistent_agent(

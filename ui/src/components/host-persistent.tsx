@@ -56,10 +56,11 @@ export function HostPersistent({ remoteAgents, live, resumed, notices, activeAge
           const ago = active ? "" : viewedAgo(viewed, now);
           const connection = local ? stateLabel(local.state).text : (savedKeys && !savedKeys.has(key) ? t("远端运行中") : t("已断开"));
           const activity = phase ? phaseText(phase) : info?.phase === "done" ? t("本轮已完成") : notice ? noticeText(notice) : "";
-          const state = [connection, local?.persistent_read_only && t("只读"), activity].filter(Boolean).join(" · ");
+          const state = [connection, local?.persistent_read_only && t("观察中"), activity].filter(Boolean).join(" · ");
           const busy = pending.has(remoteKey(row));
           const action = busy ? t("接回中…") : local && local.state !== "Disconnected" ? t("切换到标签") : t("继续");
           return <button type="button" key={remoteKey(row)} className="ghost hp-session" data-notice={notice?.kind}
+            data-readonly={local?.persistent_read_only ? "1" : undefined}
             aria-current={active || undefined} aria-label={[action, name, state, agent && t("{0} 运行中", agent), ago].filter(Boolean).join(" · ")}
             title={[name, state, info?.project, phase && phaseText(phase), notice && noticeText(notice), name !== row.name && row.name, row.session_id.slice(0, 8), agent ? t("{0} 运行中", agent) : tool && t("最近使用过 {0}", tool), viewed && t("上次查看 {0}", new Date(viewed).toLocaleString()), action].filter(Boolean).join(" · ")}
             onContextMenu={e=>{e.preventDefault(); e.stopPropagation(); onMenu(row, e.clientX, e.clientY);}}

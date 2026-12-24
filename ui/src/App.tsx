@@ -65,6 +65,7 @@ import {
   type PasteConfirmState, type Osc52AskItem, type PendingDropState,
 } from "./components/term-dialogs";
 import { ToastStack, BroadcastPopover, type ToastItem } from "./components/app-overlays";
+import { ObserveBanner } from "./components/observe-banner";
 import { DisconnectedOverlay, DragUploadOverlay, TermSearchBar } from "./components/term-overlays";
 import type {
   Host, HostDraft, HostMeta, RecentHost, SshConfigPreview, SshImportOutcome, SessionInfo, AuthDraft,
@@ -101,7 +102,7 @@ import { isMonitorPaused, setMonitorPaused as setStoreMonitorPaused, setMonEnabl
 import {
   IconSliders, IconPlus, IconX, IconChevronUp, IconChevronDown,
   IconDownload, IconFolder, IconMaximize, IconMinimize,
-  IconServer, IconBlocks, IconGauge,
+  IconServer, IconBlocks, IconGauge, IconEye,
   IconCommand, IconLink, IconRoute, IconPalette,
 } from "./icons";
 
@@ -717,6 +718,22 @@ export default function App() {
   const searchAddonRef = useRef<SearchAddon | null>(null);
   // 首次接入提示（悬浮条，不占终端行——写进流会带偏 shell 光标视角）
   const [attachHint, setAttachHint] = useState(false);
+  const [observeTaking, setObserveTaking] = useState(false);
+  const [observePulse, setObservePulse] = useState(false);
+  const observePulseTimerRef = useRef<number | null>(null);
+  const lastObserveHintRef = useRef(0);
+  const triggerObservePulse = useCallback(() => {
+    setObservePulse(false);
+    if (observePulseTimerRef.current !== null) window.clearTimeout(observePulseTimerRef.current);
+    queueMicrotask(() => {
+      setObservePulse(true);
+      observePulseTimerRef.current = window.setTimeout(() => {
+        observePulseTimerRef.current = null;
+        setObservePulse(false);
+      }, 650);
+    });
+  }, []);
+  const noteObserveInputBlockedRef = useRef<(sessionSid: string) => void>(() => {});
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<{ resultCount: number; resultIndex: number | undefined } | null>(null);
   // 查找条开关与非法正则态（本轮）：ref 与 state 同步，事件回调读到最新开关
@@ -859,7 +876,9 @@ export default function App() {
     broadcastSendRef.current = (from: string, keys: string) => {
       for (const bSid of broadcastRef.current) {
         if (bSid === from) continue;
-        const st = sessionsRef.current.find((x) => x.id === bSid)?.state;
+        const target = sessionsRef.current.find((x) => x.id === bSid);
+        if (target?.persistent_read_only) continue;
+        const st = target?.state;
         if (!st || inputBlockedState(st)) {
           if (!bcastWarnedRef.current.get(bSid)) {
             bcastWarnedRef.current.set(bSid, true);
@@ -980,7 +999,12 @@ export default function App() {
     // rev-r26 低-5：断线/重连期粘贴与键入同口径拦截（确认框照弹会误导——
     // 确认后字节仍被 onData 拦下）；⚠ 与 onData 告示同文。tmux 面板格子另看
     // 格子自身存活（掉线死亡的格子 onData 同样拦下）
-    const pst = sessionsRef.current.find((x) => x.id === sessionSid)?.state;
+    const psess = sessionsRef.current.find((x) => x.id === sessionSid);
+    if (!paneKey && psess?.state === "Connected" && psess.persistent_read_only) {
+      noteObserveInputBlockedRef.current(sessionSid);
+      return;
+    }
+    const pst = psess?.state;
     const paneDead = !!paneKey && paneTermsRef.current.get(paneKey)?.alive === false;
     if ((pst && inputBlockedState(pst)) || paneDead) {
       const why = paneDead ? t("窗格已断开") : pst === "Disconnected" ? t("会话已断开") : t("网络中断（自动重连中）");
@@ -2125,8 +2149,13 @@ export default function App() {
       void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
       setPersistentResumeBySid((prev) => ({ ...prev, [res.session_id]: res.report }));
       const foreground = await finishPersistentOpen(res.session_id, navigation);
-      const status = resumeStatus(res.report.quality);
-      pushToast(status.ok ? "ok" : "err", ref.name + " · " + status.text);
+      const opened = sessionsRef.current.find((x) => x.id === res.session_id);
+      if (opened?.persistent_read_only) {
+        pushToast("info", ref.name + " · " + t("已进入观察模式（另一设备正在控制）"));
+      } else {
+        const status = resumeStatus(res.report.quality);
+        pushToast(status.ok ? "ok" : "err", ref.name + " · " + status.text);
+      }
       if (foreground) return res.session_id;
     } catch (e) {
       void refreshPersistentRefs();
@@ -2145,7 +2174,12 @@ export default function App() {
   // 会把 \r 包进粘贴体，bash 只插入不执行，等于没跑）。
   const rerunCommand = useCallback((sessionSid: string, cmd: string) => {
     if (!cmd) return;
-    const pst = sessionsRef.current.find((x) => x.id === sessionSid)?.state;
+    const psess = sessionsRef.current.find((x) => x.id === sessionSid);
+    if (psess?.state === "Connected" && psess.persistent_read_only) {
+      noteObserveInputBlockedRef.current(sessionSid);
+      return;
+    }
+    const pst = psess?.state;
     if (pst && inputBlockedState(pst)) {
       pushToast("err", pst === "Disconnected" ? t("会话已断开——重跑未发送") : t("网络中断（自动重连中）——重跑未发送"));
       return;
@@ -2828,7 +2862,11 @@ export default function App() {
     const mount = termRef.current;
     if (!mount) return null;
     const el = document.createElement("div");
-    el.className = "term-session";
+    const initialReadOnly = sessionsRef.current.some(
+      (x) => x.id === sessionSid && x.state === "Connected" && x.persistent_read_only,
+    );
+    el.className = initialReadOnly ? "term-session term-readonly" : "term-session";
+    if (initialReadOnly) el.dataset.readonly = "1";
     el.dataset.sid = sessionSid;
     mount.appendChild(el);
     // 分屏（T19）会话名牌：平时隐藏，进入分屏后由 applyPanes 填主机名并显示；
@@ -3015,8 +3053,10 @@ export default function App() {
       // applyDerivedTerminal 对已有实例统一改 options 补齐（二十二轮起主题=派生缓存）。
       // P0 终端品质轮：外观五项（字体族/光标样式/闪烁/滚屏行数/字距）同走 refs，
       // 载入后由 applyTermPrefs 补齐存量实例。
-      fontSize: fontRef.current, cursorBlink: termCursorBlinkRef.current,
-      cursorStyle: termCursorStyleRef.current, scrollback: termScrollbackRef.current,
+      fontSize: fontRef.current,
+      cursorBlink: initialReadOnly ? false : termCursorBlinkRef.current,
+      cursorStyle: initialReadOnly ? "underline" : termCursorStyleRef.current,
+      scrollback: termScrollbackRef.current,
       letterSpacing: termLetterSpacingRef.current, allowProposedApi: true,
       // UX 二轮精修：xterm 默认字体是 courier-new（Windows 上观感老旧）；行高 1.15 给
       // 行间喘息感；滚轮 100ms 平滑滚动 + Alt 快滚；跨格字形重缩放防框线/符号断裂。
@@ -3416,7 +3456,12 @@ export default function App() {
       if (!data) return;
       // 死会话/断线输入拦截（P2-7 + R26 §6.4）：PTY 已死（含自动重连中——通道
       // 不存在），键入只会静默进黑洞或排队给未来连接——明说，不假装
-      const st = sessionsRef.current.find((x) => x.id === sessionSid)?.state;
+      const targetSession = sessionsRef.current.find((x) => x.id === sessionSid);
+      if (targetSession?.state === "Connected" && targetSession.persistent_read_only) {
+        noteObserveInputBlockedRef.current(sessionSid);
+        return;
+      }
+      const st = targetSession?.state;
       if (st && inputBlockedState(st)) {
         if (!deadWarned) {
           deadWarned = true;
@@ -4048,7 +4093,12 @@ export default function App() {
           armTmuxPrefix(null); // Meta 序列本身就是前缀后的命令键（如 C-b M-1 排版）
           if (paneHit) { toPane(seq); return; }
           const s0 = sidRef.current;
-          if (!s0 || (() => { const st = sessionsRef.current.find((x) => x.id === s0)?.state; return !st || inputBlockedState(st); })()) return;
+          const s0Info = s0 ? sessionsRef.current.find((x) => x.id === s0) : undefined;
+          if (!s0 || !s0Info || inputBlockedState(s0Info.state)) return;
+          if (s0Info.persistent_read_only) {
+            noteObserveInputBlockedRef.current(s0);
+            return;
+          }
           activityRef.current.keyed(s0);
           void invoke("send_keys", { sid: s0, keys: seq }).catch(e => { warnUnconfirmed(s0, e); });
           broadcastSendRef.current(s0, seq);
@@ -4141,10 +4191,17 @@ export default function App() {
         const s = sidRef.current;
         if (!s) return;
         // 死会话/断线拦截：Ctrl 控制字符不进死通道（黑洞/排队）
-        const scur = sessionsRef.current.find((x) => x.id === s)?.state;
+        const sInfo = sessionsRef.current.find((x) => x.id === s);
+        const scur = sInfo?.state;
         if (!scur || inputBlockedState(scur)) {
           ev.preventDefault();
           ev.stopPropagation();
+          return;
+        }
+        if (sInfo?.persistent_read_only) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          noteObserveInputBlockedRef.current(s);
           return;
         }
         // IME 组合期间 key 可能是 "Process"/keyCode 229 —— 用物理键位 ev.code 解码
@@ -5013,10 +5070,11 @@ export default function App() {
   const applyTermPrefs = useCallback(() => {
     // 检查点重放的光标形状/闪烁同步取这里（避免 attach 把偏好冲回默认）
     setCursorDefault(termCursorStyleRef.current, termCursorBlinkRef.current);
-    for (const [, e] of termsRef.current) {
+    for (const [s, e] of termsRef.current) {
+      const ro = sessionsRef.current.some((x) => x.id === s && x.state === "Connected" && x.persistent_read_only);
       e.term.options.fontFamily = termFontFamilyRef.current;
-      e.term.options.cursorStyle = termCursorStyleRef.current;
-      e.term.options.cursorBlink = termCursorBlinkRef.current;
+      e.term.options.cursorStyle = ro ? "underline" : termCursorStyleRef.current;
+      e.term.options.cursorBlink = ro ? false : termCursorBlinkRef.current;
       e.term.options.scrollback = termScrollbackRef.current;
       e.term.options.letterSpacing = termLetterSpacingRef.current;
       e.term.options.lineHeight = termLineHeightRef.current;
@@ -6653,7 +6711,13 @@ export default function App() {
           // 名牌带非连接态后缀（找茬五轮 C-4，镜像 tmux-cell-state 语义）：分屏
           // 副格装着断开会话时正文是黑腔，此前名牌只有裸主机名——「黑屏像坏了」。
           // 文案统一取 stateLabel（Reconfirming=已重连 · 待核实，不再误标「重连中…」）
-          const stTail = !ss || ss.state === "Connected" ? "" : ` · ${stateLabel(ss.state).text}`;
+          const stTail = !ss
+            ? ""
+            : ss.state !== "Connected"
+              ? ` · ${stateLabel(ss.state).text}`
+              : ss.persistent_read_only
+                ? ` · ${t("观察中")}`
+                : "";
           const label = ss?.persistent && tabStateRef.current.names[s];
           e.tagLabel.textContent = (label && label !== ss?.host_name ? label + " · " : "") +
             (ss?.host_name ?? s.slice(0, 12)) + stTail;
@@ -7714,8 +7778,52 @@ export default function App() {
   // 必须走 noteTerminalFocus 推导 pane_id：否则从 tmux 格子打开的确认/粘贴/OSC52
   // 卡关闭后 pane_id 被清空，macOS 原生 Ctrl+C 会改投主视图而不是当前格子。
   useEffect(() => {
+    noteObserveInputBlockedRef.current = (sessionSid: string) => {
+      if (sidRef.current === sessionSid) triggerObservePulse();
+      const now = Date.now();
+      if (now - lastObserveHintRef.current >= 3000) {
+        lastObserveHintRef.current = now;
+        pushToast("info", t("当前为观察模式，输入已锁定；另一端断开后可点「接管控制」"));
+      }
+    };
+  }, [pushToast, triggerObservePulse]);
+  useEffect(() => () => {
+    if (observePulseTimerRef.current !== null) window.clearTimeout(observePulseTimerRef.current);
+  }, []);
+  useEffect(() => {
+    for (const [s, e] of termsRef.current) {
+      const ss = sessions.find((x) => x.id === s);
+      const ro = !!(ss?.state === "Connected" && ss.persistent_read_only);
+      e.el.classList.toggle("term-readonly", ro);
+      if (ro) e.el.dataset.readonly = "1";
+      else delete e.el.dataset.readonly;
+      e.term.options.cursorBlink = ro ? false : termCursorBlinkRef.current;
+      e.term.options.cursorStyle = ro ? "underline" : termCursorStyleRef.current;
+    }
+  }, [sessions]);
+  const takePersistentControl = useCallback(async (targetSid: string) => {
+    if (observeTaking) return;
+    setObserveTaking(true);
+    try {
+      const acquired = await invoke("acquire_persistent_writer", { sid: targetSid });
+      if (acquired) {
+        await refreshLists();
+        void fitTerminal();
+        termsRef.current.get(targetSid)?.term.focus();
+        pushToast("ok", t("已接管控制权，现在可以输入"));
+      } else {
+        triggerObservePulse();
+        pushToast("info", t("另一设备仍持有控制权，请先在另一端断开连接后再试"));
+      }
+    } catch (e) {
+      pushToast("err", friendlyError(e));
+    } finally {
+      setObserveTaking(false);
+    }
+  }, [observeTaking, refreshLists, fitTerminal, pushToast, triggerObservePulse]);
+  useEffect(() => {
     if (!inTauri) return;
-    if (modal) {
+    if (modal || current?.persistent_read_only) {
       noteTerminalFocus(false);
       return;
     }
@@ -7723,7 +7831,7 @@ export default function App() {
     if (t instanceof HTMLElement && t.classList.contains("xterm-helper-textarea")) {
       noteTerminalFocus(true, t);
     }
-  }, [modal, inTauri, noteTerminalFocus]);
+  }, [modal, inTauri, noteTerminalFocus, current?.persistent_read_only]);
   const requestCloseSession = (s: SessionInfo, action: "choose" | "detach" | "end" = "choose") => {
     if (s.state === "Disconnected") { void disconnectSid(s.id); return; }
     const writable = s.persistent && !s.persistent_read_only && s.state === "Connected" ? s.persistent : undefined;
@@ -11138,6 +11246,7 @@ export default function App() {
                   data-sid={rep}
                   data-gid={group?.id}
                   data-notice={notice?.kind}
+                  data-readonly={members.some(x => x.persistent_read_only) ? "1" : undefined}
                   data-collapsed={e.collapsed ? "true" : undefined}
                   className={"tab" + (active ? " tab-active" : "") + (group ? " tab-pane" : "")
                     + (e.collapsed ? " tab-collapsed" : "")
@@ -11377,7 +11486,12 @@ export default function App() {
                   ) : (
                     <span className="tab-label">{e.collapsed ? shortLabel : label}</span>
                   )}
-                  {members.some(x => x.persistent_read_only) && <span className="tab-count">{t("只读")}</span>}
+                  {members.some(x => x.persistent_read_only) && (
+                    <span className="tab-observe" data-testid="tab-observe">
+                      <IconEye size={11} />
+                      <span>{t("观察")}</span>
+                    </span>
+                  )}
                   {group && <span className="tab-count" aria-hidden="true">{members.length}</span>}
                   {/* R27（§7.4）：关闭改真按钮——键盘 Tab 可达、focus-visible 可见、
                       可访问名称不依赖 hover；命中区 ≥28 由 CSS ::after 透明扩展。
@@ -11692,6 +11806,14 @@ export default function App() {
         )}
         <div className="content">
         <div className="term-col">
+        {current && current.state === "Connected" && current.persistent_read_only && (
+          <ObserveBanner
+            busy={observeTaking}
+            pulse={observePulse}
+            onTakeControl={() => void takePersistentControl(current.id)}
+            onDetach={() => requestCloseSession(current, "detach")}
+          />
+        )}
         <div className="term-wrap"
           onPointerDownCapture={attachHint ? () => setAttachHint(false) : undefined}
           onKeyDownCapture={attachHint ? () => setAttachHint(false) : undefined}>
@@ -11953,9 +12075,15 @@ export default function App() {
               onOpenUrl={openStreamUrl}
               onOpenPath={openStreamPath}
               onInterrupt={() => {
+                if (current.persistent_read_only) {
+                  noteObserveInputBlockedRef.current(current.id);
+                  return;
+                }
                 void invoke("send_keys", { sid: current.id, keys: "\x03" }).catch(e => { warnUnconfirmed(current.id, e); });
               }}
               onSwitchClassic={switchClassic}
+              onTakeControl={() => void takePersistentControl(current.id)}
+              takingControl={observeTaking}
             />
           )}
           {persistentModal && (
@@ -12018,7 +12146,9 @@ export default function App() {
             <div className="attach-hint">
               {current && current.state !== "Connected" && current.state !== "Reconfirming"
                 ? t("会话未连接——用横幅上的「重连恢复」接入")
-                : t("会话已接入——点击终端区直接打字")}
+                : current?.persistent_read_only
+                  ? t("观察模式已接入——实时同步画面，输入已锁定")
+                  : t("会话已接入——点击终端区直接打字")}
             </div>
           )}
           <TermSearchBar

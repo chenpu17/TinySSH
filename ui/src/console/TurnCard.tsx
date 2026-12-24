@@ -13,6 +13,7 @@ export interface TurnCardProps {
   onCopyCommand: (cmd: string) => void;
   onCopyOutput: (out: string) => void;
   onRerun: (cmd: string) => void;
+  readOnly?: boolean;
   onOpenUrl?: (url: string) => void;
   onOpenPath?: (path: string) => void;
 }
@@ -31,6 +32,7 @@ export function TurnCard({
   onCopyCommand,
   onCopyOutput,
   onRerun,
+  readOnly = false,
   onOpenUrl,
   onOpenPath,
 }: TurnCardProps) {
@@ -105,8 +107,8 @@ export function TurnCard({
               <button
                 type="button"
                 className="ghost sc-act-btn"
-                title={t("重新执行该命令")} aria-label={t("重新执行该命令")}
-                disabled={running}
+                title={readOnly ? t("观察模式下无法执行") : t("重新执行该命令")} aria-label={t("重新执行该命令")}
+                disabled={running || readOnly}
                 onClick={() => onRerun(block.command)}
               ><IconRotateCcw size={14} /></button>
             </>

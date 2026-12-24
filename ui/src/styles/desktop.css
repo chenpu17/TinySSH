@@ -78,11 +78,11 @@
 .desktop-workspace .tabbar-row .session-toolbar + .rb-rail { margin-left: 0; }
 :root:not([data-density="compact"]) .desktop-workspace .tab:not(.tab-collapsed) { min-width: 112px; height: 32px; }
 /* 标签多时按剩余宽度均分，保留终端序号和独立关闭热区。 */
-:root .desktop-workspace .scoped-tabs .tabbar:where(:has(.tab:nth-child(4))) .tab:not(.tab-collapsed):where(:not(:has(.session-symbol, .tab-count, .tab-rename), [data-notice])) {
+:root .desktop-workspace .scoped-tabs .tabbar:where(:has(.tab:nth-child(4))) .tab:not(.tab-collapsed):where(:not(:has(.session-symbol, .tab-count, .tab-observe, .tab-rename), [data-notice])) {
   flex: 1 1 132px; max-width: 160px; min-width: calc(47px + 40px * var(--ui-font-scale));
   gap: 4px; padding-inline: 7px 4px;
 }
-:root .desktop-workspace .tabbar .tab:not(.tab-collapsed):is(:has(.session-symbol, .tab-count, .tab-rename), [data-notice]) {
+:root .desktop-workspace .tabbar .tab:not(.tab-collapsed):is(:has(.session-symbol, .tab-count, .tab-observe, .tab-rename), [data-notice]) {
   min-width: calc(74px + 46px * var(--ui-font-scale));
 }
 .desktop-workspace .tab > .host-symbol { pointer-events: none; }
@@ -511,7 +511,7 @@ body:not(.split-dragging) .desktop-workspace .pane-div:not(:hover,:focus-visible
 }
 @media (max-width: 1080px) {
   /* 最小窗口保留四个普通标签。仅压缩内边距和间隔，保留名称、关闭按钮和窗口拖动区。 */
-  :root .desktop-workspace .scoped-tabs .tabbar:where(:has(.tab:nth-child(4))) .tab:not(.tab-collapsed):where(:not(:has(.session-symbol, .tab-count, .tab-rename), [data-notice])) {
+  :root .desktop-workspace .scoped-tabs .tabbar:where(:has(.tab:nth-child(4))) .tab:not(.tab-collapsed):where(:not(:has(.session-symbol, .tab-count, .tab-observe, .tab-rename), [data-notice])) {
     min-width: calc(43px + 40px * var(--ui-font-scale));
     padding-inline-start: 5px;
     gap: 3px;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { IconArrowUp, IconClock, IconFolder, IconTerminal, IconChevronRight } from "../icons";
+import { IconArrowUp, IconClock, IconEye, IconFolder, IconTerminal, IconChevronRight } from "../icons";
 import { t } from "../i18n";
 import { useStreamCompletion } from "./useStreamCompletion";
 import { isMacPlatform } from "../actions";
@@ -22,6 +22,9 @@ export interface CommandComposerProps {
   onSendRawKeys?: (keys: string) => void;
   onInterrupt: () => void;
   onSwitchClassic: () => void;
+  readOnly?: boolean;
+  onTakeControl?: () => void;
+  takingControl?: boolean;
 }
 
 /** Encode a DOM KeyboardEvent into raw VT/PTY bytes for live running-block passthrough. */
@@ -113,6 +116,9 @@ export function CommandComposer({
   onSendRawKeys,
   onInterrupt,
   onSwitchClassic,
+  readOnly = false,
+  onTakeControl,
+  takingControl = false,
 }: CommandComposerProps) {
   const [draft, updateDraft] = useState(() => drafts.get(sessionId) ?? "");
   const setDraft = (value: string) => {
@@ -235,6 +241,43 @@ export function CommandComposer({
       textareaRef.current.style.height = "auto";
     }
   };
+
+  // Observe mode (read-only persistent session): lock both idle composer and
+  // running-command passthrough/Ctrl+C so observers never emit accidental input.
+  if (readOnly) {
+    return (
+      <div className="sc-composer" data-testid="stream-composer">
+        <div className="sc-composer-ctx">
+          <span className="sc-ctx-dot warn" aria-hidden="true" />
+          <span className="sc-ctx-host mono">{hostName}</span>
+          {cwd && <><IconFolder size={13} /><span className="sc-ctx-cwd mono" title={cwd}>{cwd}</span></>}
+          <span style={{ flex: 1 }} />
+          <button
+            type="button"
+            className="ghost sc-mode-chip"
+            data-testid="stream-to-classic-btn"
+            title={t("切换回经典终端视图")}
+            onClick={onSwitchClassic}
+           aria-label={t("切换回经典终端视图")}><IconTerminal size={15} /></button>
+        </div>
+        <div className="sc-composer-observe" data-testid="stream-observe-lock" role="status">
+          <IconEye size={15} />
+          <span>{t("观察模式 · 输入已锁定，正在实时同步远端画面")}</span>
+          {onTakeControl && (
+            <button
+              type="button"
+              className="ghost observe-take"
+              data-testid="stream-take-control"
+              disabled={takingControl}
+              onClick={onTakeControl}
+            >
+              {takingControl ? t("接管中…") : t("接管控制")}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   // Running state (OSC 133 C->D): collapse composer into sleek status bar with
   // zero-echo direct-to-PTY keyboard passthrough (sudo passwords, y/n, REPLs).

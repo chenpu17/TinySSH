@@ -80,14 +80,16 @@ export function BroadcastPopover({
         <div className="bp-list">
           {sessions.map((s) => {
             const env = environment(s);
+            const readOnly = !!s.persistent_read_only;
             const confirm = env === "prod" && pending === s.id && !broadcastTargets.includes(s.id);
             const stl = stateLabel(s.state);
             const source = endpoint(s);
             const name = s.host_name + " · " + labels.get(s.id);
             return (
-              <div key={s.id} data-environment={env}><label className="bp-row" data-testid="broadcast-row" data-sid={s.id} data-state={s.state}>
-                <input type="checkbox" data-testid="broadcast-check" checked={broadcastTargets.includes(s.id)}
+              <div key={s.id} data-environment={env}><label className="bp-row" data-testid="broadcast-row" data-sid={s.id} data-state={s.state} data-readonly={readOnly ? "1" : undefined}>
+                <input type="checkbox" data-testid="broadcast-check" disabled={readOnly} checked={!readOnly && broadcastTargets.includes(s.id)}
                   onChange={() => {
+                    if (readOnly) return;
                     if (env === "prod" && !broadcastTargets.includes(s.id)) { setPending(s.id); return; }
                     setPending(null);
                     toggleBroadcast(s.id);
@@ -96,7 +98,7 @@ export function BroadcastPopover({
                   <span className="bp-name">{env && <strong>{env === "prod" ? t("生产") : t("预发")} · </strong>}<bdi>{name}</bdi>{sid === s.id ? t("（当前）") : ""}</span>
                   {source && source !== s.host_name && <bdi className="bp-source mono">{source}</bdi>}
                 </span>
-                <span className={"bp-state " + stl.cls}>{stl.text}</span>
+                <span className={"bp-state " + (readOnly ? "warn" : stl.cls)}>{readOnly ? t("观察中") : stl.text}</span>
               </label>
               {confirm && <div className="bp-confirm">
                 <span>{t("同时向生产会话发送按键？")}</span>

@@ -2461,6 +2461,23 @@ const EN: Record<string, string> = {
   "校验中…": "Verifying…",
   "下载中 {0} / {1}（{2}%）": "Downloading {0} / {1} ({2}%)",
   "下载中 {0}…": "Downloading {0}…",
+  // —— 2.1 持久会话观察模式与控制权交接 ——
+  "观察模式": "Observe mode",
+  "另一设备正在控制此会话，当前实时同步画面，输入已锁定": "Another device is controlling this session. Output syncs live and input is locked.",
+  "另一设备断开连接后，点击可接管此会话的输入控制权": "Click to take input control once the other device disconnects",
+  "接管中…": "Taking control…",
+  "接管控制": "Take control",
+  "仅断开本机观察，不影响另一设备或远端任务": "Disconnect this observer only without affecting the other device or remote task",
+  "断开观察": "Stop observing",
+  "观察中": "Observing",
+  "观察": "Observe",
+  "观察模式 · 输入已锁定，正在实时同步远端画面": "Observe mode · Input locked, syncing remote output live",
+  "观察模式下无法执行": "Cannot run in observe mode",
+  "观察模式已接入——实时同步画面，输入已锁定": "Attached in observe mode — live output synced, input locked",
+  "当前为观察模式，输入已锁定；另一端断开后可点「接管控制」": "In observe mode — input is locked. Click “Take control” after the other device disconnects.",
+  "已接管控制权，现在可以输入": "Control acquired — you can type now",
+  "另一设备仍持有控制权，请先在另一端断开连接后再试": "Another device still holds control. Disconnect there first and try again.",
+  "已进入观察模式（另一设备正在控制）": "Opened in observe mode (controlled by another device)",
 };
 
 export const LOCALE_OPTIONS: { id: Locale; label: string }[] = [

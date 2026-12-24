@@ -204,7 +204,7 @@ export function PersistentInstallCard({
                       <small className="mono dim">{row.cols} × {row.rows} · {row.session_id.slice(0, 8)}</small>
                     </span>
                     <div className="pi-row-actions">
-                      {local?.persistent_read_only && <small>{t("只读")}</small>}
+                      {local?.persistent_read_only && <small className="pi-observe">{t("观察中")}</small>}
                       <button type="button" className="ghost pi-attach" disabled={busy || loading} data-testid="persistent-attach"
                         onClick={() => onAttach(row, local)}>{current ? t("当前会话") : local ? t("切换到标签") : t("继续")}</button>
                       {local && <button type="button" className="ghost icon-btn" title={t("断开连接")}

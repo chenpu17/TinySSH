@@ -2942,6 +2942,16 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       if (!installed && !s.persistent) return null;
       return rows;
     }
+    case "acquire_persistent_writer": {
+      const sid = args?.sid as string;
+      const s = demoState.sessions.find(x => x.id === sid);
+      if (!s) throw apiError("session_not_found", "会话不存在（演示）");
+      if (!s.persistent) return true;
+      if (s.state !== "Connected") throw apiError("io", "持久会话未连接，请先重连");
+      if (demoState.settings.get(`v2.persistent.demoWriterBusy:${s.persistent[0]}`) === "1") return false;
+      s.persistent_read_only = false;
+      return true;
+    }
     case "set_session_retention":
     case "terminate_attached_session": {
       const s = demoState.sessions.find(x => x.id === args?.sid);
@@ -2973,8 +2983,12 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         }
       }
       const newSid = await invoke("create_session", { hostId }) as string;
-      demoState.sessions.find(x => x.id === newSid)!.persistent = [remoteSid, remoteEpoch];
+      const opened = demoState.sessions.find(x => x.id === newSid)!;
+      opened.persistent = [remoteSid, remoteEpoch];
       const isReattach = Boolean(args?.remoteSessionId);
+      if (isReattach && demoState.settings.get(`v2.persistent.demoWriterBusy:${remoteSid}`) === "1") {
+        opened.persistent_read_only = true;
+      }
       if (isReattach) demoState.inputStarted.add(newSid);
       // Record ref in demo settings
       const raw = demoState.settings.get("v2.persistent.refs");

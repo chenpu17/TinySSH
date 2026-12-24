@@ -282,6 +282,12 @@ pub trait ChannelHandle: Send + Sync {
         false
     }
 
+    /// 尝试将只读观察中的持久会话升级为可写控制态。
+    /// 返回 `Ok(true)` 表示已取得写租约；`Ok(false)` 表示另一客户端仍持有写租约（`WriterBusy`）。
+    async fn acquire_persistent_writer(&self) -> Result<bool> {
+        Ok(false)
+    }
+
     async fn launch_persistent_agent(&self, _claude: bool) -> Result<()> {
         Err(crate::Error::Unsupported("需要持久会话".into()))
     }

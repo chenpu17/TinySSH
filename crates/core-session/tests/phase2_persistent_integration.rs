@@ -812,3 +812,60 @@ async fn late_writer_acquisition_renews_past_original_ttl() {
     second.close().await.unwrap();
     daemon.shutdown().await;
 }
+
+#[tokio::test]
+async fn explicit_acquire_persistent_writer_distinguishes_busy_and_takeover() {
+    use core_session::persistent_channel::PersistentChannelHandle;
+    use session_api::transport::ChannelHandle;
+    let daemon = spawn_session_manager(DaemonConfig {
+        session_ring_bytes: 512 * 1024,
+        writer_ttl_ms: 15_000,
+        shell_override: Some(("/bin/sh".into(), vec![])),
+    });
+    let client = connect_in_process_bridge(daemon.clone()).await;
+    let geometry = Geometry::new(80, 24);
+    let created = client
+        .create(
+            Id128::random(),
+            "observe-to-control",
+            geometry,
+            TerminalProfile::default(),
+        )
+        .await
+        .unwrap();
+    let attach = |client| {
+        PersistentChannelHandle::attach_from_client(
+            None,
+            client,
+            Arc::new(PersistentBridgeRegistry::new()),
+            None,
+            created.session_id,
+            created.session_epoch,
+            Some(Cursor::ZERO),
+            BaselineKind::Initial,
+            geometry,
+        )
+    };
+    let first = attach(client).await.unwrap();
+    let second = attach(connect_in_process_bridge(daemon.clone()).await)
+        .await
+        .unwrap();
+    assert!(!first.persistent_read_only());
+    assert!(second.persistent_read_only());
+
+    // First client still holds control: explicit acquire reports busy (false) without error.
+    assert!(!second.acquire_persistent_writer().await.unwrap());
+    assert!(second.persistent_read_only());
+
+    // After first detaches, second explicitly takes control and syncs geometry.
+    second.resize(110, 34).await.unwrap();
+    first.close().await.unwrap();
+    assert!(second.acquire_persistent_writer().await.unwrap());
+    assert!(!second.persistent_read_only());
+    second.write(b"true\n").await.unwrap();
+
+    // Idempotent when already writer.
+    assert!(second.acquire_persistent_writer().await.unwrap());
+    second.close().await.unwrap();
+    daemon.shutdown().await;
+}

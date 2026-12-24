@@ -77,6 +77,18 @@ pub(crate) async fn discover_remote_sessions(
 }
 
 #[tauri::command]
+pub(crate) async fn acquire_persistent_writer(
+    state: ApiState<'_>,
+    sid: SessionId,
+) -> CmdResult<bool> {
+    state
+        .api
+        .acquire_persistent_writer(&sid)
+        .await
+        .map_err(WireError::from)
+}
+
+#[tauri::command]
 pub(crate) async fn launch_persistent_agent(
     state: ApiState<'_>,
     sid: SessionId,

@@ -544,7 +544,10 @@ async fn discover_remote_sessions_syncs_other_client_and_prunes_stale_refs() {
     assert_eq!(discovered.len(), 1);
     assert_eq!(discovered[0].host_id, host_a_id);
     assert_eq!(discovered[0].session_id, mac_session.session_id.to_hex());
-    assert_eq!(discovered[0].session_epoch, mac_session.session_epoch.to_hex());
+    assert_eq!(
+        discovered[0].session_epoch,
+        mac_session.session_epoch.to_hex()
+    );
     assert_eq!(discovered[0].name, "mac-claude");
     assert_eq!(
         ch.seen_cmds.lock().unwrap().as_slice(),

@@ -30,6 +30,8 @@ export interface StreamConsoleProps {
   onOpenPath?: (path: string) => void;
   onInterrupt: () => void;
   onSwitchClassic: () => void;
+  onTakeControl?: () => void;
+  takingControl?: boolean;
 }
 
 /**
@@ -59,6 +61,8 @@ export function StreamConsole({
   onInterrupt,
   searchRef,
   onSwitchClassic,
+  onTakeControl,
+  takingControl = false,
 }: StreamConsoleProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const [atBottom, setAtBottom] = useState(true);
@@ -264,6 +268,7 @@ export function StreamConsole({
                 onCopyCommand={(cmd) => onCopyText(cmd, t("已复制命令"))}
                 onCopyOutput={(out) => onCopyText(out, t("已复制输出"))}
                 onRerun={(cmd) => { submitAndFollow(); onRerunCommand(cmd); }}
+                readOnly={!!session.persistent_read_only}
                 onOpenUrl={onOpenUrl}
                 onOpenPath={onOpenPath}
               />
@@ -285,6 +290,9 @@ export function StreamConsole({
       <CommandComposer
         local={session.kind === "local"}
         inert={inert}
+        readOnly={!!session.persistent_read_only}
+        onTakeControl={onTakeControl}
+        takingControl={takingControl}
         sessionId={session.id}
         drafts={drafts} appendRef={appendRef}
         onPasteLive={onPasteLive}

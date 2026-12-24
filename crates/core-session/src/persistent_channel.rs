@@ -1480,6 +1480,59 @@ impl ChannelHandle for PersistentChannelHandle {
         })
     }
 
+    async fn acquire_persistent_writer(&self) -> Result<bool> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(Error::Io("持久会话已断开，请先重连".into()));
+        }
+        let mut st = self.stream.lock().await;
+        if st.control_epoch > 0
+            && st
+                .renew_task
+                .as_ref()
+                .is_some_and(|task| !task.is_finished())
+        {
+            return Ok(true);
+        }
+        if let Some(task) = st.renew_task.take() {
+            task.abort();
+        }
+        st.control_epoch = 0;
+        match self
+            .registry
+            .acquire_writer_with_self_takeover(
+                &st.client,
+                st.stream_id,
+                self.session_id,
+                self.session_epoch,
+                st.attachment_id,
+            )
+            .await
+        {
+            Ok(lease) => {
+                st.control_epoch = lease.control_epoch.value();
+                st.renew_task = start_renewal(
+                    &st.client,
+                    &self.alive,
+                    st.stream_id,
+                    st.attachment_id,
+                    st.control_epoch,
+                );
+                st.inputs = InputPipelineWindow::new(1, MAX_DATA_BODY_LEN);
+                let geom = *self.geometry.lock().unwrap();
+                let _ = st
+                    .client
+                    .resize(st.stream_id, st.attachment_id, st.control_epoch, geom)
+                    .await;
+                Ok(true)
+            }
+            Err(ClientError::Remote(ref e)) if e.code == ErrorCode::WriterBusy => Ok(false),
+            Err(ClientError::Remote(ref e)) if e.code == ErrorCode::StateBaselineRequired => {
+                Err(Error::Io("远端画面正在同步，请稍后再试".into()))
+            }
+            Err(e) => Err(Error::Io(format!("获取控制权失败：{e}"))),
+        }
+    }
+
     async fn launch_persistent_agent(&self, claude: bool) -> Result<()> {
         let mut st = self
             .stream

@@ -10,7 +10,7 @@ import type { SessionInfo } from "../adapter/wire";
 import { stateLabel, reconfirmNote } from "../app-data";
 import { t } from "../i18n";
 import type { SplitGroup } from "../app-data";
-import { IconPencil, IconMore, IconChevronDown, IconSearch, IconSplit, IconTerminal, IconBlocks, IconPersistent, IconInfo, IconFolder, IconRoute, IconReturnKey, IconKeyboard, IconFile, IconX } from "../icons";
+import { IconPencil, IconMore, IconChevronDown, IconSearch, IconSplit, IconTerminal, IconBlocks, IconPersistent, IconInfo, IconFolder, IconRoute, IconReturnKey, IconKeyboard, IconFile, IconX, IconEye } from "../icons";
 import { TmuxQuick } from "./tmux-quick";
 import { clampIntoView } from "./ctx-menus";
 
@@ -132,8 +132,15 @@ export function SessionToolbar({
           {current.host_name}
           {oscTitles[sid!] ? ` · 「${oscTitles[sid!]}」` : ""}
         </span>
-        <span className={"mono st-state " + stateLabel(current.state).cls}
-          title={current.state === "Reconfirming" ? reconfirmNote() : undefined}>{stateLabel(current.state).text}</span>
+        {current.state === "Connected" && current.persistent_read_only ? (
+          <span className="mono st-state warn st-observe" data-testid="toolbar-observe-badge"
+            title={t("另一设备正在控制此会话，当前实时同步画面，输入已锁定")}>
+            <IconEye size={12} />{t("观察中")}
+          </span>
+        ) : (
+          <span className={"mono st-state " + stateLabel(current.state).cls}
+            title={current.state === "Reconfirming" ? reconfirmNote() : undefined}>{stateLabel(current.state).text}</span>
+        )}
       </div>
       <div className="st-path">
         {cwd && !splitPanes && consoleMode === "classic" && current.state === "Connected" && (

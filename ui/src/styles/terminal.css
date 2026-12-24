@@ -79,6 +79,90 @@
    几何测量经 fitDimsOf 扣除此 padding，PTY 列行与可视区严格一致 */
 .term-session { position: absolute; inset: 0; display: none; padding: 6px 10px; background: var(--bg); }
 .term-session.active { display: block; }
+/* 跨设备持久会话「观察模式（只读）」：终端画布内圈琥珀色细框，与可写控制态一眼区分 */
+.term-session.term-readonly {
+  box-shadow: inset 0 0 0 2px var(--warn-ring);
+}
+.term-session.term-readonly .pane-tag {
+  color: var(--warn-text);
+  border-color: var(--warn-line);
+  background: var(--warn-bg);
+}
+/* 观察模式顶栏：固定于终端区正上方（经典/流式/专注模式均可见），明确告知只读并提供接管入口 */
+.observe-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 6px 12px;
+  background: var(--warn-bg);
+  border-bottom: 1px solid var(--warn-line);
+  font-size: var(--type-control);
+  line-height: 1.4;
+  color: var(--text);
+  transition: background-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+}
+.observe-bar.pulse {
+  box-shadow: inset 0 0 0 1.5px var(--warn);
+  background: color-mix(in srgb, var(--warn) 18%, var(--panel2));
+}
+.observe-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-line);
+  color: var(--warn-text);
+  font-weight: 600;
+  font-size: var(--type-caption);
+  white-space: nowrap;
+}
+.observe-desc {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--text-sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.observe-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.observe-take {
+  padding: 3px 9px;
+  font-size: var(--type-caption);
+  font-weight: 600;
+  color: var(--warn-text);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-line);
+  border-radius: 6px;
+}
+.observe-take:hover:not(:disabled) {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+}
+.observe-detach {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: var(--type-caption);
+  color: var(--text-sub);
+  border-radius: 6px;
+}
+.session-toolbar .st-state.st-observe {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+}
 /* 分屏（T19；分屏⑥轮起方向可选+可拖拽）：--split-frac 主格占比（#term 内联变量，
    分割条写入，0.2~0.8）。左右=左主/右副，上下=上主/下副；焦点 pane 细高亮圈，名牌常显。
    窗格本体走卡片化描边（见下方 .pane-left 段）；分割条只留热区与悬停/拖拽反馈（#59） */
@@ -660,6 +744,21 @@ button.tab-scroll:not(:disabled):hover { background: var(--panel2); color: var(-
   font-size: calc(9px * var(--ui-font-scale)); font-weight: 600; line-height: 1; color: var(--dim);
   background: var(--panel2); font-variant-numeric: tabular-nums;
 }
+/* 持久会话「观察中」标签角标：琥珀色眼睛胶囊，一眼区别于可写控制标签与分屏计数 */
+.tab-observe {
+  flex: none; height: 17px; padding: 0 5px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: calc(10px * var(--ui-font-scale)); font-weight: 600; line-height: 1;
+  color: var(--warn-text); background: var(--warn-soft);
+  border: 1px solid var(--warn-line);
+  white-space: nowrap;
+}
+.tab[data-readonly="1"]:not(.tab-active) {
+  border-color: var(--warn-ring);
+}
+.tab[data-readonly="1"].tab-active {
+  box-shadow: inset 0 -2px 0 var(--warn), 0 1px 2px var(--shadow-soft);
+}
 /* 收纳（暂不关注）：胶囊缩成「状态点 + 前两个字」，稳定排在标签条右侧；会话照常
    在线，点击仍可打开。底色比关注区淡一档（激活态仍用 accent 底，不因缩短褪色），
    关闭钮与窗格角标收起——完整名称在悬停提示里 */
@@ -674,7 +773,8 @@ button.tab-scroll:not(:disabled):hover { background: var(--panel2); color: var(-
 .tab.tab-collapsed:not(.tab-active):hover { background: var(--panel2); }
 .tab.tab-collapsed .tab-label { flex: none; }
 .tab.tab-collapsed .tab-x,
-.tab.tab-collapsed .tab-count { display: none; }
+.tab.tab-collapsed .tab-count,
+.tab.tab-collapsed .tab-observe { display: none; }
 /* 收纳区分隔钮：一条细竖线 + 收纳数量（│N）——同一行里标记分区，点击全部展开 */
 .tab-collapse-gate {
   flex: none; align-self: center; display: inline-flex; align-items: center;
