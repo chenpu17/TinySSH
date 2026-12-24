@@ -4,52 +4,43 @@
 [![release](https://img.shields.io/github/v/release/chenpu17/TinySSH)](https://github.com/chenpu17/TinySSH/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**A desktop workspace for local terminals and SSH.** Organize tabs by host, compare logs in split panes, transfer files and return to processes running on a server.
+**A native desktop workbench for local terminals, SSH, and persistent remote sessions.** Organize tabs by host, run long-lived remote tasks that survive disconnects, sync sessions across devices with clear observe/control handoff, compare logs in split panes, and transfer or edit files over SFTP.
 
 **English** · [中文](README.zh-CN.md) · [Website](https://chenpu17.github.io/TinySSH/)
 
-## Start a session
+## Highlights in v2.1
 
-1. Open **This machine** or add an SSH host. Verify its fingerprint on first connection. Ordinary SSH needs no remote helper.
-2. On your first connection to a saved, supported Linux host, you can approve the per-user `tinyssh-sessiond` helper. New sessions, splits and project terminals on that host then stay running by default. Choose **Disconnect** to resume from the sidebar later, or **End session** to stop the remote task. Existing SSH tasks stay in their original terminals. For a one-off regular SSH session, right-click the host.
-3. Use the classic terminal for full-screen tools. With shell integration active, switch to the stream view to read output by command and search history.
-4. Run installed CLI tools such as Claude Code and Codex directly in the terminal. Each tool manages its own sign-in, permissions and conversations.
-
-The desktop app also includes SFTP, port forwarding, host search and an encrypted credential vault. Reopening a saved workspace starts fresh shells for ordinary terminals. Persistent sessions reattach if the process is still running on the server.
+1. **Local & SSH in one workbench**: Open **This machine** or add SSH hosts (with `~/.ssh/config` import, TOFU host-key verification, jump hosts, and 2FA). Ordinary SSH requires no remote software.
+2. **Persistent remote sessions (`tinyssh-sessiond`)**: On your first connection to a saved Linux host (`x86_64` / `aarch64`), you can explicitly approve installing the per-user static `tinyssh-sessiond` helper (≤5 MiB, Ed25519 manifest verified). New sessions, splits, and project terminals on that host then keep running even if your laptop sleeps or the network drops—choose **Disconnect** to reattach later, or **End session** to stop the remote task. Right-click a host anytime for a one-off regular SSH session.
+3. **Cross-device sync, Observe mode & Take Control**: When another desktop client (e.g. macOS and Windows) connects to the same host, TinySSH automatically discovers active remote persistent sessions into the sidebar navigation tree. Opening a session currently controlled elsewhere enters a distinct amber **Observe mode** (live screen sync, input locked) with one-click **Take Control** once the other side disconnects.
+4. **Classic Terminal & Stream Console**: Use the classic xterm.js terminal (17 color palettes, 13 fonts, Unicode 11 width, 4.5:1 contrast guard, Sixel/iTerm2 images) for full-screen tools, or switch to the Stream Console when shell integration (OSC 133) is active to browse output by command block, search history with `Ctrl+R`, and open clickable file links.
+5. **Native hosting for CLI agents**: Run tools such as Claude Code, Codex, and agy directly inside local or persistent remote terminals. Each tool manages its own sign-in, permissions, and conversations—TinySSH does not bundle a model service.
+6. **SFTP, remote editing, split panes & encrypted vault**: Built-in SFTP transfer queue with retry/verification, conflict-checked remote file editing, split panes & tmux multiplexing, port forwarding, broadcast input (automatically skips read-only observe sessions), and a local-first XChaCha20-Poly1305 encrypted vault (schema 10) backed by your OS keychain.
 
 ## Download
 
-[Download stable](https://github.com/chenpu17/TinySSH/releases/latest) · [Browse prereleases](https://github.com/chenpu17/TinySSH/releases)
-
-This guide covers the development branch. Install previews manually. The stable updater skips prereleases.
+[Download latest stable (v2.1.0)](https://github.com/chenpu17/TinySSH/releases/latest) · [All releases](https://github.com/chenpu17/TinySSH/releases)
 
 | Platform | Artifact |
 |---|---|
-| Windows 10/11 x64 | `TinySSH_<ver>_windows_x64_portable.exe` — single file, needs only the built-in WebView2 |
-| macOS (Apple Silicon & Intel) | `TinySSH_<ver>_macos_<arch>.dmg` or `.app.zip` |
-| Linux amd64 | `TinySSH_<ver>_linux_amd64.deb` (auto-deps) or `.tar.gz` (needs libwebkit2gtk-4.1) |
-| Android arm64 | Check the release assets for APK availability. Mobile features differ from desktop. |
+| Windows 10/11 x64 | `TinySSH_<ver>_windows_x64_portable.exe` (single-file portable, needs only built-in WebView2) + `tinyssh-cli_<ver>_windows_x64.exe` |
+| macOS (Apple Silicon & Intel) | `TinySSH_<ver>_macos_<arch>.dmg` or `.app.zip` + `tinyssh-cli_<ver>_macos_<arch>.tar.gz` |
+| Linux amd64 | `TinySSH_<ver>_linux_amd64.deb` (auto-deps, includes CLI) or `.tar.gz` (needs `libwebkit2gtk-4.1-0`) |
+| Android 7.0+ arm64 | `TinySSH_<ver>_android_arm64.apk` (signed APK; mobile v1 covers SSH + tmux) |
+| Remote persistent helper (optional) | `tinyssh-sessiond_<ver>_linux_<arch>_musl` + `.manifest.json` / `.sig` (auto-fetched on user approval) |
 
-Windows portable builds and local macOS builds may lack distribution signatures or notarization. Verify the source and checksum first. On macOS, drag the app into Applications and check the identity of any app requesting Keychain access.
+Desktop macOS and Windows builds include signed in-app auto-updates (**Settings → About**). Because desktop installers are not commercially code-signed/notarized, verify `SHA256SUMS.txt` before installing; on Windows choose **More info → Run anyway** in SmartScreen, and on macOS drag `TinySSH.app` into `/Applications` and right-click → **Open** on first launch.
 
-### Run 1.1.4 and Beta together
+### Verify downloads & upgrade from 1.1.4 / 2.0 Beta
 
-Keep 1.1.4 installed. On macOS install `TinySSH Beta.app`, on Windows keep both versioned portable executables, and on Linux install `tinyssh-beta` or extract and run `tinyssh-beta-app`. Android still replaces the installed version.
-
-- The separate Beta app uses `~/.tinyssh-beta/tinyssh.db`. At startup it imports hosts and credentials from `~/.tinyssh/tinyssh.db`, the default for 1.1.4 and Betas 1–3. Use the same OS account and original keychain or passphrase. Favorites are copied on first import.
-- Restart Beta to pick up stable changes. Beta keeps local edits and deletions and skips hosts with changed trusted fingerprints or conflicting credentials or jump hosts. Deletions never propagate. Check both copies when revoking credentials. Connections, history, settings and workspaces stay separate.
-- To return to 1.1.4, open the original app. New Beta data stays in Beta. Quit the corresponding app before backing up. The Beta CLI on macOS and Linux is `tinyssh-beta`. Setting `TINYSSH_DB` or CLI `--db` disables import. Each database allows one writer.
-
-### Verify downloads and upgrade from 1.1.4
-
-1. Download the installer and `SHA256SUMS.txt` from the same release. Replace `FILE` with the filename and run `Get-FileHash -Algorithm SHA256 FILE` in Windows PowerShell, `shasum -a 256 FILE` on macOS or `sha256sum FILE` on Linux. Stop if the full digest differs from the entry for that file.
-2. On desktop, quit TinySSH and run `tinyssh vault backup before-2.db` with the 1.1.4 CLI. Use a new filename. Keep the backup, old installer and access to the original keychain or passphrase. The backup excludes the master key. If using a custom database, use the same `TINYSSH_DB` for the app and CLI.
-3. These restore steps apply only to in-place upgrades. With the separate Beta database, simply reopen 1.1.4. After installing 2.0, check your hosts and logins. To roll back, quit the app, run `tinyssh vault backup after-2.db` with the 2.0 CLI to save new data, then run `tinyssh vault restore before-2.db`. Wait for success before starting 1.1.4. Restoring replaces the current database. The automatic `.pre-restore.bak` keeps only the previous state.
-4. On Android, a beta replaces the installed app. Downgrading may require uninstalling and clearing app data. Use a test device. The desktop CLI backup procedure only applies to desktop installations.
+1. **Verify checksums**: Download the installer and `SHA256SUMS.txt` from the same release, then check the SHA-256 digest with `Get-FileHash -Algorithm SHA256 FILE` (Windows PowerShell), `shasum -a 256 FILE` (macOS), or `sha256sum FILE` (Linux).
+2. **Automatic Vault backup (schema 9 → 10)**: TinySSH 2.1 uses Vault schema 10. Before migrating a v9 database, it automatically writes a `VACUUM INTO` copy to `<db>.v9.bak` (mode `0600` on Unix) and aborts the migration if backup creation fails. For extra safety, you can also quit the older version and run `tinyssh --db <old.db> vault backup before-2.1.db` first.
+3. **Rollback**: Clients prior to 2.1 cannot open a schema 10 database. To roll back to an older version, quit TinySSH, keep a copy of the v10 database, and run `tinyssh vault restore <backup.db>` using the **previous** version's CLI (the 2.1 CLI upgrades restored databases to v10).
+4. **Coexisting with 2.0 Beta**: Standalone Beta builds store data separately in `~/.tinyssh-beta/tinyssh.db`, while stable v2.1 uses `~/.tinyssh/tinyssh.db`.
 
 ## Build from source
 
-Install Rust, Node.js 22 or later and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Run from the repository root. The browser demo uses simulated hosts. For desktop development, leave the dev server running and start Cargo in a second terminal. Run test suites sequentially.
+Install Rust (≥ 1.86), Node.js 22 or later, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Run from the repository root. The browser dev server uses simulated demo hosts; for desktop development, leave Vite running and start Cargo in a second terminal.
 
 ```bash
 npm --prefix ui ci
@@ -60,13 +51,13 @@ cargo run --locked -j 4 -p tinyssh-app
 ```bash
 npm --prefix ui run test:isolated
 cargo test --workspace --locked -j 4
-npm --prefix ui run build
+npm --prefix ui run build -- --mode native
 cargo build --locked -j 4 -p tinyssh-app --release --features custom-protocol
 ```
 
 ## Docs & contributing
 
-[Design](docs/architecture/v2.0-blueprint.md) · [Release checklist](docs/architecture/v2.0-release-checklist.md) · [Known issues](docs/known-issues.md)
+[Architecture blueprint](docs/architecture/v2.0-blueprint.md) · [2.1 Audit & compatibility](docs/architecture/v2.1-audit.md) · [Known issues](docs/known-issues.md)
 
 ## License
 

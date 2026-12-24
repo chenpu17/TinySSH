@@ -3,11 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>TinySSH · 纯 SSH 版 — 连接开箱即用，终端手感对路</title>
-<meta name="description" content="TinySSH 纯 SSH 体验版：SSH 客户端 + 一等公民本地终端 + tmux + SFTP。Unicode 11 宽度、OSC 133 命令块、17 套配色、13 种字体、多机监控。Windows / macOS / Linux / Android，Apache-2.0 开源。">
+<title>TinySSH v2.1 — 原生持久 SSH 与本地终端工作台</title>
+<meta name="description" content="TinySSH v2.1：本地终端 + SSH + 可选 tinyssh-sessiond 远端持久会话 + 跨设备自动同步与观察/接管控制 + 经典/流式双态终端 + SFTP 与远端编辑。Windows / macOS / Linux / Android，Apache-2.0 开源。">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'%3E%3Cdefs%3E%3ClinearGradient id='b' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%231a223e'/%3E%3Cstop offset='1' stop-color='%23090c16'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='96' y='96' width='832' height='832' rx='224' fill='url(%23b)'/%3E%3Cpath d='M255 318 L467 512 L255 706' fill='none' stroke='%23f0f3fa' stroke-width='84' stroke-linecap='round' stroke-linejoin='round'/%3E%3Crect x='584' y='532' width='228' height='176' rx='52' fill='%238b6cff'/%3E%3C/svg%3E">
 <style>
-/* ============ PHOSPHOR / CRAFT · 磷光终端 · 手感版 ============ */
+/* ============ PHOSPHOR / CRAFT · 磷光终端 · v2.1 工作台 ============ */
 :root{
   --ink:#05080d;
   --ink-2:#080d15;
@@ -21,6 +21,7 @@
   --green-dim:#2c5c44;
   --cyan:#7cc7ff;
   --amber:#ffb454;
+  --amber-dim:rgba(255,180,84,.28);
   --red:#ff7a72;
   --mono:"Cascadia Code","JetBrains Mono","SF Mono",ui-monospace,Menlo,Consolas,"Liberation Mono",monospace;
   --sans:"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
@@ -77,7 +78,7 @@ nav a i{font-style:normal;color:var(--faint);margin-right:6px}
 }
 .hero-top{display:grid;grid-template-columns:1.15fr .85fr;gap:64px;align-items:end;margin-bottom:64px}
 .hero-top>*{min-width:0}
-.eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.32em;color:var(--cyan);margin-bottom:24px;display:flex;align-items:center;gap:14px}
+.eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.3em;color:var(--cyan);margin-bottom:24px;display:flex;align-items:center;gap:14px}
 .eyebrow::before{content:"";width:34px;height:1px;background:#1d3a4f}
 .wordmark{
   font-family:var(--mono);font-weight:700;
@@ -89,7 +90,7 @@ nav a i{font-style:normal;color:var(--faint);margin-right:6px}
 .hero-sub{font-family:var(--mono);font-size:11px;letter-spacing:.2em;color:var(--faint);margin-top:18px;display:flex;gap:20px;flex-wrap:wrap}
 .tagline{font-size:clamp(26px,2.9vw,38px);font-weight:600;line-height:1.5;color:#dfe9f3;letter-spacing:.01em}
 .tagline em{font-style:normal;color:var(--green)}
-.lede{color:var(--dim);margin-top:20px;font-size:15px;max-width:40ch}
+.lede{color:var(--dim);margin-top:20px;font-size:15px;max-width:42ch}
 .hero-cta{display:flex;gap:16px;flex-wrap:wrap;margin-top:32px}
 .btn{font-family:var(--mono);font-size:13px;letter-spacing:.06em;padding:14px 26px;
   border:1px solid var(--line);color:var(--text);display:inline-flex;align-items:center;gap:10px;
@@ -99,11 +100,11 @@ nav a i{font-style:normal;color:var(--faint);margin-right:6px}
 .btn-p:hover{box-shadow:5px 5px 0 rgba(111,242,165,.22)}
 .btn-s:hover{box-shadow:5px 5px 0 rgba(124,199,255,.08);color:var(--cyan)}
 
-/*  tmux 双窗格终端  */
+/*  持久会话双窗格终端  */
 .mux{border:1px solid var(--line);background:var(--panel);position:relative;
   box-shadow:0 40px 90px -30px rgba(0,0,0,.75)}
 .mux-bar{display:flex;align-items:center;gap:14px;padding:12px 16px;border-bottom:1px solid var(--line-soft);
-  background:var(--ink-2);font-family:var(--mono);font-size:11px;color:var(--dim);letter-spacing:.06em}
+  background:var(--ink-2);font-family:var(--mono);font-size:11px;color:var(--dim);letter-spacing:.06em;flex-wrap:wrap}
 .mux-bar .dot{display:flex;gap:8px}
 .mux-bar .dot i{width:9px;height:9px;background:#22303f;display:block}
 .mux-bar .dot i:nth-child(1){background:#3a2b2b}
@@ -111,21 +112,21 @@ nav a i{font-style:normal;color:var(--faint);margin-right:6px}
 .mux-bar .dot i:nth-child(3){background:#22392c}
 .mux-live{margin-left:auto;color:var(--green);font-size:10px;letter-spacing:.2em;display:flex;align-items:center;gap:7px}
 .mux-live::before{content:"";width:6px;height:6px;background:var(--green);animation:blink 1.6s steps(1) infinite}
-.mux-grid{display:grid;grid-template-columns:1.35fr 1fr;min-height:360px}
+.mux-grid{display:grid;grid-template-columns:1.35fr 1fr;min-height:368px}
 .mux-grid>*{min-width:0}
 /* 注意不要在 .pane 上用 pre-wrap：会把 HTML 源码缩进渲染成多余空行 */
 .pane{padding:20px 20px 22px;font-family:var(--mono);font-size:12.5px;line-height:1.95;overflow-wrap:anywhere}
 .pane+.pane{border-left:1px solid var(--line-soft)}
-.pane-tag{font-size:10px;letter-spacing:.16em;color:var(--faint);margin-bottom:14px;display:flex;justify-content:space-between}
+.pane-tag{font-size:10px;letter-spacing:.16em;color:var(--faint);margin-bottom:14px;display:flex;justify-content:space-between;gap:10px}
 .pane-tag b{color:var(--cyan);font-weight:400}
+.pane-tag b.amber{color:var(--amber)}
 .pane .ln{display:block;min-height:1.95em}
 .t-p{color:var(--green)}.t-dim{color:var(--dim)}.t-faint{color:var(--faint)}
 .t-cmd{color:#dbe7f2}.t-amber{color:var(--amber)}.t-red{color:var(--red)}.t-cyan{color:var(--cyan)}
 .t-caret{display:inline-block;width:8px;height:15px;background:var(--green);vertical-align:-2px;animation:blink 1s steps(1) infinite}
-/* 命令块：退出码 + 耗时 */
-.blk{border-left:2px solid var(--green-dim);padding-left:12px;margin:6px 0 12px}
-.blk-meta{color:var(--faint);font-size:10.5px;letter-spacing:.08em}
-.blk-meta b{color:var(--green);font-weight:400}
+.obs-pill{margin-bottom:14px;border:1px solid var(--amber-dim);background:rgba(255,180,84,.06);padding:8px 11px;
+  font-size:11px;color:var(--amber);display:flex;justify-content:space-between;align-items:center;gap:10px}
+.obs-pill span{color:var(--dim);font-size:10.5px}
 .meter{display:flex;align-items:center;gap:10px;margin:9px 0;font-size:11px}
 .meter span{width:44px;flex:none;color:var(--dim)}
 .meter .rail{flex:1;height:8px;background:#101a26;position:relative;overflow:hidden}
@@ -159,11 +160,12 @@ section{position:relative;padding:104px 0;scroll-margin-top:84px}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}
 .grid2>*,.grid3>*{min-width:0}
 
-/* ---------- 01 连接 ---------- */
+/* ---------- 01 持久会话与连接 ---------- */
 .card{border:1px solid var(--line);background:var(--panel);padding:26px 24px;position:relative;transition:border-color .25s,transform .25s}
 .card:hover{border-color:var(--green-dim);transform:translateY(-3px)}
 .card-n{font-family:var(--mono);font-size:10px;color:var(--faint);letter-spacing:.16em;margin-bottom:16px;display:flex;justify-content:space-between}
 .card-n i{font-style:normal;color:var(--cyan)}
+.card-n i.am{color:var(--amber)}
 .card h3{font-size:17px;font-weight:600;color:#e0eaf4;margin-bottom:8px}
 .card p{font-size:13.5px;color:var(--dim)}
 .card p code{font-family:var(--mono);font-size:12px;color:var(--green);background:rgba(111,242,165,.06);padding:0 5px}
@@ -190,7 +192,6 @@ input[type=range]{width:100%;accent-color:var(--green);cursor:pointer;background
 .lab-notes{margin-top:34px;border-top:1px solid var(--line-soft)}
 .lab-notes li{list-style:none;display:flex;gap:14px;padding:12px 0;border-bottom:1px solid var(--line-soft);font-size:13px;color:var(--dim)}
 .lab-notes li b{font-family:var(--mono);font-weight:400;font-size:11px;color:var(--cyan);flex:none;padding-top:3px;letter-spacing:.06em}
-/* 预览终端的配色全部走变量，主题切换只改变量 */
 .pv{--pv-bg:#1a1b26;--pv-panel:#16161e;--pv-fg:#c0caf5;--pv-dim:#565f89;--pv-acc:#7aa2f7;--pv-ok:#9ece6a;--pv-warn:#e0af68;
   border:1px solid var(--line);position:sticky;top:96px;background:var(--pv-bg);transition:background .3s}
 .pv-bar{display:flex;justify-content:space-between;gap:10px;padding:12px 16px;background:var(--pv-panel);
@@ -206,7 +207,7 @@ input[type=range]{width:100%;accent-color:var(--green);cursor:pointer;background
 .pv-foot{padding:10px 16px;background:var(--pv-panel);font-family:var(--mono);font-size:10px;color:var(--pv-dim);
   letter-spacing:.1em;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;transition:background .3s}
 
-/* ---------- 03 tmux：布局切换 ---------- */
+/* ---------- 03 分屏与 tmux：布局切换 ---------- */
 .muxlab{display:grid;grid-template-columns:.8fr 1.2fr;gap:56px;align-items:start}
 .muxlab>*{min-width:0}
 .feat{display:flex;gap:18px;padding:20px 0;border-top:1px solid var(--line-soft)}
@@ -225,6 +226,8 @@ input[type=range]{width:100%;accent-color:var(--green);cursor:pointer;background
 .lay-pane b{color:var(--green);font-weight:400;font-size:11px}
 .lay-pane .pln{color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lay-pane.hot{border-color:var(--green-dim);background:rgba(111,242,165,.045)}
+.lay-pane.obs{border-color:var(--amber-dim);background:rgba(255,180,84,.045)}
+.lay-pane.obs b{color:var(--amber)}
 @keyframes paneIn{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:none}}
 .mux-note{margin-top:16px;font-family:var(--mono);font-size:11px;color:var(--faint);letter-spacing:.06em}
 
@@ -273,7 +276,7 @@ input[type=range]{width:100%;accent-color:var(--green);cursor:pointer;background
 .dl-go i{font-style:normal;transition:transform .2s}
 .dl:hover .dl-go{color:var(--green)}
 .dl:hover .dl-go i{transform:translateX(5px)}
-.dl-note{margin-top:36px;border:1px dashed var(--line);padding:18px 22px;font-size:13px;color:var(--dim);display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}
+.dl-note{margin-top:26px;border:1px dashed var(--line);padding:18px 22px;font-size:13px;color:var(--dim);display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}
 .dl-note .mono{color:var(--cyan);font-size:12px;flex:none}
 .dl-note code{font-family:var(--mono);font-size:12px;color:var(--text)}
 
@@ -335,15 +338,15 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
       </svg>
       TinySSH<span class="cur">_</span>
     </a>
-    <span class="edition">TERMINAL EDITION · 纯 SSH</span>
+    <span class="edition">PERSISTENT WORKBENCH</span>
     <nav aria-label="页面导航">
-      <a href="#connect"><i>01</i>连接</a>
+      <a href="#connect"><i>01</i>持久会话</a>
       <a href="#craft"><i>02</i>手感</a>
-      <a href="#tmux"><i>03</i>tmux</a>
+      <a href="#tmux"><i>03</i>分屏与 tmux</a>
       <a href="#signals"><i>04</i>文件与监控</a>
       <a href="#download"><i>05</i>下载</a>
     </nav>
-    <span class="hd-ver">v1.1.4</span>
+    <span class="hd-ver">v2.1.0</span>
   </div>
 </header>
 
@@ -352,15 +355,15 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
   <div class="wrap">
     <div class="hero-top">
       <div>
-        <div class="eyebrow">SSH CLIENT · LOCAL TERMINAL · TMUX · SFTP</div>
+        <div class="eyebrow">PERSISTENT SSH · LOCAL TERMINAL · STREAM CONSOLE · SFTP</div>
         <h1 class="wordmark">TinySSH<span class="block" aria-hidden="true"></span></h1>
-        <div class="hero-sub"><span>APACHE-2.0</span><span>LOCAL-FIRST</span><span>PORTABLE</span></div>
+        <div class="hero-sub"><span>APACHE-2.0</span><span>LOCAL-FIRST</span><span>TAURI V2</span></div>
       </div>
       <div>
-        <p class="tagline">连接开箱即用，<br>终端<em>手感对路</em>。</p>
-        <p class="lede">为同时打理几台到十几台服务器的开发者而做：一个应用装下 SSH、本机终端、tmux 与文件传输，把宽度、对齐、对比度这些小事一件件做对。</p>
+        <p class="tagline">断网不断任务，<br>终端<em>手感对路</em>。</p>
+        <p class="lede">把本机终端、SSH、远端持久会话与 SFTP 收进同一个工作台：可选 <code>tinyssh-sessiond</code> 让合盖断网也不打断远端进程，多端自动同步会话并清晰区分观察与接管。</p>
         <div class="hero-cta">
-          <a class="btn btn-p" href="https://github.com/chenpu17/TinySSH/releases/latest">下载 v1.1.4 <span class="arr">↗</span></a>
+          <a class="btn btn-p" href="https://github.com/chenpu17/TinySSH/releases/latest">下载 v2.1.0 <span class="arr">↗</span></a>
           <a class="btn btn-s" href="https://github.com/chenpu17/TinySSH">GitHub 源码 <span class="arr">↗</span></a>
         </div>
       </div>
@@ -369,44 +372,47 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
     <div class="mux rv">
       <div class="mux-bar">
         <span class="dot" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span>ops@prod-01 — tmux · 2 panes · 110×32</span>
-        <span class="mux-live">ATTACHED</span>
+        <span>ops@prod-01 — tinyssh-sessiond · persistent · 110×32</span>
+        <span class="mux-live">PERSISTENT · ATTACHED</span>
       </div>
       <div class="mux-grid">
-        <div class="pane" id="heroPaneA" aria-label="终端演示：命令块">
-          <div class="pane-tag"><span>PANE 0 · zsh</span><b>OSC 133</b></div>
+        <div class="pane" id="heroPaneA" aria-label="终端演示：持久会话与命令块">
+          <div class="pane-tag"><span>PANE 0 · zsh · STREAM / CLASSIC</span><b>OSC 133</b></div>
           <div id="typeA"><noscript>
             <span class="ln t-cmd">$ ssh ops@prod-01</span>
             <span class="ln t-p">✓ host key verified · ED25519 · TOFU 已信任</span>
-            <span class="ln t-dim">✓ 2FA passed · session restored</span>
-            <span class="ln t-cyan">BLOCK  ▸  make release</span>
+            <span class="ln t-cyan">✓ tinyssh-sessiond v2.1.0 · 已接回持久会话</span>
+            <span class="ln t-cyan">BLOCK  ▸  cargo build --release</span>
             <span class="ln t-dim">Finished `release` profile in 41.2s</span>
             <span class="ln t-p">✓ exit 0 · 41.20s</span>
           </noscript></div>
         </div>
-        <div class="pane" aria-label="终端演示：资源监控">
-          <div class="pane-tag"><span>PANE 1 · watch</span><b>2s</b></div>
-          <div class="t-dim" style="font-size:11px;letter-spacing:.1em;margin-bottom:12px">prod-01 · 采样中</div>
+        <div class="pane" aria-label="终端演示：跨设备观察与资源监控">
+          <div class="pane-tag"><span>MULTI-DEVICE · prod-01</span><b class="amber">OBSERVE / CONTROL</b></div>
+          <div class="obs-pill">
+            <strong>● 跨设备自动同步</strong>
+            <span>另一端控制中 → 观察模式</span>
+          </div>
           <div class="meter g"><span>CPU</span><div class="rail"><i data-w="38"></i></div><em>38%</em></div>
           <div class="meter"><span>MEM</span><div class="rail"><i data-w="62"></i></div><em>62%</em></div>
-          <div class="meter a"><span>DISK</span><div class="rail"><i data-w="81"></i></div><em>81%</em></div>
+          <div class="meter a"><span>DISK</span><div class="rail"><i data-w="79"></i></div><em>79%</em></div>
           <div class="meter g"><span>NET ↓</span><div class="rail"><i data-w="24"></i></div><em>24M</em></div>
           <div class="meter"><span>NET ↑</span><div class="rail"><i data-w="12"></i></div><em>12M</em></div>
-          <div style="margin-top:18px;font-size:11px" class="t-faint">NPU 0 · 昇腾 · 就绪</div>
-          <div style="margin-top:16px;font-size:11px" class="t-dim">本机走原生 API，远程按会话可选采样。</div>
+          <div style="margin-top:16px;font-size:11px" class="t-dim">macOS 与 Windows 同连一台主机：自动发现持久会话，观察态锁定输入，对端断开后一键接管。</div>
         </div>
       </div>
       <div class="mux-foot">
-        <span><b>✓ exit 0</b> · 每条命令一个块：退出码、耗时、输出</span>
+        <span><b>✓ sessiond</b> · 断开不中断远端任务 · 经典 / 流式双态切换</span>
         <span>UNICODE 11 · CJK 对齐</span>
       </div>
     </div>
 
     <div class="plats rv" style="--d:.1s">
       <span class="plat"><b>Windows</b> 便携 exe</span>
-      <span class="plat"><b>macOS</b> dmg</span>
+      <span class="plat"><b>macOS</b> arm64 / x64 dmg</span>
       <span class="plat"><b>Linux</b> deb / tar.gz</span>
       <span class="plat"><b>Android</b> 签名 APK</span>
+      <span class="plat"><b>sessiond</b> Linux musl 助手</span>
     </div>
   </div>
 </div>
@@ -414,41 +420,41 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
 <!-- ================= 跑马灯 ================= -->
 <div class="ticker" aria-hidden="true">
   <div class="ticker-in" id="ticker">
-    <span><b>01</b>UNICODE 11 宽度</span><span><b>02</b>OSC 133 命令块</span>
-    <span><b>03</b>TMUX ×6 面板</span><span><b>04</b>17 套配色族</span>
-    <span><b>05</b>13 种终端字体</span><span><b>06</b>SIXEL / ITERM2 图片</span>
-    <span><b>07</b>SFTP 传输队列</span><span><b>08</b>广播输入</span>
-    <span><b>09</b>TOFU + 2FA</span><span><b>10</b>会话恢复</span><span><b>11</b>标签收纳</span>
+    <span><b>01</b>TINYSSH-SESSIOND 持久会话</span><span><b>02</b>跨设备自动同步</span>
+    <span><b>03</b>观察模式 · 一键接管</span><span><b>04</b>经典 / 流式双态视图</span>
+    <span><b>05</b>CLAUDE CODE / CODEX 原生承载</span><span><b>06</b>UNICODE 11 宽度</span>
+    <span><b>07</b>OSC 133 命令块</span><span><b>08</b>17 套配色族</span>
+    <span><b>09</b>SFTP 与远端编辑</span><span><b>10</b>VAULT SCHEMA 10</span><span><b>11</b>签名自动更新</span>
   </div>
 </div>
 
-<!-- ================= 01 连接 ================= -->
+<!-- ================= 01 持久会话与连接 ================= -->
 <section id="connect">
   <div class="wrap">
     <div class="sec-head rv">
       <span class="sec-idx">01 /</span>
-      <h2 class="sec-title">连接，开箱即用</h2>
-      <span class="sec-en">CONNECT &amp; RESUME</span>
+      <h2 class="sec-title">持久会话，开箱即用</h2>
+      <span class="sec-en">CONNECT &amp; PERSIST</span>
     </div>
     <div class="grid3">
-      <div class="card rv"><div class="card-n">01.01 <i>HOSTS</i></div>
+      <div class="card rv"><div class="card-n">01.01 <i>PERSIST</i></div>
+        <h3>合盖断网，任务照跑</h3>
+        <p>首次连接 Linux 主机可显式授权安装用户态 <code>tinyssh-sessiond</code>（≤5 MiB，Ed25519 验签）。断开只撤离界面，构建与长任务留在远端继续跑，随时从左栏接回。</p></div>
+      <div class="card rv" style="--d:.06s"><div class="card-n">01.02 <i class="am">OBSERVE</i></div>
+        <h3>跨设备同步，观察与控制分明</h3>
+        <p>macOS 与 Windows 连上同一主机时，导航树自动发现远端持久会话。多端同开自动进入琥珀色<strong>观察模式</strong>（实时同步画面、锁定输入），对端断开后一键接管控制。</p></div>
+      <div class="card rv" style="--d:.12s"><div class="card-n">01.03 <i>STREAM</i></div>
+        <h3>经典与流式，双态切换</h3>
+        <p>全屏交互工具用经典终端；Shell 集成（OSC 133）就绪后可切流式视图，按命令块查看退出码、耗时与可点击文件路径，支持 <code>Ctrl+R</code> 模糊搜历史。</p></div>
+      <div class="card rv"><div class="card-n">01.04 <i>HOSTS</i></div>
         <h3>本机与远程，平起平坐</h3>
-        <p>置顶的「本机」条目开机自动打开。本地会话享有和远程一样的标签、分屏、命令块、搜索与文件浏览——不必在两个应用之间来回切。标签开多了也能收成短胶囊，点一下照样切视图。</p></div>
-      <div class="card rv" style="--d:.06s"><div class="card-n">01.02 <i>AUTH</i></div>
-        <h3>TOFU、2FA，一次走完</h3>
-        <p>首次连接核验主机指纹并记住信任；口令、密钥与二次认证按序衔接。tmux 多面板复用同一条连接——一次登录，一次 2FA。</p></div>
-      <div class="card rv" style="--d:.12s"><div class="card-n">01.03 <i>CONFIG</i></div>
-        <h3>读懂你的 <code>~/.ssh/config</code></h3>
-        <p>既有主机别名、端口与密钥配置直接解析复用，不用把多年攒下的连接信息重新抄一遍。</p></div>
-      <div class="card rv"><div class="card-n">01.04 <i>RESUME</i></div>
-        <h3>关掉，再开，现场还在</h3>
-        <p>正常退出时写入加密快照，下次启动经完整 TOFU / 2FA 流程回放会话。tmux 工作区崩溃安全，一键恢复排布。</p></div>
-      <div class="card rv" style="--d:.06s"><div class="card-n">01.05 <i>VAULT</i></div>
-        <h3>凭据进加密保险库</h3>
-        <p>密码、私钥、会话快照与执行记录全部加密落盘，主密钥交给系统钥匙串。本地优先，凭据不出机。</p></div>
-      <div class="card rv" style="--d:.12s"><div class="card-n">01.06 <i>PORTABLE</i></div>
-        <h3>单文件，带着走</h3>
-        <p>Windows 单个便携 exe，只依赖系统自带 WebView2，无需 VC++ 运行库；macOS / Windows 自动检测更新，一键签名自动更新。</p></div>
+        <p>置顶「本机」终端与 SSH 主机共享按主机分组标签、分屏与文件浏览；直接解析 <code>~/.ssh/config</code>，支持跳板机、TOFU 主机指纹与 2FA，普通 SSH 无需任何远端程序。</p></div>
+      <div class="card rv" style="--d:.06s"><div class="card-n">01.05 <i>CLI AGENTS</i></div>
+        <h3>原生承载你的 CLI Agent</h3>
+        <p>在本地或远端持久终端中直接运行 Claude Code、Codex、agy 等命令行工具。登录态、权限与对话由各自 CLI 管理，项目不内置模型服务。</p></div>
+      <div class="card rv" style="--d:.12s"><div class="card-n">01.06 <i>VAULT</i></div>
+        <h3>加密保险库，签名自动更新</h3>
+        <p>凭据、私钥与工作区快照经 XChaCha20-Poly1305 本地加密落盘（schema 10，升级自动生成 <code>.v9.bak</code>），主密钥存系统钥匙串；macOS / Windows 支持应用内签名自动更新。</p></div>
     </div>
   </div>
 </section>
@@ -481,52 +487,52 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
         <ul class="lab-notes">
           <li><b>WIDTH</b>Unicode 11 宽度表：中日韩与 emoji 逐格对齐，表格不错位。</li>
           <li><b>CONTRAST</b>逐格 4.5:1 对比度守护，浅底深字都不糊。</li>
-          <li><b>TYPE</b>13 种终端字体，等宽、连字随你挑。</li>
+          <li><b>TYPE</b>13 种终端字体，等宽、连字与高危粘贴保护齐备。</li>
         </ul>
       </div>
       <div class="pv rv" id="pv" style="--d:.08s">
-        <div class="pv-bar"><span id="pvTitle">TOKYO NIGHT · DARK</span><span>xterm.js</span></div>
+        <div class="pv-bar"><span id="pvTitle">TOKYO NIGHT · DARK</span><span>xterm.js · Stream</span></div>
         <div class="pv-body" id="pvBody">
-          <div class="row"><span class="a">ops@prod-01</span><span class="k">zsh · 110×32</span></div>
+          <div class="row"><span class="a">ops@prod-01</span><span class="k">zsh · sessiond · 110×32</span></div>
           <div class="row"><span>$ systemctl status nginx</span><span class="ok">✓ 0 · 0.04s</span></div>
           <div class="row"><span>● active (running)</span><span class="k">since 06:12</span></div>
-          <div class="row"><span>$ tail -f /var/log/nginx/access.log</span><span class="w">… running</span></div>
+          <div class="row"><span>$ codex --cd /srv/app</span><span class="w">… persistent</span></div>
           <div class="pv-cjk">状态    服务          耗时
 <span class="ok">正常    nginx         0.04s</span>
-<span class="ok">正常    postgresql    0.11s</span>
-<span class="w">告警    backup 📦     4.32s</span></div>
+<span class="ok">正常    sessiond      0.01s</span>
+<span class="w">观察    backup 📦     4.32s</span></div>
         </div>
-        <div class="pv-foot"><span>OSC 52 剪贴板 · 路径可点击 · sixel / iTerm2 图片</span><span id="pvScale">100%</span></div>
+        <div class="pv-foot"><span>OSC 52 剪贴板 · 可点击文件路径 · sixel / iTerm2 图片</span><span id="pvScale">100%</span></div>
       </div>
     </div>
   </div>
 </section>
 
-<!-- ================= 03 tmux ================= -->
+<!-- ================= 03 分屏与 tmux ================= -->
 <section id="tmux">
   <div class="wrap">
     <div class="sec-head rv">
       <span class="sec-idx">03 /</span>
-      <h2 class="sec-title">一条连接，六扇窗</h2>
-      <span class="sec-en">TMUX, FIRST-CLASS</span>
+      <h2 class="sec-title">同窗分屏，多端协同</h2>
+      <span class="sec-en">SPLITS &amp; TMUX</span>
     </div>
     <div class="muxlab">
       <div class="rv">
         <div class="feat"><span class="feat-n">03.1</span><div>
-          <h3>面板复用同一条连接</h3>
-          <p>一条 SSH 上最多 6 个并排面板，共享一次登录与一次 2FA；拖拽排布，全屏会话墙一眼看遍。</p></div></div>
+          <h3>原生分屏与 tmux 复用</h3>
+          <p>一条 SSH 上最多 6 个并排面板，共享一次登录与一次 2FA；按主机整理标签，拖拽排布，全屏会话墙一眼看遍。</p></div></div>
         <div class="feat"><span class="feat-n">03.2</span><div>
-          <h3>工作区记忆，崩溃安全</h3>
-          <p>面板布局随工作区落盘，异常退出后也能一键恢复上次的排布与现场。</p></div></div>
+          <h3>工作区恢复，自动接回持久任务</h3>
+          <p>退出时加密保存工作区排布；再次启动后普通终端重连新 Shell，持久会话自动接回远端仍在运行的进程。</p></div></div>
         <div class="feat"><span class="feat-n">03.3</span><div>
-          <h3>广播输入，打一次发多机</h3>
-          <p>iTerm 风格广播：同一条命令同时进多个会话。粘贴与重跑永不广播——批量操作也有分寸。</p></div></div>
+          <h3>广播输入，带安全护栏</h3>
+          <p>同一条命令同时发往多个会话；粘贴与历史重跑永不广播，处于只读观察模式的会话也会自动跳过。</p></div></div>
         <div class="feat"><span class="feat-n">03.4</span><div>
-          <h3>Android 上也能用</h3>
-          <p>触屏助力球补方向键、Home / End、PgUp / PgDn 与 ^B 前缀，横屏、平板与外接键盘优先，有会话时前台保活。</p></div></div>
+          <h3>Android 移动端 v1</h3>
+          <p>覆盖 SSH + tmux，触屏助力球补方向键、Home / End、PgUp / PgDn 与 ^B 前缀，横屏与外接键盘优先。</p></div></div>
       </div>
       <div class="rv" style="--d:.08s">
-        <div class="layouts" id="layouts" role="group" aria-label="tmux 面板布局切换">
+        <div class="layouts" id="layouts" role="group" aria-label="分屏面板布局切换">
           <button type="button" class="lay-btn on" data-lay="1">单窗</button>
           <button type="button" class="lay-btn" data-lay="2">左右 2 栏</button>
           <button type="button" class="lay-btn" data-lay="4">四格</button>
@@ -534,10 +540,10 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
         </div>
         <div id="layGrid" aria-live="polite">
           <div class="lay-pane hot" style="grid-area:1 / 1 / 7 / 7">
-            <b>prod-01 · zsh</b><span class="pln">$ htop</span><span class="pln">✓ exit 0 · 0.02s</span>
+            <b>prod-01 · zsh (persistent)</b><span class="pln">$ htop</span><span class="pln">✓ exit 0 · 0.02s</span>
           </div>
         </div>
-        <div class="mux-note" id="layNote">tmux attach · 1 pane · 拖拽边框可重排</div>
+        <div class="mux-note" id="layNote">persistent attach · 1 pane · 拖拽边框可重排</div>
       </div>
     </div>
   </div>
@@ -553,10 +559,10 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
     </div>
     <div class="signals">
       <div class="panel rv">
-        <div class="panel-h"><span>TRANSFER QUEUE · SFTP</span><span>3 ITEMS</span></div>
+        <div class="panel-h"><span>TRANSFER QUEUE · SFTP &amp; REMOTE EDIT</span><span>3 ITEMS</span></div>
         <div class="panel-b">
           <div class="xf done">
-            <div class="xf-top"><span class="p">release/v1.1.4.tar.gz → prod-01:/tmp</span><span class="st ok">✓ 完成</span></div>
+            <div class="xf-top"><span class="p">release/v2.1.0.tar.gz → prod-01:/tmp</span><span class="st ok">✓ 完成</span></div>
             <div class="xf-rail"><i style="width:100%"></i></div>
             <div class="xf-sub"><span>48.2 MB · 已校验</span><span>在资源管理器中显示</span></div>
           </div>
@@ -566,9 +572,9 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
             <div class="xf-sub"><span id="xfPct">64% · 3.1 MB/s</span><span>可取消 · 可重试</span></div>
           </div>
           <div class="xf">
-            <div class="xf-top"><span class="p">assets/ → prod-02:/srv/www</span><span class="st warn">↻ 结果未知，重新校验</span></div>
-            <div class="xf-rail"><i style="width:32%;background:var(--amber)"></i></div>
-            <div class="xf-sub"><span>断线后不猜结果，先比对再续传</span><span>逐条确认</span></div>
+            <div class="xf-top"><span class="p">prod-02:/etc/nginx/nginx.conf · 外部编辑器</span><span class="st warn">↻ 冲突保护已开启</span></div>
+            <div class="xf-rail"><i style="width:42%;background:var(--amber)"></i></div>
+            <div class="xf-sub"><span>保存前核对远端版本与连接代次，冲突暂停并保留本地副本</span><span>显式重试</span></div>
           </div>
         </div>
       </div>
@@ -587,7 +593,7 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
             <span class="host"><b>●</b> prod-01</span><span class="host"><b>●</b> prod-02</span>
             <span class="host"><b>●</b> edge-01</span><span class="host"><b>●</b> gpu-01</span>
           </div>
-          <p style="margin-top:18px;font-size:12.5px;color:var(--dim)">按会话资源条 + 全屏多机仪表盘；输出触发器用正则盯住关键行，命中即通知，绝不静默替你动手。</p>
+          <p style="margin-top:18px;font-size:12.5px;color:var(--dim)">按会话资源条、端口转发（SOCKS5 默认仅回环）与全屏多机仪表盘；文件预览与 Markdown 链接按原会话精确解析。</p>
         </div>
       </div>
     </div>
@@ -600,37 +606,41 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
     <div class="sec-head rv">
       <span class="sec-idx">05 /</span>
       <h2 class="sec-title">下载与开始</h2>
-      <span class="sec-en">GET TINYSSH</span>
+      <span class="sec-en">GET TINYSSH V2.1.0</span>
     </div>
     <div class="dl-grid">
       <a class="dl rv" href="https://github.com/chenpu17/TinySSH/releases/latest">
         <div class="dl-os"><h3>Windows 10 / 11</h3><span>X64 · PORTABLE</span></div>
-        <div class="dl-file">TinySSH_&lt;ver&gt;_windows_x64_portable.exe</div>
-        <p>单文件便携，只依赖系统自带 WebView2，静态 CRT 无需 VC++ 运行库。第一验证平台。SmartScreen 选「更多信息 → 仍要运行」。</p>
+        <div class="dl-file">TinySSH_2.1.0_windows_x64_portable.exe</div>
+        <p>单文件便携，只依赖系统自带 WebView2，无需 VC++ 运行库；支持应用内签名自动更新。SmartScreen 选「更多信息 → 仍要运行」。</p>
         <span class="dl-go">Releases 下载 <i>↗</i></span>
       </a>
       <a class="dl rv" style="--d:.06s" href="https://github.com/chenpu17/TinySSH/releases/latest">
         <div class="dl-os"><h3>macOS</h3><span>APPLE SILICON · INTEL</span></div>
-        <div class="dl-file">TinySSH_&lt;ver&gt;_macos_&lt;arch&gt;.dmg / .app.zip</div>
-        <p>Apple Silicon 已真机验证。未签名构建首次启动：右键 → 打开 → 打开。输入法已适配，⌘ + 滚轮整页缩放。</p>
+        <div class="dl-file">TinySSH_2.1.0_macos_&lt;arch&gt;.dmg / .app.zip</div>
+        <p>双架构原生包，支持应用内签名自动更新。未公证构建首次安装：拖入 /Applications 后右键 → 打开 → 打开。</p>
         <span class="dl-go">Releases 下载 <i>↗</i></span>
       </a>
       <a class="dl rv" href="https://github.com/chenpu17/TinySSH/releases/latest">
         <div class="dl-os"><h3>Linux</h3><span>AMD64</span></div>
-        <div class="dl-file">TinySSH_&lt;ver&gt;_linux_amd64.deb / .tar.gz</div>
-        <p>deb 自动装依赖；tar.gz 需 libwebkit2gtk-4.1。每个 release 附 tinyssh CLI 与 SHA256SUMS.txt。</p>
+        <div class="dl-file">TinySSH_2.1.0_linux_amd64.deb / .tar.gz</div>
+        <p>deb 自动拉取 WebKitGTK 4.1 依赖并附带 tinyssh CLI；同页提供 x86_64 / aarch64 的 <code>tinyssh-sessiond</code> 静态助手与 <code>SHA256SUMS.txt</code>。</p>
         <span class="dl-go">Releases 下载 <i>↗</i></span>
       </a>
       <a class="dl cy rv" style="--d:.06s" href="https://github.com/chenpu17/TinySSH/releases/latest">
         <div class="dl-os"><h3>Android 7.0+</h3><span>ARM64 · SIGNED</span></div>
-        <div class="dl-file">TinySSH_&lt;ver&gt;_android_arm64.apk</div>
-        <p>release 签名，侧载安装；移动端 v1 覆盖 SSH + tmux，触屏助力球与横屏 / 外接键盘优先。覆盖安装即升级。</p>
+        <div class="dl-file">TinySSH_2.1.0_android_arm64.apk</div>
+        <p>release 签名 APK（已通过 16 KB 页对齐检查），移动端 v1 覆盖 SSH + tmux 与有序输入队列，下载新版覆盖安装即升级。</p>
         <span class="dl-go">Releases 下载 <i>↗</i></span>
       </a>
     </div>
     <div class="dl-note rv">
+      <span class="mono">$ upgrade</span>
+      <span>从 1.1.4 / 2.0 升级：首次打开旧库前会自动生成 <code>&lt;库路径&gt;.v9.bak</code> 再迁至 schema 10，安装前请对照同页 <code>SHA256SUMS.txt</code> 核验摘要。</span>
+    </div>
+    <div class="dl-note rv">
       <span class="mono">$ git clone</span>
-      <span>从源码构建：<code>cargo run -p tinyssh-app</code>（Rust ≥ 1.86 · Node ≥ 22）；纯浏览器 demo：<code>cd ui &amp;&amp; npm ci &amp;&amp; npm run dev</code>，打开 <code>localhost:5183</code>。</span>
+      <span>从源码构建：<code>cargo run -p tinyssh-app</code>（Rust ≥ 1.86 · Node ≥ 22）；纯浏览器 demo：<code>npm --prefix ui ci &amp;&amp; npm --prefix ui run dev</code>，打开 <code>localhost:5183</code>。</span>
     </div>
   </div>
 </section>
@@ -640,14 +650,15 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
   <div class="wrap">
     <div class="ft-links">
       <a href="https://github.com/chenpu17/TinySSH">GITHUB ↗</a>
-      <a href="https://github.com/chenpu17/TinySSH/releases/latest">RELEASES ↗</a>
-      <a href="./agent.html">人机协同版 · AGENT EDITION ↗</a>
-      <a href="https://github.com/chenpu17/TinySSH/blob/main/docs/architecture/l0-system-design.md">设计文档 L0 / L1 ↗</a>
+      <a href="https://github.com/chenpu17/TinySSH/releases/latest">RELEASES v2.1.0 ↗</a>
+      <a href="./agent.html">CLI AGENT 持久工作流 ↗</a>
+      <a href="https://github.com/chenpu17/TinySSH/blob/main/docs/architecture/v2.0-blueprint.md">架构蓝图 ↗</a>
+      <a href="https://github.com/chenpu17/TinySSH/blob/main/docs/architecture/v2.1-audit.md">2.1 审计与兼容 ↗</a>
       <a href="https://github.com/chenpu17/TinySSH/blob/main/LICENSE">APACHE-2.0 ↗</a>
     </div>
     <div class="ft-meta">
       <span>© 2026 TINYSSH · 本地优先，凭据不出机</span>
-      <span>SSH · TMUX · SFTP · CRAFT — 把终端手感做对</span>
+      <span>PERSISTENT SSH · STREAM CONSOLE · SFTP — 把终端手感做对</span>
     </div>
   </div>
   <div class="ghost" aria-hidden="true">TinySSH<b></b></div>
@@ -689,23 +700,23 @@ const bio = new IntersectionObserver(es => es.forEach(e => {
 }), { threshold: .3 });
 bars.forEach(b => bio.observe(b));
 
-/* ============ Hero 命令块打字演示 ============ */
+/* ============ Hero 持久会话命令块打字演示 ============ */
 const scriptA = [
   { t: "$ ssh ops@prod-01", c: "t-cmd", d: 26 },
   { t: "✓ host key verified · ED25519 · TOFU 已信任", c: "t-p", d: 0 },
-  { t: "✓ 2FA passed · session restored", c: "t-dim", d: 0 },
+  { t: "✓ tinyssh-sessiond v2.1.0 · 已接回持久会话 (epoch #4)", c: "t-cyan", d: 0 },
   { t: "", c: "", d: 0 },
   { t: "BLOCK  ▸  git status", c: "t-cyan", d: 20 },
   { t: "On branch main · nothing to commit", c: "t-dim", d: 0 },
   { t: "✓ exit 0 · 0.03s", c: "t-p", d: 0 },
   { t: "", c: "", d: 0 },
-  { t: "BLOCK  ▸  make release", c: "t-cyan", d: 20 },
-  { t: "Compiling tinyssh-app v1.1.4", c: "t-dim", d: 0 },
+  { t: "BLOCK  ▸  cargo build --release -p tinyssh-app", c: "t-cyan", d: 20 },
+  { t: "Compiling tinyssh-app v2.1.0", c: "t-dim", d: 0 },
   { t: "Finished `release` profile in 41.2s", c: "t-dim", d: 0 },
-  { t: "✓ exit 0 · 41.20s", c: "t-p", d: 0 },
+  { t: "✓ exit 0 · 41.20s · 断开窗口也不会中断", c: "t-p", d: 0 },
   { t: "", c: "", d: 0 },
-  { t: "BLOCK  ▸  ./scripts/smoke.sh", c: "t-cyan", d: 20 },
-  { t: "✗ exit 1 · 2.14s · 点击块可复制 / 重跑", c: "t-red", d: 0 }
+  { t: "OBSERVE ▸ 另一台设备已接入观察（输入已锁定）", c: "t-amber", d: 0 },
+  { t: "✓ 点击「接管控制」可平滑切换写权限", c: "t-dim", d: 0 }
 ];
 const typeA = $("#typeA");
 if (reduced) {
@@ -722,7 +733,6 @@ if (reduced) {
   };
   let promptEl = prompt();
   const step = () => {
-    /* 面板高度有限，写满就从头演示，保持布局稳定 */
     if (li >= scriptA.length) {
       setTimeout(() => { typeA.innerHTML = ""; li = 0; ci = 0; cur = null; promptEl = prompt(); step(); }, 4200);
       return;
@@ -791,12 +801,12 @@ $$("#density button").forEach(b => b.addEventListener("click", () => {
   pv.style.setProperty("--pv-lh", b.dataset.den === "1" ? 1.95 : 1.6);
 }));
 
-/* ============ 03 tmux 布局切换 ============ */
+/* ============ 03 分屏 / tmux 布局切换 ============ */
 const LAYOUTS = {
-  1: { areas: ["1 / 1 / 7 / 7"], names: ["prod-01 · zsh"], note: "tmux attach · 1 pane · 拖拽边框可重排" },
-  2: { areas: ["1 / 1 / 7 / 4", "1 / 4 / 7 / 7"], names: ["prod-01 · zsh", "prod-01 · logs"], note: "2 panes · 一条连接，一次登录，一次 2FA" },
-  4: { areas: ["1 / 1 / 4 / 4", "1 / 4 / 4 / 7", "4 / 1 / 7 / 4", "4 / 4 / 7 / 7"], names: ["prod-01 · zsh", "prod-01 · logs", "prod-02 · top", "prod-02 · git"], note: "4 panes · 全屏会话墙可一眼看遍" },
-  6: { areas: ["1 / 1 / 4 / 3", "1 / 3 / 4 / 5", "1 / 5 / 4 / 7", "4 / 1 / 7 / 3", "4 / 3 / 7 / 5", "4 / 5 / 7 / 7"], names: ["prod-01 · zsh", "prod-01 · logs", "prod-02 · top", "edge-01 · nginx", "gpu-01 · npu", "本机 · local"], note: "6 panes · 单条连接上限，工作区布局崩溃后可一键恢复" }
+  1: { areas: ["1 / 1 / 7 / 7"], names: ["prod-01 · zsh (persistent)"], note: "persistent attach · 1 pane · 拖拽边框可重排" },
+  2: { areas: ["1 / 1 / 7 / 4", "1 / 4 / 7 / 7"], names: ["prod-01 · zsh", "prod-01 · 观察中"], note: "2 panes · 一条连接，观察态琥珀边栏一眼区分" },
+  4: { areas: ["1 / 1 / 4 / 4", "1 / 4 / 4 / 7", "4 / 1 / 7 / 4", "4 / 4 / 7 / 7"], names: ["prod-01 · zsh", "prod-01 · logs", "prod-02 · codex", "prod-02 · 观察中"], note: "4 panes · 全屏会话墙可一眼看遍，广播自动跳过观察态" },
+  6: { areas: ["1 / 1 / 4 / 3", "1 / 3 / 4 / 5", "1 / 5 / 4 / 7", "4 / 1 / 7 / 3", "4 / 3 / 7 / 5", "4 / 5 / 7 / 7"], names: ["prod-01 · zsh", "prod-01 · logs", "prod-02 · claude", "edge-01 · nginx", "gpu-01 · npu", "本机 · local"], note: "6 panes · 单条连接上限，重启工作区自动接回持久会话" }
 };
 const layGrid = $("#layGrid");
 const renderLayout = n => {
@@ -804,9 +814,10 @@ const renderLayout = n => {
   layGrid.innerHTML = "";
   L.names.forEach((name, i) => {
     const d = document.createElement("div");
-    d.className = "lay-pane" + (i === 0 ? " hot" : "");
+    const isObs = name.includes("观察中");
+    d.className = "lay-pane" + (isObs ? " obs" : i === 0 ? " hot" : "");
     d.style.gridArea = L.areas[i];
-    d.innerHTML = `<b>${name}</b><span class="pln">$ ${["htop", "tail -f app.log", "git status", "watch npu-smi", "df -h", "tmux ls"][i]}</span><span class="pln">✓ exit 0 · 0.0${i + 2}s</span>`;
+    d.innerHTML = `<b>${name}</b><span class="pln">$ ${["htop", "tail -f app.log", "codex --cd /srv", "watch npu-smi", "df -h", "git status"][i]}</span><span class="pln">${isObs ? "👁 实时同步 · 输入已锁定" : "✓ exit 0 · 0.0" + (i + 2) + "s"}</span>`;
     layGrid.appendChild(d);
   });
   $("#layNote").textContent = L.note;
@@ -829,7 +840,6 @@ if (!reduced) setInterval(() => {
 </script>
 <noscript><style>
 .rv{opacity:1;transform:none}
-/* 禁 JS 时资源条给静态宽度，打字区与布局网格用 HTML 里的静态内容 */
 .meter .rail i,.stat .rail i{width:60%}
 </style></noscript>
 </body>
