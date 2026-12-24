@@ -576,6 +576,25 @@ export default function App() {
   }, [groupOf]);
   const [tabNames, setTabNames] = useState<Record<string, string>>({});
   tabStateRef.current.names = tabNames;
+  // 同步更新 ref 与 state：避免改名/恢复回填后立即落盘（如退出冲刷或 runRestore 收尾）读到渲染前的旧名
+  const applyTabName = useCallback((targetSid: string, name: string | null) => {
+    const nextRef = { ...tabStateRef.current.names };
+    if (name) nextRef[targetSid] = name;
+    else delete nextRef[targetSid];
+    tabStateRef.current.names = nextRef;
+    setTabNames((m) => {
+      if (name ? m[targetSid] === name : !(targetSid in m)) return m;
+      const next = { ...m };
+      if (name) next[targetSid] = name;
+      else delete next[targetSid];
+      return next;
+    });
+  }, []);
+  const mergeTabNames = useCallback((patch: Record<string, string>) => {
+    if (!Object.keys(patch).length) return;
+    tabStateRef.current.names = { ...tabStateRef.current.names, ...patch };
+    setTabNames((m) => ({ ...m, ...patch }));
+  }, []);
   const { tabbarRef, tabScroll, measureTabbar, scrollTabs } =
     useTabOverflow(sid, tabCollapseRev, barEntries.length, tabNames, scopeId);
   // 文件传输（T20）：卡片列表驱动 UI；核心完成即写审计（payload 带 transfer id），
@@ -1102,19 +1121,18 @@ export default function App() {
   // 会话句柄，随退出快照（RestoreEntry.tab_name）带走、恢复现场后回填——名字不再因重建
   // 新 sid 而丢失（不入 vault 独立键，与快照条目同生同灭）。
   const [renaming, setRenaming] = useState<{ sid: string; value: string } | null>(null);
+  const syncPersistentRefNameRef = useRef<(session: SessionInfo, alias: string) => void>(() => {});
   // 提交重命名：空串/纯空白 = 清除自定名回退 host_name（双击重命名与右键菜单共用）
   const commitTabRename = (sid: string, value: string, manual = true) => {
     const v = value.trim();
-    if (manual) renameHistory(sessionsRef.current.find(s => s.id === sid), v);
+    const session = sessionsRef.current.find(s => s.id === sid);
+    if (manual) renameHistory(session, v);
     wsArmRef.current(); // 改名是结构：跨重启要原样回来
-    setTabNames((m) => {
-      const next = { ...m };
-      if (v) next[sid] = v; else delete next[sid];
-      return next;
-    });
+    applyTabName(sid, v || null);
     // KI-103：同步到后端会话句柄——退出快照据此带走自定名，恢复现场后回填，
     // 名字不再因重建新 sid 而丢失。fire-and-forget：会话刚关的竞态后端静默 no-op。
     void invoke("set_tab_name", { sid, name: v ? v : null }).catch(() => {});
+    if (manual && session?.persistent) syncPersistentRefNameRef.current(session, v);
     setRenaming(null);
   };
   // ── 收纳（暂不关注）──
@@ -1946,6 +1964,7 @@ export default function App() {
     detail: string | null;
     bundleDir: string;
     statusMessage: string | null;
+    errorMessage?: string | null;
     busy: boolean;
   } | null>(null);
   const [persistentResumeBySid, setPersistentResumeBySid] = useState<
@@ -1958,7 +1977,23 @@ export default function App() {
     if (token === refRevision.current && Array.isArray(rows)) setPersistentRefs(rows);
   }, []);
   useEffect(() => { void refreshPersistentRefs(); }, [sid, refreshPersistentRefs]);
-  const remotePersistent = useRemotePersistentSync(sessions, persistentRefs, retention.muted, refreshPersistentRefs);
+  const probeHostId = !sid && workspaceHost && workspaceHost.id !== "local" ? workspaceHost.id : null;
+  const remotePersistent = useRemotePersistentSync(sessions, persistentRefs, retention.muted, refreshPersistentRefs, probeHostId);
+  const checkRemotePersistentForHost = useCallback(async (host: Host) => {
+    if (host.id === "local") return;
+    try {
+      const rows = await remotePersistent.probeHost(host.id, false);
+      if (rows === null) {
+        pushToast("info", t("{0} 当前未检测到运行中的远端持久会话", host.name));
+      } else if (rows.length === 0) {
+        pushToast("info", t("{0} 远端助手已就绪，暂无运行中的持久会话", host.name));
+      } else {
+        pushToast("ok", t("已在 {0} 发现 {1} 个运行中的远端持久会话", host.name, rows.length));
+      }
+    } catch (e) {
+      pushToast("err", friendlyError(e));
+    }
+  }, [remotePersistent.probeHost, pushToast]);
   const navPersistentRefs = useMemo(
     () => mergePersistentRefs(persistentRefs, remotePersistent.liveByHost),
     [persistentRefs, remotePersistent.liveByHost],
@@ -1967,6 +2002,30 @@ export default function App() {
     () => new Set(persistentRefs.map(remoteKey)),
     [persistentRefs],
   );
+  // 持久会话改名同步到本机 Vault 索引（保持当前侧栏行顺序不变，同时落盘免得清空 localStorage 或恢复时回退旧名）
+  const syncPersistentRefName = useCallback((row: RemoteSessionRef, alias: string, hostName: string) => {
+    const key = remoteKey(row);
+    const nextName = alias || hostName || row.name;
+    if (row.name === nextName) return;
+    setPersistentRefs((cur) => cur.map((r) => remoteKey(r) === key ? { ...r, name: nextName } : r));
+    void invoke("save_persistent_ref", { item: { ...row, name: nextName } }).catch(() => {});
+  }, []);
+  syncPersistentRefNameRef.current = (session, alias) => {
+    if (!session.persistent) return;
+    const saved = persistentRefs.find((r) =>
+      r.host_id === session.host_id && r.session_id === session.persistent?.[0] && r.session_epoch === session.persistent[1]);
+    if (saved) syncPersistentRefName(saved, alias, session.host_name);
+  };
+  const patchArchivedPersistentTitleRef = useRef<(row: RemoteSessionRef, title: string | null) => void>(() => {});
+  const renameRemoteSession = useCallback((row: RemoteSessionRef, value: string) => {
+    const v = value.trim();
+    renameRemote(row, v);
+    if (savedPersistentKeys.has(remoteKey(row))) {
+      const hostName = hosts.find((h) => h.id === row.host_id)?.name ?? "";
+      syncPersistentRefName(row, v, hostName);
+    }
+    patchArchivedPersistentTitleRef.current(row, v || null);
+  }, [renameRemote, savedPersistentKeys, hosts, syncPersistentRefName]);
   const dismissPersistentRef = useCallback((ref: RemoteSessionRef) => {
     void invoke("remove_persistent_ref", { hostId: ref.host_id, sessionId: ref.session_id, epoch:ref.session_epoch })
       .then(() => { forgetHistory(ref); return refreshPersistentRefs(); })
@@ -2025,14 +2084,15 @@ export default function App() {
   const updateHelper = async () => {
     const modal = persistentModal;
     if (!modal?.installed || modal.busy || modal.versionState !== "older") return;
-    setPersistentModal({ ...modal, busy: true, statusMessage: t("正在校验签名并部署远端助手…") });
+    setPersistentModal({ ...modal, busy: true, errorMessage: null, statusMessage: t("正在校验签名并部署远端助手…") });
     try {
       const result = await invoke("install_persistent_daemon", { sid: modal.sid, bundleDir: modal.bundleDir.trim() || null });
-      setPersistentModal(cur => cur?.sid === modal.sid ? { ...cur, busy: false, installedVersion: result.version,
+      setPersistentModal(cur => cur?.sid === modal.sid ? { ...cur, busy: false, errorMessage: null, installedVersion: result.version,
         versionState: "current", statusMessage: t("已部署 v{0}，助手下次启动生效。现有任务继续运行。", result.version) } : cur);
     } catch (e) {
-      setPersistentModal(cur => cur?.sid === modal.sid ? { ...cur, busy: false, statusMessage: null } : cur);
-      pushToast("err", friendlyError(e));
+      const msg = friendlyError(e);
+      setPersistentModal(cur => cur?.sid === modal.sid ? { ...cur, busy: false, statusMessage: null, errorMessage: msg } : cur);
+      pushToast("err", msg);
     }
   };
   const runPersistentTool = useCallback(async (id: string, remoteId: string, epoch: string, tool: AlertTool, fresh: boolean) => {
@@ -2069,7 +2129,7 @@ export default function App() {
     pendingHostsRef.current.add(target.hostId);
     retention.dismiss(target.hostId);
     const navigation = ++focusGenRef.current;
-    setPersistentModal({...target, busy:true,
+    setPersistentModal({...target, busy:true, errorMessage: null,
       statusMessage:target.installed ? t("正在接入远端持久会话…") : t("正在校验签名并部署远端助手…")});
     try {
       if (!target.hostId.startsWith("quick-")) {
@@ -2117,8 +2177,9 @@ export default function App() {
       const status = resumeStatus(res.report.quality);
       pushToast(status.ok ? "ok" : "err", name + " · " + status.text);
     } catch (e) {
-      setPersistentModal((cur) => cur ? { ...cur, busy: false, statusMessage: null } : cur);
-      pushToast("err", friendlyError(e));
+      const msg = friendlyError(e);
+      setPersistentModal((cur) => cur ? { ...cur, busy: false, statusMessage: null, errorMessage: msg } : cur);
+      pushToast("err", msg);
     }
     finally { pendingHostsRef.current.delete(target.hostId); }
   };
@@ -2139,22 +2200,27 @@ export default function App() {
         if (existing.state === "Disconnected") paneReconnectRef.current(existing, "retry");
         return;
       }
+      const hostName = hosts.find((h) => h.id === ref.host_id)?.name ?? "";
+      const alias = sessionHistory[key]?.alias?.trim() || "";
+      const sessionName = alias || ref.name;
+      const customTitle = alias || (ref.name && ref.name !== hostName ? ref.name.trim() : "");
       const res = await invoke("open_persistent_session", {
         hostId: ref.host_id,
         remoteSessionId: ref.session_id,
         remoteSessionEpoch: ref.session_epoch,
-        sessionName: ref.name,
+        sessionName,
       });
-      commitTabRename(res.session_id, sessionHistory[key]?.alias || ref.name, false);
+      if (customTitle) commitTabRename(res.session_id, customTitle, false);
+      else wsArmRef.current();
       void invoke("set_view_id", { sid: res.session_id, viewId: ensureMainViewId(res.session_id) }).catch(() => {});
       setPersistentResumeBySid((prev) => ({ ...prev, [res.session_id]: res.report }));
       const foreground = await finishPersistentOpen(res.session_id, navigation);
       const opened = sessionsRef.current.find((x) => x.id === res.session_id);
       if (opened?.persistent_read_only) {
-        pushToast("info", ref.name + " · " + t("已进入观察模式（另一设备正在控制）"));
+        pushToast("info", sessionName + " · " + t("已进入观察模式（另一设备正在控制）"));
       } else {
         const status = resumeStatus(res.report.quality);
-        pushToast(status.ok ? "ok" : "err", ref.name + " · " + status.text);
+        pushToast(status.ok ? "ok" : "err", sessionName + " · " + status.text);
       }
       if (foreground) return res.session_id;
     } catch (e) {
@@ -2164,7 +2230,7 @@ export default function App() {
       attachingRef.current.delete(key);
       setAttaching(new Set(attachingRef.current));
     }
-  }, [pushToast, finishPersistentOpen, sessionHistory, refreshPersistentRefs]);
+  }, [pushToast, finishPersistentOpen, sessionHistory, refreshPersistentRefs, hosts]);
 
   // 最近失败块（blocks 数组内下标；exit 已知且非 0）——「跳到最近失败」的高亮与跳转目标
   const blocksFailIdx = blocksList.reduce(
@@ -2824,6 +2890,7 @@ export default function App() {
   // 标签结构存档的补写走 ref（写者 persistWorkspace 定义在组件更后；排版/拖拽/缩放/
   // 落焦路径经此触发 1.5s 防抖写——布局树、缩放、落焦是 ref 态，不触发 sessions state）
   const wsSaveKickRef = useRef<() => void>(() => {});
+  const flushWorkspaceForExitRef = useRef<() => Promise<void>>(async () => {});
   // 拖拽控制器走 ref：命令式 DOM 的监听在建格时挂一次，实现随渲染更新（读的全是 ref）。
   // 收尾一律带 pointerId：第二根指针（触摸/笔）的抬起不得结束第一根的拖动
   const tileDragApiRef = useRef<{
@@ -4766,9 +4833,10 @@ export default function App() {
     if (updaterBusy) return;
     setUpdaterBusy(true);
     setUpdaterProgress(null);
-    // mac：安装完成 app.restart()，不返回；win：换身后受控重启，命令返回 Ok(true)；
-    // Ok(false)=已是最新
-    invoke("updater_install")
+    // 自动更新安装会走受控重启并采集退出快照：提前冲刷标签结构存档与流式视图标记，
+    // 保证重启后的「恢复上次现场」与 quit_app 一样保留改名/分屏/布局。
+    void flushWorkspaceForExitRef.current()
+      .then(() => invoke("updater_install"))
       .then((changed) => {
         setUpdaterBusy(false);
         setUpdaterProgress(null);
@@ -5674,7 +5742,9 @@ export default function App() {
   }, []);
   // 写盘：get → 合并 → set（整取整存原子写），tabs 与由它派生的旧形状 sessions 一次
   // 写两域。返回写链上的 Promise（受控退出前冲刷要等它落地）。未武装/挂起 = 不写。
-  const persistWorkspace = useCallback((): Promise<void> => {
+  // force=true 用于受控退出/自动更新重启前的冲刷：即使结构未变也要刷新 saved_at，
+  // 确保与核心随后采集的退出快照在同一窗口（SAME_RUN_SLACK_MS）内，不致被判陈旧丢弃。
+  const persistWorkspace = useCallback((force = false): Promise<void> => {
     if (!wsArmedRef.current || wsSuspendRef.current > 0) return Promise.resolve();
     const next = buildWorkspaceTabs(collectWorkspace(), Date.now());
     const legacy = legacySessionsOf(next.tabs);
@@ -5683,15 +5753,33 @@ export default function App() {
       .then((ws) => {
         // 恢复收尾与延迟布局保存可能采集到同一份结构，避免只更新 saved_at。
         const sessions = { last: legacy.last, panes: legacy.panes };
-        if (ws.tabs?.v === next.v && sameTabs(ws.tabs, next) &&
+        if (!force && ws.tabs?.v === next.v && sameTabs(ws.tabs, next) &&
           JSON.stringify(ws.sessions) === JSON.stringify(sessions)) return;
         return invoke("set_workspace", { ws: { ...ws, tabs: next, sessions } });
       })
-      .then(() => { setWsArchive((cur) => (sameTabs(cur, next) ? cur : next)); })
+      .then(() => { setWsArchive((cur) => (!force && sameTabs(cur, next) ? cur : next)); })
       .catch(() => {});
     wsWriteChain.current = write;
     return write;
   }, [collectWorkspace]);
+  const flushWorkspaceForExit = useCallback(async () => {
+    if (wsSaveTimerRef.current !== null) {
+      window.clearTimeout(wsSaveTimerRef.current);
+      wsSaveTimerRef.current = null;
+    }
+    try {
+      const streamViews = Object.keys(consoleModes).filter(id => consoleModes[id] === "stream")
+        .concat([...restoreStreams.current]).map(id => mainViewIdOf(id)).filter(Boolean);
+      await Promise.race([
+        Promise.allSettled([
+          persistWorkspace(true),
+          invoke("set_setting", { key: "ui.v2.restore.streams", value: JSON.stringify(streamViews) }),
+        ]),
+        new Promise((r) => setTimeout(r, 2000)),
+      ]);
+    } catch { /* 存档失败不拦退出 */ }
+  }, [consoleModes, persistWorkspace]);
+  flushWorkspaceForExitRef.current = flushWorkspaceForExit;
   const scheduleWsSave = useCallback(() => {
     if (wsSaveTimerRef.current !== null) window.clearTimeout(wsSaveTimerRef.current);
     wsSaveTimerRef.current = window.setTimeout(() => { wsSaveTimerRef.current = null; void persistWorkspace(); }, 1500);
@@ -5699,6 +5787,48 @@ export default function App() {
   wsSaveKickRef.current = scheduleWsSave; // 排版/缩放/落焦路径的 ref 间接层（wsSaveKickRef 声明在前）
   // 会话集合/分屏/自定名一变即写；布局树、缩放、落焦是 ref 态，经 wsSaveKickRef 防抖补写
   useEffect(() => { void persistWorkspace(); }, [sessions, splitGroups, tabNames, tabCollapseRev, persistWorkspace]);
+  // 离线持久会话改名同步修补存档与待恢复快照里的标题，避免下次恢复把用户刚改的新名覆回旧名
+  patchArchivedPersistentTitleRef.current = (row, title) => {
+    const matchPersistent = (hostId: string, persistent?: [string, string] | null) =>
+      hostId === row.host_id && persistent?.[0] === row.session_id && persistent?.[1] === row.session_epoch;
+    const patchTabs = (arch: WorkspaceTabs | null): { next: WorkspaceTabs; changed: boolean } | null => {
+      if (!arch) return null;
+      let changed = false;
+      const tabs = arch.tabs.map((tab) => {
+        let tabChanged = false;
+        const panels = tab.panels.map((p) => {
+          if (!matchPersistent(p.host_id, p.persistent) || (p.title ?? null) === title) return p;
+          tabChanged = true;
+          return { ...p, title };
+        });
+        if (!tabChanged) return tab;
+        changed = true;
+        return !tab.split && panels.length === 1 ? { ...tab, title, panels } : { ...tab, panels };
+      });
+      return { next: changed ? { ...arch, tabs } : arch, changed };
+    };
+    setRestoreEntries((cur) => {
+      let changed = false;
+      const next = cur.map((e) => {
+        if (!matchPersistent(e.host_id, e.persistent) || (e.tab_name ?? null) === title) return e;
+        changed = true;
+        return { ...e, tab_name: title };
+      });
+      return changed ? next : cur;
+    });
+    setWsArchive((cur) => {
+      const patched = patchTabs(cur);
+      return patched?.changed ? patched.next : cur;
+    });
+    wsWriteChain.current = wsWriteChain.current
+      .then(() => invoke("get_workspace"))
+      .then((ws) => {
+        const patched = patchTabs(sanitizeWorkspaceTabs(ws?.tabs ?? null));
+        if (!patched?.changed) return;
+        return invoke("set_workspace", { ws: { ...ws, tabs: patched.next } });
+      })
+      .catch(() => {});
+  };
   // WebView 重载（macOS 上内容进程被系统回收后 Tauri 自动 reload；Windows/Linux 的
   // F5/Ctrl+R 与渲染进程崩溃恢复同理）后的标签现场回填：Rust 侧会话仍在，前端的
   // 自定名/标签序/收纳/分屏组却在页面内存里随 reload 全丢了。按工作空间存档认领活
@@ -5756,7 +5886,7 @@ export default function App() {
         for (const m of t.group.members) if (m.title) names[m.sid] = m.title;
       } else if (t.title) names[t.sid] = t.title;
     }
-    setTabNames((m) => ({ ...m, ...names }));
+    mergeTabNames(names);
     // 会话表按计划序摆正（refreshLists 的 applyTabOrder 也按实体序，先摆省一拍）
     const pos = new Map<string, number>();
     plan.tabs.forEach((t, i) => {
@@ -7617,14 +7747,7 @@ export default function App() {
     // 受控退出前冲刷标签结构存档：核心随后采集退出快照，两者出自同一拍——
     // 「恢复上次现场」才能拿快照定成员、拿存档补分屏与布局（planSceneRestore）。
     // 防抖补写若还挂着就此结算；写链卡住不得拦住退出（2s 放行）。
-    if (wsSaveTimerRef.current !== null) { window.clearTimeout(wsSaveTimerRef.current); wsSaveTimerRef.current = null; }
-    try {
-      const streamViews = Object.keys(consoleModes).filter(id => consoleModes[id] === "stream")
-        .concat([...restoreStreams.current]).map(id => mainViewIdOf(id)).filter(Boolean);
-      await Promise.race([Promise.allSettled([persistWorkspace(), invoke("set_setting", {
-        key: "ui.v2.restore.streams", value: JSON.stringify(streamViews),
-      })]), new Promise((r) => setTimeout(r, 2000))]);
-    } catch { /* 存档失败不拦退出 */}
+    await flushWorkspaceForExitRef.current();
     // 会话收口已下沉 quit_app（shutdown_all：close_session 同口径 + 卡住强制
     // 摘表的超时预算）——FE 逐个 close 曾可能被悬挂会话卡死在退出前一步。
     try { await invoke("quit_app"); } catch { /* demo 无此命令 */ }
@@ -9476,18 +9599,25 @@ export default function App() {
       }
       return waitMountedTerminal(sid);
     };
+    const persistentAliasOf = (hostId: string, persistent?: [string, string]): string | null => {
+      if (!persistent) return null;
+      const alias = sessionHistory[remoteKey({ host_id: hostId, session_id: persistent[0], session_epoch: persistent[1] })]?.alias?.trim();
+      return alias || null;
+    };
     const restorePersistent = async (hostId: string, [remoteSessionId, remoteSessionEpoch]: [string, string],
       title: string | null, view: string | null) => {
       try {
+        const effectiveTitle = persistentAliasOf(hostId, [remoteSessionId, remoteSessionEpoch]) ?? title;
+        const savedName = persistentRefs.find(x => x.host_id === hostId && x.session_id === remoteSessionId &&
+          x.session_epoch === remoteSessionEpoch)?.name;
         const res = await invoke("open_persistent_session", { hostId, remoteSessionId, remoteSessionEpoch,
-          sessionName: title ?? persistentRefs.find(x => x.host_id === hostId && x.session_id === remoteSessionId &&
-            x.session_epoch === remoteSessionEpoch)?.name });
+          sessionName: effectiveTitle ?? savedName });
         const vid = adoptViewId(tabStateRef.current, res.session_id, view);
         void invoke("set_view_id", { sid: res.session_id, viewId: vid }).catch(() => {});
         setPersistentResumeBySid(prev => ({ ...prev, [res.session_id]: res.report }));
         await refreshLists();
         const status = resumeStatus(res.report.quality);
-        if (!status.ok) pushToast("err", (title || hostId) + " · " + status.text);
+        if (!status.ok) pushToast("err", (effectiveTitle || hostId) + " · " + status.text);
         return { sid: res.session_id, timedOut: false };
       } catch (e) {
         void refreshPersistentRefs();
@@ -9503,10 +9633,11 @@ export default function App() {
         return null;
       };
       // KI-103：回填自定名——恢复重建的是新 sid，名字须重新附着；同时再同步一次后端
-      // 句柄：本次恢复的会话若再次受控退出，快照仍带名（同生同灭）。
-      const title = spec.title;
+      // 句柄：本次恢复的会话若再次受控退出，快照仍带名（同生同灭）。持久会话优先采用
+      // 用户最新的本地别名（含离线改名），避免旧快照把新名覆盖回去。
+      const title = (spec.persistent ? persistentAliasOf(spec.hostId, spec.persistent) : null) ?? spec.title;
       if (title) {
-        setTabNames((m) => ({ ...m, [sid]: title }));
+        applyTabName(sid, title);
         void invoke("set_tab_name", { sid, name: title }).catch(() => {});
       }
       const entry = await mount(sid);
@@ -9784,7 +9915,7 @@ export default function App() {
   // 预置又都是远端标签——spec 113 要验「已有活动标签时后台恢复、既有标签不动」，
   // 真实域靠启动自动本机标签占着首屏进入这条路径，demo 里经此直接调入口
   if (import.meta.env.DEV) {
-    (window as unknown as { __t_workspace?: { reconnect: () => void; autolocal: () => void } }).__t_workspace = {
+    (window as unknown as { __t_workspace?: { reconnect: () => void; autolocal: () => void; flushExit: () => Promise<void> } }).__t_workspace = {
       reconnect: () => { void restoreLastWorkspace(); },
       // 启动自动本机（§ 首装 effect）的等价调用：同一条 createSession，localNew=false
       // 不武装存档写入。effect 本身有 inTauri 门（demo 不跑），spec 116 经此验
@@ -9793,6 +9924,7 @@ export default function App() {
         const lh = hosts.find((h) => h.id === "local");
         if (lh) void createSession(lh, false, undefined, undefined, false);
       },
+      flushExit: () => flushWorkspaceForExitRef.current(),
     };
   }
 
@@ -10654,14 +10786,14 @@ export default function App() {
     const labels = new Map<string, string>();
 
     for (const s of sessions) {
-      const remote = s.persistent && persistentRefs.find(r => r.host_id === s.host_id &&
+      const remote = s.persistent && navPersistentRefs.find(r => r.host_id === s.host_id &&
         r.session_id === s.persistent?.[0] && r.session_epoch === s.persistent[1]);
       const project = (activeAgents.get(s.id) ?? notices.get(s.id))?.project;
       labels.set(s.id, remote ? sessionSummary(remote, s.host_name, sessionHistory, tabNames[s.id], project).name
         : tabNames[s.id] || project || t("终端 {0}", numbers.get(s.id)!));
     }
     return distinctLabels(sessions, labels, numbers);
-  }, [tabNames, sessions, numbers, persistentRefs, sessionHistory, activeAgents, notices, locale]);
+  }, [tabNames, sessions, numbers, navPersistentRefs, sessionHistory, activeAgents, notices, locale]);
   const switchLayout = (enabled: boolean) => {
     setHostLayout(enabled);
     if (!enabled) setSelectedHost(null);
@@ -11714,7 +11846,7 @@ export default function App() {
           return <SessionMenu target={sessionMenu} local={local} name={name} close={()=>setSessionMenu(null)}
             open={()=>void reattachPersistentRef(row)}
             forget={savedPersistentKeys.has(remoteKey(row)) ? ()=>dismissPersistentRef(row) : undefined}
-            rename={value => local ? commitTabRename(local.id,value) : renameRemote(row,value)}
+            rename={value => local ? commitTabRename(local.id,value) : renameRemoteSession(row,value)}
             detach={()=>local && requestCloseSession(local,"detach")}
             end={async ()=>{
               if (local) return requestCloseSession(local,"end");
@@ -11820,7 +11952,11 @@ export default function App() {
           {!sid && workspaceHost ? (
             <HostStart projects={projects.list} onProjects={projects.show} host={workspaceHost} rows={navResumeRows.filter(r => r.host_id === workspaceHost.id)}
               history={sessionHistory} attaching={attaching} connecting={connectingIds.has(workspaceHost.id)}
-              preferred={preferredHosts.has(workspaceHost.id)} resume={r=>void reattachPersistentRef(r)}
+              preferred={preferredHosts.has(workspaceHost.id)}
+              probing={remotePersistent.probingHostIds.has(workspaceHost.id)}
+              liveKeys={new Set((remotePersistent.liveByHost.get(workspaceHost.id) ?? []).map(remoteKey))}
+              onCheckRemote={workspaceHost.id !== "local" ? () => void checkRemotePersistentForHost(workspaceHost) : undefined}
+              resume={r=>void reattachPersistentRef(r)}
               connect={()=>void createSession(workspaceHost)} />
           ) : !sid && (
             /* 欢迎页（拆分⑤出仓 components/welcome.tsx，零语义变更） */
@@ -12114,6 +12250,7 @@ export default function App() {
               supported={persistentModal.supported}
               detail={persistentModal.detail}
               statusMessage={persistentModal.statusMessage}
+              errorMessage={persistentModal.errorMessage}
               bundleDir={persistentModal.bundleDir}
               onBundleDirChange={(dir) =>
                 setPersistentModal((cur) => cur ? { ...cur, bundleDir: dir } : cur)
@@ -12183,6 +12320,7 @@ export default function App() {
             openSessionDetail={openSessionDetail} requestCloseSession={requestCloseSession}
             hostMenu={hostMenu} setHostMenu={setHostMenu}
             openDirect={h=>void createSession(h,false,undefined,undefined,true,undefined,true)}
+            onProbeRemotePersistent={h => void checkRemotePersistentForHost(h)}
             recentMenu={recentMenu} setRecentMenu={setRecentMenu}
             openHere={openHere} createSession={createSession} toggleFavorite={toggleFavorite}
             setEditingHost={setEditingHost} setPrefillEntry={setPrefillEntry}

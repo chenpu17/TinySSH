@@ -34,7 +34,7 @@ default-members = [
 # 未安装前端依赖时阻塞 workspace 命令；src-tauri/Cargo.toml 自身声明 workspace = true。
 
 [workspace.package]
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 license = "Apache-2.0"
 authors = ["TinySSH contributors"]
@@ -95,8 +95,8 @@ ed25519-dalek = { version = "3.0.0", default-features = false }
 hex = "0.4"
 base64 = "0.22"
 
-# HTTP（更新检查与按需下载助手）
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# HTTP（更新检查与按需下载助手；启用系统代理、SOCKS 与 HTTP/2，确保桌面 GUI 应用遵循系统代理）
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2", "system-proxy", "socks"] }
 
 # 通用工具
 uuid = { version = "1", features = ["v4"] }

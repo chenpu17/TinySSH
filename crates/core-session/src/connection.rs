@@ -590,6 +590,219 @@ impl SessionManager {
         Ok(Some(rows))
     }
 
+    /// 主机级只读持久会话探测：无需先开普通 SSH 标签即可感知远端已运行中的持久会话。
+    ///
+    /// - `silent == true`（选中主机页时自动触发）：严格门控——仅在目标与全部跳板均已保存
+    ///   可信指纹且凭据无需人机交互（非 `KeyboardInteractive`、密码/密钥非空）时执行；
+    ///   使用严格指纹比对（不弹 TOFU/2FA）、`--no-autospawn`（绝不拉起新守护进程）、
+    ///   4 秒硬超时，任何失败或无守护进程一律静默返回 `Ok(None)`。
+    /// - `silent == false`（用户主动点击「检查远端持久会话」）：允许正常 TOFU/2FA 门控并
+    ///   回报连接/认证错误，仍保持 `--no-autospawn` 与零终端标签副作用。
+    pub async fn discover_remote_sessions_for_host(
+        &self,
+        ctx: &Actor,
+        host_id: &str,
+        silent: bool,
+    ) -> Result<Option<Vec<RemoteSessionRef>>> {
+        if host_id == "local" {
+            return Ok(None);
+        }
+
+        let host = if let Some(qh) = self.center.quick_hosts.lock().unwrap().get(host_id) {
+            qh.host.clone()
+        } else {
+            let found = self
+                .center
+                .vault
+                .list_hosts()?
+                .into_iter()
+                .find(|h| h.id == host_id);
+            match found {
+                Some(h) => h,
+                None => {
+                    return if silent {
+                        Ok(None)
+                    } else {
+                        Err(Error::SessionNotFound)
+                    };
+                }
+            }
+        };
+
+        // 1. 优先零开销复用已有的持久会话桥。
+        if let Some(client) = self
+            .persistent
+            .get_live_bridge(&self.build_bridge_key(&host))
+        {
+            match client.list().await {
+                Ok(list) => {
+                    let rows = Self::map_running_remote_sessions(&host.id, list.entries);
+                    self.prune_stale_persistent_refs_for_host(&host.id, &rows);
+                    return Ok(Some(rows));
+                }
+                Err(_) if silent => return Ok(None),
+                Err(_) => {}
+            }
+        }
+
+        // 2. 若本主机已有已连接的 SSH 会话，直接复用该会话做 --no-autospawn 探测。
+        let candidate_sids: Vec<SessionId> = {
+            let guard = self.sessions.lock().unwrap();
+            let mut list: Vec<(bool, SessionId)> = guard
+                .iter()
+                .filter(|(_, h)| h.kind == "ssh" && h.host.id == host_id)
+                .map(|(sid, h)| (h.channel.is_persistent(), sid.clone()))
+                .collect();
+            list.sort_by_key(|(is_persistent, _)| !*is_persistent);
+            list.into_iter().map(|(_, sid)| sid).collect()
+        };
+        for sid in candidate_sids {
+            let Ok(h) = self.get(&sid) else { continue };
+            if *h.state.lock().await == SessionState::Connected {
+                return self.discover_remote_sessions(&sid).await;
+            }
+        }
+
+        // 3. 无活跃标签时的主机级短探测（仍严格 --no-autospawn）。
+        let list = if silent {
+            let saved_fp = match self.center.quick_hosts.lock().unwrap().get(&host.id) {
+                Some(qh) => qh.fingerprint.lock().unwrap().clone(),
+                None => self.center.vault.host_fingerprint(&host.id).ok().flatten(),
+            };
+            let Some(expected_fp) = saved_fp.filter(|s| !s.trim().is_empty()) else {
+                return Ok(None);
+            };
+            let (auth_type, secret) = match self.center.quick_hosts.lock().unwrap().get(&host.id) {
+                Some(qh) => (host.auth_type, qh.secret.clone()),
+                None => match self.center.vault.host_secret(&host) {
+                    Ok(v) => v,
+                    Err(_) => return Ok(None),
+                },
+            };
+            if matches!(auth_type, AuthType::KeyboardInteractive)
+                || (matches!(auth_type, AuthType::Password | AuthType::Key) && secret.is_empty())
+            {
+                return Ok(None);
+            }
+
+            // 静默模式下同时校验全部跳板：均需已保存指纹且无交互认证。
+            let mut jump_hops = Vec::new();
+            let all_hosts = match self.center.vault.list_hosts() {
+                Ok(v) => v,
+                Err(_) => return Ok(None),
+            };
+            let mut visited = vec![host.id.clone()];
+            let mut next = host.jump_host_id.clone();
+            while let Some(jid) = next {
+                if jump_hops.len() >= 3 || visited.iter().any(|v| v == &jid) || jid == "local" {
+                    return Ok(None);
+                }
+                let Some(jh) = all_hosts.iter().find(|x| x.id == jid) else {
+                    return Ok(None);
+                };
+                let Some(jfp) = jh.fingerprint.clone().filter(|s| !s.trim().is_empty()) else {
+                    return Ok(None);
+                };
+                let Ok((jauth, jsecret)) = self.center.vault.host_secret(jh) else {
+                    return Ok(None);
+                };
+                if matches!(jauth, AuthType::KeyboardInteractive)
+                    || (matches!(jauth, AuthType::Password | AuthType::Key) && jsecret.is_empty())
+                {
+                    return Ok(None);
+                }
+                visited.push(jh.id.clone());
+                let hop_no = jump_hops.len() + 1;
+                let hop_check: transport_ssh::HostKeyCheck = Arc::new(move |fp| {
+                    let matched = fp == jfp;
+                    Box::pin(async move { Ok(matched) })
+                });
+                jump_hops.push(transport_ssh::JumpHop {
+                    address: jh.address.clone(),
+                    port: jh.port,
+                    username: jh.username.clone(),
+                    auth_type: jauth,
+                    secret: jsecret,
+                    host_key_check: Some(hop_check),
+                    kb_prompt_check: None,
+                    label: format!("第{}跳({})", hop_no, jh.name),
+                });
+                next = jh.jump_host_id.clone();
+            }
+
+            let target_check: transport_ssh::HostKeyCheck = Arc::new(move |fp| {
+                let matched = fp == expected_fp;
+                Box::pin(async move { Ok(matched) })
+            });
+            let target = transport_ssh::SshTarget {
+                address: host.address.clone(),
+                port: host.port,
+                username: host.username.clone(),
+                auth_type,
+                secret,
+                host_key_check: Some(target_check),
+                kb_prompt_check: None,
+                hops: jump_hops,
+            };
+
+            let probed = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+                let (_key, ssh) = self
+                    .ssh_pool
+                    .connect_bridge(|| Ok(self.build_bridge_key(&host)), target)
+                    .await?;
+                let stream = ssh
+                    .open_exec_bridge(
+                        crate::persistent_channel::DEFAULT_REMOTE_BRIDGE_NO_AUTOSPAWN_CMD,
+                    )
+                    .await?;
+                let (r, w) = tokio::io::split(stream);
+                let client = remote_protocol::client::BridgeClient::connect(
+                    r,
+                    w,
+                    std::time::Duration::from_secs(3),
+                )
+                .await
+                .map_err(|e| Error::ConnectFailed(e.to_string()))?;
+                client
+                    .list()
+                    .await
+                    .map_err(|e| Error::ConnectFailed(e.to_string()))
+            })
+            .await;
+
+            match probed {
+                Ok(Ok(list)) => list,
+                _ => return Ok(None),
+            }
+        } else {
+            let (_host, _key, ssh, _) = self.persistent_transport(ctx, host_id).await?;
+            let Ok(stream) = ssh
+                .open_exec_bridge(crate::persistent_channel::DEFAULT_REMOTE_BRIDGE_NO_AUTOSPAWN_CMD)
+                .await
+            else {
+                return Ok(None);
+            };
+            let (r, w) = tokio::io::split(stream);
+            let Ok(client) = remote_protocol::client::BridgeClient::connect(
+                r,
+                w,
+                std::time::Duration::from_secs(5),
+            )
+            .await
+            else {
+                return Ok(None);
+            };
+            match client.list().await {
+                Ok(list) => list,
+                Err(_) => return Ok(None),
+            }
+        };
+
+        let rows = Self::map_running_remote_sessions(&host.id, list.entries);
+        self.prune_stale_persistent_refs_for_host(&host.id, &rows);
+        Ok(Some(rows))
+    }
+
     fn attached_session(
         &self,
         sid: &str,

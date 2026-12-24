@@ -120,7 +120,12 @@ impl ActiveStream {
         self.pump_task = None;
         self.renew_task = None;
         if !self.client.is_closed() {
-            let _ = self.client.detach(self.stream_id, self.attachment_id).await;
+            // 限时 detach，避免单流故障触发 BridgeClient::receive 的 15s 整桥熔断而误伤同主机其他持久会话。
+            let _ = tokio::time::timeout(
+                Duration::from_secs(3),
+                self.client.detach(self.stream_id, self.attachment_id),
+            )
+            .await;
         }
     }
 
@@ -507,20 +512,25 @@ async fn establish_stream(
 
         // Complete initial replay (A0 warm replay OR Route B authoritative snapshot) before
         // acquiring the writer lease so gapped streams become writable immediately!
+        // 使用「单帧静默 15s + 总上限 60s」进度超时：避免公网高输出会话（最高 8 MiB 环形历史）
+        // 在持续回放数据时被 10s 墙钟硬截断。
+        const REPLAY_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+        const REPLAY_MAX_TOTAL: Duration = Duration::from_secs(60);
         let mut expected = resume_cursor.unwrap_or(Cursor::ZERO);
         let mut replay_events = 0u64;
         let mut replay_bytes = 0u64;
         let mut last_consume_at = Instant::now();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let max_deadline = Instant::now() + REPLAY_MAX_TOTAL;
 
         let report = loop {
-            let rem = deadline.saturating_duration_since(Instant::now());
-            if rem.is_zero() {
+            let rem_total = max_deadline.saturating_duration_since(Instant::now());
+            if rem_total.is_zero() {
                 return Err(Error::ConnectFailed(
                     "persistent initial replay timeout".into(),
                 ));
             }
-            let ev = tokio::time::timeout(rem, rx.recv())
+            let wait = rem_total.min(REPLAY_IDLE_TIMEOUT);
+            let ev = tokio::time::timeout(wait, rx.recv())
                 .await
                 .map_err(|_| Error::ConnectFailed("persistent initial replay timeout".into()))?
                 .ok_or_else(|| {
@@ -608,6 +618,8 @@ async fn establish_stream(
                 }
                 StreamEvent::ReplayGap(gap) => {
                     if remote_screen_available {
+                        let snap_deadline =
+                            max_deadline.max(Instant::now() + Duration::from_secs(45));
                         let (cutover, snap_bytes, snap_geometry, rep) = fetch_remote_snapshot(
                             &client,
                             stream_id,
@@ -616,7 +628,7 @@ async fn establish_stream(
                             session_epoch,
                             &mut rx,
                             gap,
-                            deadline,
+                            snap_deadline,
                         )
                         .await?;
                         expected = cutover;
@@ -698,7 +710,11 @@ async fn establish_stream(
     let (expected, mut credit, mut last_consume_at, control_epoch) = match init {
         Ok(result) => result,
         Err(err) => {
-            let _ = client.detach(stream_id, attachment_id).await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(3),
+                client.detach(stream_id, attachment_id),
+            )
+            .await;
             return Err(err);
         }
     };
@@ -769,7 +785,7 @@ async fn establish_stream(
                 }
                 StreamEvent::ReplayGap(gap) => {
                     if remote_screen_available {
-                        let dl = Instant::now() + Duration::from_secs(5);
+                        let dl = Instant::now() + Duration::from_secs(45);
                         if let Ok((cutover, snap_bytes, snap_geometry, rep)) =
                             fetch_remote_snapshot(
                                 &pump_client,

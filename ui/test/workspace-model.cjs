@@ -666,6 +666,21 @@ eq("叶子翻不出名字 → null", mapLayoutKeys({ key: "v-x", w: 1 }, nameOf)
   const labels = distinctLabels([{id:"a",host_id:"A"},{id:"b",host_id:"B"}], names, new Map());
   eq("跨主机同名标签不加后缀", [...labels.values()], ["日志","日志"]);
 }
+{
+  const { mergePersistentRefs } = load("workspace/persistent.ts");
+  const local = [
+    { host_id: "h-a", session_id: "1".repeat(32), session_epoch: "2".repeat(32), name: "自定义新名", cols: 80, rows: 24, last_cursor_event: 0, last_cursor_byte: 0 },
+  ];
+  const live = new Map([
+    ["h-a", [
+      { host_id: "h-a", session_id: "1".repeat(32), session_epoch: "2".repeat(32), name: "远端初始名", cols: 120, rows: 32, last_cursor_event: 0, last_cursor_byte: 0, foreground_agent: "codex" },
+      { host_id: "h-a", session_id: "3".repeat(32), session_epoch: "4".repeat(32), name: "他端会话", cols: 100, rows: 30, last_cursor_event: 0, last_cursor_byte: 0 },
+    ]],
+  ]);
+  const merged = mergePersistentRefs(local, live);
+  eq("远端同步保留本机改名且同步几何与前台工具", [merged[0].name, merged[0].cols, merged[0].foreground_agent], ["自定义新名", 120, "codex"]);
+  eq("纯远端新建会话沿用远端名称", merged[1].name, "他端会话");
+}
 
 console.log(`\nworkspace-model: ${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

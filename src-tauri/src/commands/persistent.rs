@@ -77,6 +77,19 @@ pub(crate) async fn discover_remote_sessions(
 }
 
 #[tauri::command]
+pub(crate) async fn discover_remote_sessions_host(
+    state: ApiState<'_>,
+    host_id: HostId,
+    silent: Option<bool>,
+) -> CmdResult<Option<Vec<RemoteSessionRef>>> {
+    state
+        .api
+        .discover_remote_sessions_for_host(&Actor::Human, &host_id, silent.unwrap_or(true))
+        .await
+        .map_err(WireError::from)
+}
+
+#[tauri::command]
 pub(crate) async fn acquire_persistent_writer(
     state: ApiState<'_>,
     sid: SessionId,

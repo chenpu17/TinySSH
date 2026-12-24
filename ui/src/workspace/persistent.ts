@@ -6,7 +6,7 @@ export function localForRemote(sessions: SessionInfo[], row: RemoteSessionRef) {
     s.persistent[1] === row.session_epoch);
 }
 
-export const remoteKey = (row: RemoteSessionRef) =>
+export const remoteKey = (row: Pick<RemoteSessionRef, "host_id" | "session_id" | "session_epoch">) =>
   JSON.stringify([row.host_id, row.session_id, row.session_epoch]);
 
 // 合并本机 Vault 索引与远端实时运行清单：保留本机序与历史，同时补齐其他设备新建的远端运行中会话。
@@ -27,7 +27,7 @@ export function mergePersistentRefs(
     const live = liveMap.get(key);
     merged.push(live ? {
       ...local,
-      name: live.name || local.name,
+      name: local.name || live.name,
       cols: live.cols,
       rows: live.rows,
       foreground_agent: live.foreground_agent ?? local.foreground_agent,

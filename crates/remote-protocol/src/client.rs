@@ -241,11 +241,21 @@ impl BridgeClient {
     }
 
     async fn request(&self, stream_id: u32, msg: Message) -> Result<Message, ClientError> {
+        self.request_with_timeout(stream_id, msg, Duration::from_secs(15))
+            .await
+    }
+
+    async fn request_with_timeout(
+        &self,
+        stream_id: u32,
+        msg: Message,
+        timeout: Duration,
+    ) -> Result<Message, ClientError> {
         let rx = {
             let mut guard = self.pending.lock().await;
             self.enqueue(&mut guard, stream_id, msg)?
         };
-        self.receive(rx).await
+        self.receive_with_timeout(rx, timeout).await
     }
 
     fn enqueue(
@@ -270,7 +280,15 @@ impl BridgeClient {
         &self,
         rx: oneshot::Receiver<Result<Message, ClientError>>,
     ) -> Result<Message, ClientError> {
-        let result = tokio::time::timeout(Duration::from_secs(15), rx).await;
+        self.receive_with_timeout(rx, Duration::from_secs(15)).await
+    }
+
+    async fn receive_with_timeout(
+        &self,
+        rx: oneshot::Receiver<Result<Message, ClientError>>,
+        timeout: Duration,
+    ) -> Result<Message, ClientError> {
+        let result = tokio::time::timeout(timeout, rx).await;
         let Ok(reply) = result else {
             self.closed.send_replace(true);
             fail_all(&self.pending).await;
@@ -555,10 +573,12 @@ impl BridgeClient {
         stream_id: u32,
         attachment_id: Id128,
     ) -> Result<SnapshotEnd, ClientError> {
+        // SnapshotEnd 在全部 SnapshotChunk（最高 4 MiB）之后送达，公网高延迟链路需更宽容的超时。
         match self
-            .request(
+            .request_with_timeout(
                 stream_id,
                 Message::SnapshotRequest(SnapshotRequest { attachment_id }),
+                Duration::from_secs(45),
             )
             .await?
         {

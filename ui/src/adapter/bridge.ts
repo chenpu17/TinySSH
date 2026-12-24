@@ -185,6 +185,7 @@ interface CmdArgs {
   launch_persistent_agent: { sid: string; remoteId: string; epoch: string; tool: "codex" | "claude" };
   list_remote_sessions: { hostId: wire.HostId };
   discover_remote_sessions: { sid: wire.SessionId };
+  discover_remote_sessions_host: { hostId: wire.HostId; silent?: boolean };
   acquire_persistent_writer: { sid: wire.SessionId };
   set_session_retention: { sid: wire.SessionId; remoteId: string; epoch: string; keepRunning: boolean };
   terminate_attached_session: { sid: wire.SessionId; remoteId: string; epoch: string; onlyTemporary?: boolean };
@@ -329,6 +330,7 @@ interface CmdRet {
   launch_persistent_agent: void;
   list_remote_sessions: [runningVersion: string | null, sessions: wire.RemoteSessionRef[], alerts?: boolean];
   discover_remote_sessions: wire.RemoteSessionRef[] | null;
+  discover_remote_sessions_host: wire.RemoteSessionRef[] | null;
   acquire_persistent_writer: boolean;
   set_session_retention: void;
   terminate_attached_session: void;

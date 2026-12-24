@@ -119,7 +119,8 @@ pub async fn acquire_daemon_bundle(
 
     let client = reqwest::Client::builder()
         .https_only(!cfg!(debug_assertions))
-        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
         .user_agent(format!("TinySSH/{version}"))
         .build()
         .map_err(|e| Error::Io(format!("初始化下载客户端失败: {e}")))?;
@@ -217,16 +218,40 @@ async fn download_capped(
     max_bytes: u64,
     label: &str,
 ) -> Result<Vec<u8>> {
+    let mut last_err = None;
+    for attempt in 0..2 {
+        match download_capped_once(client, url, max_bytes, label).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(err @ Error::Io(_)) if attempt == 0 => {
+                last_err = Some(err);
+                tokio::time::sleep(Duration::from_millis(800)).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| Error::Io(format!("下载远端助手 {label} 失败（{url}）"))))
+}
+
+async fn download_capped_once(
+    client: &reqwest::Client,
+    url: &str,
+    max_bytes: u64,
+    label: &str,
+) -> Result<Vec<u8>> {
     let mut resp = client
         .get(url)
         .send()
         .await
         .map_err(|e| Error::Io(format!("下载远端助手 {label} 失败（{url}）: {e}")))?;
     if !resp.status().is_success() {
-        return Err(Error::Io(format!(
-            "下载远端助手 {label} 返回 HTTP {}（{url}）",
-            resp.status().as_u16()
-        )));
+        let code = resp.status().as_u16();
+        let msg = format!("下载远端助手 {label} 返回 HTTP {code}（{url}）");
+        // 4xx 属于客户端/路径错误，无需重试；5xx 允许上层重试一次。
+        return if (400..500).contains(&code) {
+            Err(Error::InvalidInput(msg))
+        } else {
+            Err(Error::Io(msg))
+        };
     }
     if let Some(len) = resp.content_length() {
         if len > max_bytes {

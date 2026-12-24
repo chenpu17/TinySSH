@@ -2942,6 +2942,20 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
       if (!installed && !s.persistent) return null;
       return rows;
     }
+    case "discover_remote_sessions_host": {
+      const hostId = args?.hostId as string;
+      const silent = args?.silent !== false;
+      const host = demoState.hosts.find(h => h.id === hostId);
+      if (!host || hostId === "local") return null;
+      if (silent && (
+        demoState.settings.get(`v2.persistent.demoRequireInteractive:${hostId}`) === "1"
+        || (!host.fingerprint && demoState.settings.get(`v2.persistent.demoUnpinned:${hostId}`) === "1")
+      )) return null;
+      const rows = [...demoRemoteSessions.values()].filter(x => x.host_id === hostId);
+      const installed = demoState.settings.get(`v2.persistent.demoInstalled:${hostId}`) === "1" || rows.length > 0;
+      if (!installed) return null;
+      return rows;
+    }
     case "acquire_persistent_writer": {
       const sid = args?.sid as string;
       const s = demoState.sessions.find(x => x.id === sid);

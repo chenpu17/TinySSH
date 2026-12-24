@@ -539,6 +539,15 @@ const EN: Record<string, string> = {
     "Connection refused: wrong port, or no SSH service running on the host",
   "连接超时：主机不可达（地址错误、网络不通或防火墙拦截）":
     "Connection timed out: host unreachable (wrong address, network down, or firewall)",
+  "持久会话同步历史画面超时：远端输出较大或当前链路较慢，请稍后重试（{0}）":
+    "Persistent session history sync timed out: large remote output or slow link, please retry ({0})",
+  "持久会话助手握手超时或失败：请确认远端助手状态后重试（{0}）":
+    "Persistent helper handshake timed out or failed: check remote helper status and retry ({0})",
+  "检查远端持久会话": "Check remote persistent sessions",
+  "正在检查远端会话…": "Checking remote sessions…",
+  "{0} 当前未检测到运行中的远端持久会话": "No running remote persistent sessions found on {0}",
+  "{0} 远端助手已就绪，暂无运行中的持久会话": "Remote helper is ready on {0}, no persistent sessions running",
+  "已在 {0} 发现 {1} 个运行中的远端持久会话": "Found {1} running remote persistent session(s) on {0}",
   "地址无法解析：请检查主机名/IP 是否写对": "Cannot resolve address: check the hostname/IP",
   "凭据库解锁失败：": "Failed to unlock credential store: ",
   "凭据解密失败：本机主密钥与保存密码时不一致。编辑该主机重新输入密码并保存即可（会用当前密钥重新加密）；若多台主机同时如此，通常与应用启动方式变更有关":

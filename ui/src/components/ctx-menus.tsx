@@ -79,6 +79,7 @@ export interface CtxMenusProps {
   setRecentMenu: (v: { x: number; y: number; hostId: string } | null) => void;
   openHere: (s: SessionInfo, h: Host, split: boolean) => void;
   createSession: (h: Host, intoSplit?: boolean) => void;
+  onProbeRemotePersistent?: (h: Host) => void;
   toggleFavorite: (id: string, fav: boolean) => Promise<void>;
   // 本地终端一等公民轮：本机右键「用指定 shell 新开」（探测清单 + 回调）
   localShells: LocalShell[];
@@ -124,7 +125,7 @@ export function CtxMenus({
   tabMenu, setTabMenu, exitSplit, stopRetry, reconnectSession, setRenaming,
   sessionCollapsed, setSessionCollapsed,
   toggleSessionLog, openSessionLogFolder, openSessionDetail, requestCloseSession,
-  hostMenu, setHostMenu, recentMenu, setRecentMenu, openHere, createSession, toggleFavorite,
+  hostMenu, setHostMenu, recentMenu, setRecentMenu, openHere, createSession, onProbeRemotePersistent, toggleFavorite,
   localShells, onLocalShell,
   setEditingHost, setPrefillEntry, setShowImport, setShowAddHost, setRecentHidden, setConfirm,
   termMenu, setTermMenu, termsRef, paneTermsRef, closeTmuxPane, paneLayoutCustom, resetPaneLayout,
@@ -404,6 +405,9 @@ export function CtxMenus({
                 {!isLocal && !connectingIds.has(h.id) &&
                   <button type="button" className="sm-item" role="menuitem" data-testid="host-direct"
                     onClick={() => { close(); openDirect(h); }}>{t("新建普通 SSH")}</button>}
+                {!isLocal && onProbeRemotePersistent &&
+                  <button type="button" className="sm-item" role="menuitem" data-testid="host-check-persistent-menu"
+                    onClick={() => { close(); onProbeRemotePersistent(h); }}>{t("检查远端持久会话")}</button>}
                 {isLocal && localShells.length > 1 && localShells.map((s) => (
                   <button key={s.id} className="sm-item" role="menuitem"
                     title={s.integrable ? t("用 {0} 新开本地终端", s.name) : t("用 {0} 新开（无 shell 集成：命令块/现场延续不可用）", s.name)}

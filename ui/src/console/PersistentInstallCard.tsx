@@ -24,6 +24,7 @@ export interface PersistentInstallCardProps {
   supported?: boolean;
   detail?: string | null;
   statusMessage?: string | null;
+  errorMessage?: string | null;
   bundleDir?: string;
   onBundleDirChange?: (dir: string) => void;
   onPickBundleDir?: () => void;
@@ -59,6 +60,7 @@ export function PersistentInstallCard({
   supported = true,
   detail = null,
   statusMessage = null,
+  errorMessage = null,
   bundleDir = "",
   onBundleDirChange,
   onPickBundleDir,
@@ -281,6 +283,11 @@ export function PersistentInstallCard({
           {statusMessage && (
             <div className="pi-status mono" data-testid="persistent-install-status">
               {statusMessage}
+            </div>
+          )}
+          {errorMessage && (
+            <div className="sc-trunc-note" role="alert" data-testid="persistent-install-error">
+              {errorMessage}
             </div>
           )}
         </div>

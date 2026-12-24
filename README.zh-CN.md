@@ -19,7 +19,7 @@
 
 ## 下载
 
-[下载最新稳定版（v2.1.0）](https://github.com/chenpu17/TinySSH/releases/latest) · [查看全部版本](https://github.com/chenpu17/TinySSH/releases)
+[下载最新稳定版（v2.1.1）](https://github.com/chenpu17/TinySSH/releases/latest) · [查看全部版本](https://github.com/chenpu17/TinySSH/releases)
 
 | 平台 | 产物 |
 |---|---|

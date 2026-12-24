@@ -271,6 +271,12 @@ export const friendlyError = (e: unknown): string => {
   // 取消 2FA 走 ConnectFailed（含「人工应答被取消」），不是凭据错误——
   // 顺序须在 authfailed 判定之后、兜底之前，避免把「取消认证」引向改密码（PV R4）
   if (r.includes("人工应答被取消")) return t("2FA 认证未完成：人工应答被取消或超时，连接已中止（凭据未被改动，可重新连接）");
+  // 远端助手下载/校验错误自带清晰中文原因，不得被下方通用 timeout 误判为「主机不可达」
+  if (r.includes("远端助手")) return raw;
+  if (r.includes("persistent initial replay timeout") || r.includes("persistent snapshot"))
+    return t("持久会话同步历史画面超时：远端输出较大或当前链路较慢，请稍后重试（{0}）", raw);
+  if (r.includes("persistent bridge handshake"))
+    return t("持久会话助手握手超时或失败：请确认远端助手状态后重试（{0}）", raw);
   if (r.includes("refused")) return t("连接被拒绝：端口不对，或主机上的 SSH 服务没有运行");
   if (r.includes("timeout") || r.includes("timed out") || r.includes("unreachable"))
     return t("连接超时：主机不可达（地址错误、网络不通或防火墙拦截）");
