@@ -13,7 +13,7 @@
 1. **本机与 SSH 平起平坐**：打开「本机」或添加 SSH 主机（支持 `~/.ssh/config` 解析、TOFU 首次指纹核验、跳板机与 2FA）。普通 SSH 连接无需安装任何远端程序。
 2. **原生远端持久会话（`tinyssh-sessiond`）**：首次连接已保存的 Linux 主机（`x86_64` / `aarch64`）时，可显式授权安装当前用户态静态助手 `tinyssh-sessiond`（≤5 MiB，Ed25519 清单验签）。此后该主机的新会话、分屏与项目终端在合盖或断网后仍继续运行——关闭时选「断开连接」可随时从左栏接回，选「结束会话」才停止远端任务；需要临时直连时右键主机选「新建普通 SSH」。
 3. **跨设备自动同步、观察模式与一键接管**：当多台设备（如 macOS 与 Windows）接入同一主机时，左侧导航树会自动发现并同步远端运行中的持久会话。若另一端正在控制该会话，新接入端会自动进入琥珀色**观察模式**（实时同步画面、锁定输入），并在对端断开后支持一键**接管控制**。
-4. **经典终端与流式视图双态切换**：全屏交互工具使用经典终端（17 套配色族、13 种字体、Unicode 11 宽度、4.5:1 对比度守护、Sixel / iTerm2 内联图片）；Shell 集成（OSC 133）就绪后可切换到流式视图，按命令块浏览输出、`Ctrl+R` 模糊搜历史，并直接点击文件链接预览。
+4. **经典终端与流式视图双态切换**：全屏交互工具使用经典终端（19 套配色族、13 种字体、Unicode 11 宽度、4.5:1 对比度守护、Sixel / iTerm2 内联图片）；Shell 集成（OSC 133）就绪后可切换到流式视图，按命令块浏览输出、`Ctrl+R` 模糊搜历史，并直接点击文件链接预览。
 5. **原生承载你的 CLI Agent**：直接在本地或远端持久终端里运行 Claude Code、Codex、agy 等命令行工具。登录态、权限与对话由各 CLI 自行管理，TinySSH 不内置模型服务。
 6. **SFTP、远端编辑、分屏与加密保险库**：内置可取消/重试/校验的 SFTP 传输队列、带冲突保护的外部编辑器远端编辑、原生分屏与 tmux 复用、端口转发、广播输入（自动跳过观察中会话），以及由系统钥匙串保护的本地 XChaCha20-Poly1305 加密凭据库（schema 10）。
 
@@ -27,7 +27,7 @@
 | macOS（Apple Silicon 与 Intel） | `TinySSH_<ver>_macos_<arch>.dmg` 或 `.app.zip` + `tinyssh-cli_<ver>_macos_<arch>.tar.gz` |
 | Linux amd64 | `TinySSH_<ver>_linux_amd64.deb`（自动拉依赖，内含 CLI）或 `.tar.gz`（需 `libwebkit2gtk-4.1-0`） |
 | Android 7.0+ arm64 | `TinySSH_<ver>_android_arm64.apk`（签名 APK；移动端 v1 覆盖 SSH + tmux） |
-| 远端持久会话助手（可选） | `tinyssh-sessiond_<ver>_linux_<arch>_musl` + `.manifest.json` / `.sig`（用户授权后自动拉取验签） |
+| 远端持久会话助手（可选） | `tinyssh-sessiond_<ver>_linux_<arch>_musl` + `.manifest.json` / `.manifest.json.sig`（用户授权后自动拉取验签） |
 
 macOS 与 Windows 桌面版支持应用内**签名自动更新**（设置 → 关于）。桌面安装包暂未购买商业代码签名/公证，安装前请先核对同页 `SHA256SUMS.txt`；Windows SmartScreen 选「更多信息 → 仍要运行」，macOS 将 `TinySSH.app` 拖入「应用程序」后首次右键 →「打开」。
 

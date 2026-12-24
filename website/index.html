@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>TinySSH v2.1 — 原生持久 SSH 与本地终端工作台</title>
-<meta name="description" content="TinySSH v2.1：本地终端 + SSH + 可选 tinyssh-sessiond 远端持久会话 + 跨设备自动同步与观察/接管控制 + 经典/流式双态终端 + SFTP 与远端编辑。Windows / macOS / Linux / Android，Apache-2.0 开源。">
+<meta name="description" content="TinySSH v2.1：本地终端 + SSH + 可选 tinyssh-sessiond 远端持久会话 + 跨设备自动同步与观察/接管控制 + 经典/流式双态终端 + 19 套配色与 SFTP 远端编辑。Windows / macOS / Linux / Android，Apache-2.0 开源。">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'%3E%3Cdefs%3E%3ClinearGradient id='b' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%231a223e'/%3E%3Cstop offset='1' stop-color='%23090c16'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='96' y='96' width='832' height='832' rx='224' fill='url(%23b)'/%3E%3Cpath d='M255 318 L467 512 L255 706' fill='none' stroke='%23f0f3fa' stroke-width='84' stroke-linecap='round' stroke-linejoin='round'/%3E%3Crect x='584' y='532' width='228' height='176' rx='52' fill='%238b6cff'/%3E%3C/svg%3E">
 <style>
 /* ============ PHOSPHOR / CRAFT · 磷光终端 · v2.1 工作台 ============ */
@@ -91,6 +91,7 @@ nav a i{font-style:normal;color:var(--faint);margin-right:6px}
 .tagline{font-size:clamp(26px,2.9vw,38px);font-weight:600;line-height:1.5;color:#dfe9f3;letter-spacing:.01em}
 .tagline em{font-style:normal;color:var(--green)}
 .lede{color:var(--dim);margin-top:20px;font-size:15px;max-width:42ch}
+.lede code,.dl p code{font-family:var(--mono);font-size:12.5px;color:var(--green);background:rgba(111,242,165,.07);padding:1px 6px}
 .hero-cta{display:flex;gap:16px;flex-wrap:wrap;margin-top:32px}
 .btn{font-family:var(--mono);font-size:13px;letter-spacing:.06em;padding:14px 26px;
   border:1px solid var(--line);color:var(--text);display:inline-flex;align-items:center;gap:10px;
@@ -355,7 +356,7 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
   <div class="wrap">
     <div class="hero-top">
       <div>
-        <div class="eyebrow">PERSISTENT SSH · LOCAL TERMINAL · STREAM CONSOLE · SFTP</div>
+        <div class="eyebrow">PERSISTENT SSH · LOCAL TERMINAL · STREAM CONSOLE</div>
         <h1 class="wordmark">TinySSH<span class="block" aria-hidden="true"></span></h1>
         <div class="hero-sub"><span>APACHE-2.0</span><span>LOCAL-FIRST</span><span>TAURI V2</span></div>
       </div>
@@ -423,7 +424,7 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
     <span><b>01</b>TINYSSH-SESSIOND 持久会话</span><span><b>02</b>跨设备自动同步</span>
     <span><b>03</b>观察模式 · 一键接管</span><span><b>04</b>经典 / 流式双态视图</span>
     <span><b>05</b>CLAUDE CODE / CODEX 原生承载</span><span><b>06</b>UNICODE 11 宽度</span>
-    <span><b>07</b>OSC 133 命令块</span><span><b>08</b>17 套配色族</span>
+    <span><b>07</b>OSC 133 命令块</span><span><b>08</b>19 套配色族</span>
     <span><b>09</b>SFTP 与远端编辑</span><span><b>10</b>VAULT SCHEMA 10</span><span><b>11</b>签名自动更新</span>
   </div>
 </div>
@@ -470,7 +471,7 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
     <div class="lab">
       <div class="rv">
         <div class="ctl">
-          <div class="ctl-t"><span>配色族 · 内置 17 套</span><output id="themeName">Tokyo Night</output></div>
+          <div class="ctl-t"><span>配色族 · 内置 19 套</span><output id="themeName">Tokyo Night</output></div>
           <div class="swatches" id="swatches"></div>
         </div>
         <div class="ctl">
@@ -481,7 +482,7 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
           <div class="ctl-t"><span>密度</span><output>两档</output></div>
           <div class="seg" id="density">
             <button type="button" class="on" data-den="1">舒适</button>
-            <button type="button" data-den="1.7">紧凑</button>
+            <button type="button" data-den="0.4">紧凑</button>
           </div>
         </div>
         <ul class="lab-notes">
