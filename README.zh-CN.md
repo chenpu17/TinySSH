@@ -8,6 +8,24 @@
 
 [English](README.md) · **中文** · [项目主页](https://chenpu17.github.io/TinySSH/)
 
+![TinySSH v2.1 主工作台：深色东京夜、按主机分组标签与持久会话树](website/img/ui-workbench.png)
+
+## 界面一览
+
+| 流式视图（OSC 133 命令块 & 可点击文件路径） | 持久会话管理（`tinyssh-sessiond` & CLI Agent） |
+|---|---|
+| ![流式视图](website/img/ui-stream.png) | ![持久会话管理](website/img/ui-persistent.png) |
+
+| 同窗左右分屏（多主机并行排障） | SFTP 远端文件管理与批量传输 |
+|---|---|
+| ![同窗左右分屏](website/img/ui-splits.png) | ![SFTP 文件面板](website/img/ui-files.png) |
+
+| 多机监控大屏（通用资源 + Ascend NPU） | 19 套配色族（浅色护眼 · 4.5:1 对比度守护） |
+|---|---|
+| ![多机监控大屏](website/img/ui-monitor.png) | ![浅色护眼外观](website/img/ui-theme-light.png) |
+
+> 以上截图均在演示模式下由合成数据采集，不含任何真实主机信息。
+
 ## v2.1 核心能力
 
 1. **本机与 SSH 平起平坐**：打开「本机」或添加 SSH 主机（支持 `~/.ssh/config` 解析、TOFU 首次指纹核验、跳板机与 2FA）。普通 SSH 连接无需安装任何远端程序。

@@ -161,7 +161,52 @@ section{position:relative;padding:104px 0;scroll-margin-top:84px}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}
 .grid2>*,.grid3>*{min-width:0}
 
-/* ---------- 01 持久会话与连接 ---------- */
+/* ---------- 01 实机界面图廊 ---------- */
+.gal-tabs{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:22px}
+.gal-tab{font-family:var(--mono);font-size:11.5px;letter-spacing:.06em;color:var(--dim);background:var(--panel);
+  border:1px solid var(--line);padding:9px 14px;cursor:pointer;transition:border-color .2s,color .2s,background .2s}
+.gal-tab:hover{border-color:var(--cyan);color:var(--cyan)}
+.gal-tab.on{border-color:var(--green);color:var(--green);background:rgba(111,242,165,.08)}
+.gal-stage{border:1px solid var(--line);background:var(--panel);box-shadow:0 36px 80px -28px rgba(0,0,0,.78)}
+.gal-bar{display:flex;align-items:center;gap:14px;padding:11px 16px;border-bottom:1px solid var(--line-soft);
+  background:var(--ink-2);font-family:var(--mono);font-size:11px;color:var(--dim);letter-spacing:.06em;flex-wrap:wrap}
+.gal-bar .dot{display:flex;gap:7px}
+.gal-bar .dot i{width:9px;height:9px;display:block;background:#22303f}
+.gal-bar .dot i:nth-child(1){background:#3a2b2b}
+.gal-bar .dot i:nth-child(2){background:#3a3423}
+.gal-bar .dot i:nth-child(3){background:#22392c}
+.gal-tag{color:var(--cyan)}
+.gal-zoom-btn{margin-left:auto;font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;color:var(--green);
+  background:transparent;border:1px solid var(--green-dim);padding:3px 10px;cursor:pointer;transition:background .2s}
+.gal-zoom-btn:hover{background:rgba(111,242,165,.12)}
+.gal-frame{position:relative;background:#070b12;overflow:hidden;cursor:zoom-in;aspect-ratio:16 / 10}
+.gal-frame img{display:block;width:100%;height:100%;object-fit:contain;transition:transform .25s ease}
+.gal-frame:hover img{transform:scale(1.008)}
+.gal-cap{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap;
+  padding:14px 18px;border-top:1px solid var(--line-soft);background:#0b1220}
+.gal-cap strong{font-size:14.5px;color:#e4edf6;font-weight:600}
+.gal-cap p{font-size:13px;color:var(--dim);margin-top:2px}
+.gal-cap .mono{font-size:10.5px;color:var(--faint);letter-spacing:.12em;white-space:nowrap}
+.gal-thumbs{display:grid;grid-template-columns:repeat(7,1fr);gap:10px;margin-top:16px}
+.gal-thumb{border:1px solid var(--line);background:var(--panel);padding:5px;cursor:pointer;text-align:left;
+  transition:border-color .2s,transform .2s;display:flex;flex-direction:column;gap:6px}
+.gal-thumb:hover{border-color:var(--cyan);transform:translateY(-2px)}
+.gal-thumb.on{border-color:var(--green);background:rgba(111,242,165,.06)}
+.gal-thumb img{display:block;width:100%;height:auto;aspect-ratio:16 / 10;object-fit:cover;background:#070b12}
+.gal-thumb span{font-family:var(--mono);font-size:10px;color:var(--dim);letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gal-thumb.on span{color:var(--green)}
+/* 灯箱大图预览 */
+.lb{position:fixed;inset:0;z-index:120;background:rgba(3,6,11,.92);backdrop-filter:blur(8px);
+  display:none;align-items:center;justify-content:center;padding:28px}
+.lb.open{display:flex}
+.lb-in{max-width:min(1440px,96vw);max-height:92vh;display:flex;flex-direction:column;gap:12px}
+.lb-in img{max-width:100%;max-height:calc(92vh - 54px);object-fit:contain;border:1px solid var(--line);box-shadow:0 30px 90px rgba(0,0,0,.85)}
+.lb-meta{display:flex;align-items:center;justify-content:space-between;gap:16px;font-family:var(--mono);font-size:12px;color:var(--text)}
+.lb-close{font-family:var(--mono);font-size:11px;letter-spacing:.14em;color:var(--text);background:var(--panel);
+  border:1px solid var(--line);padding:6px 14px;cursor:pointer}
+.lb-close:hover{border-color:var(--green);color:var(--green)}
+
+/* ---------- 02 持久会话与连接 ---------- */
 .card{border:1px solid var(--line);background:var(--panel);padding:26px 24px;position:relative;transition:border-color .25s,transform .25s}
 .card:hover{border-color:var(--green-dim);transform:translateY(-3px)}
 .card-n{font-family:var(--mono);font-size:10px;color:var(--faint);letter-spacing:.16em;margin-bottom:16px;display:flex;justify-content:space-between}
@@ -298,6 +343,7 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
 @media (max-width:1060px){
   .hero-top,.lab,.muxlab,.signals{grid-template-columns:1fr;gap:48px}
   .grid3{grid-template-columns:repeat(2,1fr)}
+  .gal-thumbs{grid-template-columns:repeat(4,1fr)}
   .pv{position:static}
   .hero{padding-top:140px}
   nav a:not(:last-child){display:none}
@@ -311,6 +357,7 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
   section{padding:72px 0}
   .wordmark{font-size:15.5vw}
   .grid2,.grid3,.dl-grid{grid-template-columns:1fr}
+  .gal-thumbs{grid-template-columns:repeat(2,1fr)}
   .mux-grid{grid-template-columns:1fr;min-height:0}
   .pane+.pane{border-left:none;border-top:1px solid var(--line-soft)}
   .sec-en{display:none}
@@ -341,11 +388,12 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
     </a>
     <span class="edition">PERSISTENT WORKBENCH</span>
     <nav aria-label="页面导航">
-      <a href="#connect"><i>01</i>持久会话</a>
-      <a href="#craft"><i>02</i>手感</a>
-      <a href="#tmux"><i>03</i>分屏与 tmux</a>
-      <a href="#signals"><i>04</i>文件与监控</a>
-      <a href="#download"><i>05</i>下载</a>
+      <a href="#gallery"><i>01</i>实机界面</a>
+      <a href="#connect"><i>02</i>持久会话</a>
+      <a href="#craft"><i>03</i>手感</a>
+      <a href="#tmux"><i>04</i>分屏与 tmux</a>
+      <a href="#signals"><i>05</i>文件与监控</a>
+      <a href="#download"><i>06</i>下载</a>
     </nav>
     <span class="hd-ver">v2.1.3</span>
   </div>
@@ -429,42 +477,73 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
   </div>
 </div>
 
-<!-- ================= 01 持久会话与连接 ================= -->
-<section id="connect">
+<!-- ================= 01 实机界面 ================= -->
+<section id="gallery">
   <div class="wrap">
     <div class="sec-head rv">
       <span class="sec-idx">01 /</span>
+      <h2 class="sec-title">实机界面一览</h2>
+      <span class="sec-en">LIVE INTERFACE · V2.1.3</span>
+    </div>
+    <div class="gal-tabs rv" id="galTabs" role="tablist" aria-label="界面视图切换"></div>
+    <div class="gal-stage rv" style="--d:.06s">
+      <div class="gal-bar">
+        <span class="dot" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span id="galBarTitle">TinySSH v2.1.3 · 主工作台（深色东京夜）</span>
+        <span class="gal-tag" id="galBarTag">WORKBENCH</span>
+        <button type="button" class="gal-zoom-btn" id="galZoomBtn">点击放大查看 ↗</button>
+      </div>
+      <div class="gal-frame" id="galFrame" role="button" tabindex="0" aria-label="放大查看当前界面截图">
+        <img id="galImg" src="./img/ui-workbench.png" alt="TinySSH v2.1.3 主工作台实机截图：深色东京夜、按主机分组标签与持久会话树" width="1440" height="900">
+      </div>
+      <div class="gal-cap">
+        <div>
+          <strong id="galCapTitle">主工作台 · 经典终端与持久会话树</strong>
+          <p id="galCapDesc">左侧按主机整理普通 SSH 与持久会话状态，支持一键新建或接回已断开的远端任务；底部状态条实时展示 CPU / 内存 / 带宽与命令块入口。</p>
+        </div>
+        <span class="mono" id="galCapIdx">1 / 7 · 1440×900 DEMO</span>
+      </div>
+    </div>
+    <div class="gal-thumbs" id="galThumbs"></div>
+  </div>
+</section>
+
+<!-- ================= 02 持久会话与连接 ================= -->
+<section id="connect" style="background:var(--ink-2);border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-idx">02 /</span>
       <h2 class="sec-title">持久会话，开箱即用</h2>
       <span class="sec-en">CONNECT &amp; PERSIST</span>
     </div>
     <div class="grid3">
-      <div class="card rv"><div class="card-n">01.01 <i>PERSIST</i></div>
+      <div class="card rv"><div class="card-n">02.01 <i>PERSIST</i></div>
         <h3>合盖断网，任务照跑</h3>
         <p>首次连接 Linux 主机可显式授权安装用户态 <code>tinyssh-sessiond</code>（≤5 MiB，Ed25519 验签）。断开只撤离界面，构建与长任务留在远端继续跑，随时从左栏接回。</p></div>
-      <div class="card rv" style="--d:.06s"><div class="card-n">01.02 <i class="am">OBSERVE</i></div>
+      <div class="card rv" style="--d:.06s"><div class="card-n">02.02 <i class="am">OBSERVE</i></div>
         <h3>跨设备同步，观察与控制分明</h3>
         <p>macOS 与 Windows 连上同一主机时，导航树自动发现远端持久会话。多端同开自动进入琥珀色<strong>观察模式</strong>（实时同步画面、锁定输入），对端断开后一键接管控制。</p></div>
-      <div class="card rv" style="--d:.12s"><div class="card-n">01.03 <i>STREAM</i></div>
+      <div class="card rv" style="--d:.12s"><div class="card-n">02.03 <i>STREAM</i></div>
         <h3>经典与流式，双态切换</h3>
         <p>全屏交互工具用经典终端；Shell 集成（OSC 133）就绪后可切流式视图，按命令块查看退出码、耗时与可点击文件路径，支持 <code>Ctrl+R</code> 模糊搜历史。</p></div>
-      <div class="card rv"><div class="card-n">01.04 <i>HOSTS</i></div>
+      <div class="card rv"><div class="card-n">02.04 <i>HOSTS</i></div>
         <h3>本机与远程，平起平坐</h3>
         <p>置顶「本机」终端与 SSH 主机共享按主机分组标签、分屏与文件浏览；直接解析 <code>~/.ssh/config</code>，支持跳板机、TOFU 主机指纹与 2FA，普通 SSH 无需任何远端程序。</p></div>
-      <div class="card rv" style="--d:.06s"><div class="card-n">01.05 <i>CLI AGENTS</i></div>
+      <div class="card rv" style="--d:.06s"><div class="card-n">02.05 <i>CLI AGENTS</i></div>
         <h3>原生承载你的 CLI Agent</h3>
         <p>在本地或远端持久终端中直接运行 Claude Code、Codex、agy 等命令行工具。登录态、权限与对话由各自 CLI 管理，项目不内置模型服务。</p></div>
-      <div class="card rv" style="--d:.12s"><div class="card-n">01.06 <i>VAULT</i></div>
+      <div class="card rv" style="--d:.12s"><div class="card-n">02.06 <i>VAULT</i></div>
         <h3>加密保险库，签名自动更新</h3>
         <p>凭据、私钥与工作区快照经 XChaCha20-Poly1305 本地加密落盘（schema 10，升级自动生成 <code>.v9.bak</code>），主密钥存系统钥匙串；macOS / Windows 支持应用内签名自动更新。</p></div>
     </div>
   </div>
 </section>
 
-<!-- ================= 02 手感 ================= -->
-<section id="craft" style="background:var(--ink-2);border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)">
+<!-- ================= 03 手感 ================= -->
+<section id="craft">
   <div class="wrap">
     <div class="sec-head rv">
-      <span class="sec-idx">02 /</span>
+      <span class="sec-idx">03 /</span>
       <h2 class="sec-title">手感，是可以调出来的</h2>
       <span class="sec-en">TYPE · COLOR · DENSITY</span>
     </div>
@@ -509,26 +588,26 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
   </div>
 </section>
 
-<!-- ================= 03 分屏与 tmux ================= -->
-<section id="tmux">
+<!-- ================= 04 分屏与 tmux ================= -->
+<section id="tmux" style="background:var(--ink-2);border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)">
   <div class="wrap">
     <div class="sec-head rv">
-      <span class="sec-idx">03 /</span>
+      <span class="sec-idx">04 /</span>
       <h2 class="sec-title">同窗分屏，多端协同</h2>
       <span class="sec-en">SPLITS &amp; TMUX</span>
     </div>
     <div class="muxlab">
       <div class="rv">
-        <div class="feat"><span class="feat-n">03.1</span><div>
+        <div class="feat"><span class="feat-n">04.1</span><div>
           <h3>原生分屏与 tmux 复用</h3>
           <p>一条 SSH 上最多 6 个并排面板，共享一次登录与一次 2FA；按主机整理标签，拖拽排布，全屏会话墙一眼看遍。</p></div></div>
-        <div class="feat"><span class="feat-n">03.2</span><div>
+        <div class="feat"><span class="feat-n">04.2</span><div>
           <h3>工作区恢复，自动接回持久任务</h3>
           <p>退出时加密保存工作区排布；再次启动后普通终端重连新 Shell，持久会话自动接回远端仍在运行的进程。</p></div></div>
-        <div class="feat"><span class="feat-n">03.3</span><div>
+        <div class="feat"><span class="feat-n">04.3</span><div>
           <h3>广播输入，带安全护栏</h3>
           <p>同一条命令同时发往多个会话；粘贴与历史重跑永不广播，处于只读观察模式的会话也会自动跳过。</p></div></div>
-        <div class="feat"><span class="feat-n">03.4</span><div>
+        <div class="feat"><span class="feat-n">04.4</span><div>
           <h3>Android 移动端 v1</h3>
           <p>覆盖 SSH + tmux，触屏助力球补方向键、Home / End、PgUp / PgDn 与 ^B 前缀，横屏与外接键盘优先。</p></div></div>
       </div>
@@ -550,11 +629,11 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
   </div>
 </section>
 
-<!-- ================= 04 文件与监控 ================= -->
-<section id="signals" style="background:var(--ink-2);border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)">
+<!-- ================= 05 文件与监控 ================= -->
+<section id="signals">
   <div class="wrap">
     <div class="sec-head rv">
-      <span class="sec-idx">04 /</span>
+      <span class="sec-idx">05 /</span>
       <h2 class="sec-title">文件与信号，都在手边</h2>
       <span class="sec-en">SFTP &amp; OBSERVE</span>
     </div>
@@ -601,11 +680,11 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
   </div>
 </section>
 
-<!-- ================= 05 下载 ================= -->
-<section id="download">
+<!-- ================= 06 下载 ================= -->
+<section id="download" style="background:var(--ink-2);border-top:1px solid var(--line-soft)">
   <div class="wrap">
     <div class="sec-head rv">
-      <span class="sec-idx">05 /</span>
+      <span class="sec-idx">06 /</span>
       <h2 class="sec-title">下载与开始</h2>
       <span class="sec-en">GET TINYSSH V2.1.3</span>
     </div>
@@ -664,6 +743,16 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
   </div>
   <div class="ghost" aria-hidden="true">TinySSH<b></b></div>
 </footer>
+
+<div class="lb" id="lightbox" role="dialog" aria-modal="true" aria-label="界面截图大图预览">
+  <div class="lb-in">
+    <div class="lb-meta">
+      <span id="lbCaption">TinySSH v2.1.3</span>
+      <button type="button" class="lb-close" id="lbClose">关闭 ESC</button>
+    </div>
+    <img id="lbImg" src="" alt="">
+  </div>
+</div>
 
 <script>
 /* ============ 工具 ============ */
@@ -758,7 +847,128 @@ if (reduced) {
   step();
 }
 
-/* ============ 02 主题 / 字号 / 密度预览 ============ */
+/* ============ 01 实机界面图廊 & 灯箱 ============ */
+const GALLERY = [
+  {
+    short: "主工作台",
+    tag: "WORKBENCH",
+    src: "./img/ui-workbench.png",
+    bar: "TinySSH v2.1.3 · 主工作台（深色东京夜）",
+    title: "主工作台 · 经典终端与持久会话树",
+    desc: "左侧按主机整理普通 SSH 与持久会话状态，支持一键新建或接回已断开的远端任务；底部状态条实时展示 CPU / 内存 / 带宽与命令块入口。"
+  },
+  {
+    short: "流式命令块",
+    tag: "STREAM CONSOLE",
+    src: "./img/ui-stream.png",
+    bar: "TinySSH v2.1.3 · 流式视图（OSC 133 命令块）",
+    title: "流式视图 · 命令块与可点击文件链接",
+    desc: "Shell 集成就绪后一键切换流式视图：每条命令按块展示退出码与耗时，输出中的文件路径支持直接点击预览，配合底部输入栏与 Ctrl+R 模糊检索。"
+  },
+  {
+    short: "持久会话",
+    tag: "SESSIOND",
+    src: "./img/ui-persistent.png",
+    bar: "TinySSH v2.1.3 · 持久会话管理（tinyssh-sessiond）",
+    title: "持久会话管理器 · 合盖断网任务照跑",
+    desc: "统一查看当前主机的 tinyssh-sessiond 版本、内存占用与所有运行中会话，支持一键提醒启动 Codex / Claude Code、继续接回或独立结束任务。"
+  },
+  {
+    short: "同窗分屏",
+    tag: "SPLIT PANES",
+    src: "./img/ui-splits.png",
+    bar: "TinySSH v2.1.3 · 同窗左右分屏",
+    title: "同窗左右分屏 · 多主机并行排障",
+    desc: "无需切标签即可把不同主机或同一主机的多个会话并排放置，一边发布构建、一边实时盯日志，各窗格状态互不干扰。"
+  },
+  {
+    short: "SFTP 文件",
+    tag: "SFTP & EDIT",
+    src: "./img/ui-files.png",
+    bar: "TinySSH v2.1.3 · SFTP 远端文件管理",
+    title: "SFTP 远端文件浏览器与批量传输",
+    desc: "终端右侧即时展开当前会话的远端文件系统，支持名称筛选、多选批量下载/上传、另存为与外部编辑器冲突保护回写。"
+  },
+  {
+    short: "监控大屏",
+    tag: "FLEET MONITOR",
+    src: "./img/ui-monitor.png",
+    bar: "TinySSH v2.1.3 · 多机监控大屏（通用 + NPU）",
+    title: "多机监控大屏 · CPU / 内存 / 带宽与 NPU",
+    desc: "一屏汇聚所有已连接主机的实时负载环、CPU 走势曲线、磁盘网络与 Ascend NPU 温度/显存指标，巡检无需逐台敲命令。"
+  },
+  {
+    short: "浅色护眼",
+    tag: "19 THEMES",
+    src: "./img/ui-theme-light.png",
+    bar: "TinySSH v2.1.3 · 浅色护眼主题（Sage）",
+    title: "19 套配色族 · 浅色护眼与 4.5:1 对比度守护",
+    desc: "深色、浅色、跟随系统无缝切换，内置东京夜、护眼、墨水屏、静林等 19 套配色族与逐格 4.5:1 对比度守护，白天编码同样舒适。"
+  }
+];
+const galTabs = $("#galTabs"), galThumbs = $("#galThumbs");
+const galImg = $("#galImg"), galBarTitle = $("#galBarTitle"), galBarTag = $("#galBarTag");
+const galCapTitle = $("#galCapTitle"), galCapDesc = $("#galCapDesc"), galCapIdx = $("#galCapIdx");
+const lightbox = $("#lightbox"), lbImg = $("#lbImg"), lbCaption = $("#lbCaption");
+let galCur = 0;
+
+function selectGallery(idx) {
+  galCur = (idx + GALLERY.length) % GALLERY.length;
+  const g = GALLERY[galCur];
+  galImg.src = g.src;
+  galImg.alt = g.bar + "：" + g.title;
+  galBarTitle.textContent = g.bar;
+  galBarTag.textContent = g.tag;
+  galCapTitle.textContent = g.title;
+  galCapDesc.textContent = g.desc;
+  galCapIdx.textContent = `${galCur + 1} / ${GALLERY.length} · 1440×900 DEMO`;
+  $$(".gal-tab", galTabs).forEach((b, i) => {
+    b.classList.toggle("on", i === galCur);
+    b.setAttribute("aria-selected", i === galCur ? "true" : "false");
+  });
+  $$(".gal-thumb", galThumbs).forEach((b, i) => b.classList.toggle("on", i === galCur));
+}
+
+GALLERY.forEach((g, i) => {
+  const tb = document.createElement("button");
+  tb.type = "button";
+  tb.role = "tab";
+  tb.className = "gal-tab" + (i === 0 ? " on" : "");
+  tb.setAttribute("aria-selected", i === 0 ? "true" : "false");
+  tb.textContent = `0${i + 1} ${g.short}`;
+  tb.addEventListener("click", () => selectGallery(i));
+  galTabs.appendChild(tb);
+
+  const th = document.createElement("button");
+  th.type = "button";
+  th.className = "gal-thumb" + (i === 0 ? " on" : "");
+  th.setAttribute("aria-label", "查看 " + g.title);
+  th.innerHTML = `<img src="${g.src}" alt="${g.short}" loading="lazy" width="320" height="200"><span>${g.short}</span>`;
+  th.addEventListener("click", () => selectGallery(i));
+  galThumbs.appendChild(th);
+});
+
+function openLightbox() {
+  const g = GALLERY[galCur];
+  lbImg.src = g.src;
+  lbImg.alt = g.title;
+  lbCaption.textContent = `${g.bar} — ${g.title}`;
+  lightbox.classList.add("open");
+}
+function closeLightbox() { lightbox.classList.remove("open"); }
+$("#galFrame").addEventListener("click", openLightbox);
+$("#galFrame").addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openLightbox(); } });
+$("#galZoomBtn").addEventListener("click", openLightbox);
+$("#lbClose").addEventListener("click", closeLightbox);
+lightbox.addEventListener("click", e => { if (e.target === lightbox) closeLightbox(); });
+document.addEventListener("keydown", e => {
+  if (!lightbox.classList.contains("open")) return;
+  if (e.key === "Escape") closeLightbox();
+  else if (e.key === "ArrowRight") { selectGallery(galCur + 1); openLightbox(); }
+  else if (e.key === "ArrowLeft") { selectGallery(galCur - 1); openLightbox(); }
+});
+
+/* ============ 03 主题 / 字号 / 密度预览 ============ */
 const THEMES = [
   { name: "Tokyo Night", mode: "DARK", bg: "#1a1b26", panel: "#16161e", fg: "#c0caf5", dim: "#565f89", acc: "#7aa2f7", ok: "#9ece6a", warn: "#e0af68" },
   { name: "Phosphor", mode: "DARK", bg: "#04120b", panel: "#020b06", fg: "#b8f4cf", dim: "#3f6b52", acc: "#6ff2a5", ok: "#6ff2a5", warn: "#ffb454" },

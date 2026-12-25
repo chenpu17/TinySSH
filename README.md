@@ -8,6 +8,24 @@
 
 **English** · [中文](README.zh-CN.md) · [Website](https://chenpu17.github.io/TinySSH/)
 
+![TinySSH v2.1 Workbench: Tokyo Night dark theme, per-host tabs, and persistent session tree](website/img/ui-workbench.png)
+
+## Screenshots
+
+| Stream Console (OSC 133 blocks & clickable paths) | Persistent Sessions (`tinyssh-sessiond` & CLI agents) |
+|---|---|
+| ![Stream Console](website/img/ui-stream.png) | ![Persistent Sessions](website/img/ui-persistent.png) |
+
+| Side-by-Side Split Panes | SFTP Remote File Browser & Transfers |
+|---|---|
+| ![Split Panes](website/img/ui-splits.png) | ![SFTP File Browser](website/img/ui-files.png) |
+
+| Fleet Resource Monitor (General + Ascend NPU) | 19 Color Palettes (Light Eye-Care · 4.5:1 Contrast Guard) |
+|---|---|
+| ![Fleet Monitor](website/img/ui-monitor.png) | ![Light Eye-Care Theme](website/img/ui-theme-light.png) |
+
+> All screenshots are captured in browser demo mode with synthetic data—no real hosts or credentials.
+
 ## Highlights in v2.1
 
 1. **Local & SSH in one workbench**: Open **This machine** or add SSH hosts (with `~/.ssh/config` import, TOFU host-key verification, jump hosts, and 2FA). Ordinary SSH requires no remote software.

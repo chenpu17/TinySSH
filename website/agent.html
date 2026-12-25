@@ -254,9 +254,30 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
 .ghost b{display:inline-block;width:.5em;height:.11em;margin-left:.05em;
   background:var(--amber);opacity:.8;-webkit-text-stroke:0}
 
+/* ---------- 实机界面展示 ---------- */
+.shot-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}
+.shot-card{border:1px solid var(--line);background:var(--panel);overflow:hidden;cursor:zoom-in;
+  transition:border-color .22s,transform .22s;display:flex;flex-direction:column}
+.shot-card:hover{border-color:var(--green-dim);transform:translateY(-3px)}
+.shot-card img{display:block;width:100%;height:auto;aspect-ratio:16 / 10;object-fit:cover;background:#070b12;border-bottom:1px solid var(--line-soft)}
+.shot-body{padding:16px 18px 18px}
+.shot-tag{font-family:var(--mono);font-size:10px;letter-spacing:.16em;color:var(--cyan);margin-bottom:6px;display:block}
+.shot-body h3{font-size:15.5px;font-weight:600;color:#e4edf6;margin-bottom:6px}
+.shot-body p{font-size:13px;color:var(--dim);line-height:1.7}
+.lb{position:fixed;inset:0;z-index:120;background:rgba(3,6,11,.92);backdrop-filter:blur(8px);
+  display:none;align-items:center;justify-content:center;padding:28px}
+.lb.open{display:flex}
+.lb-in{max-width:min(1440px,96vw);max-height:92vh;display:flex;flex-direction:column;gap:12px}
+.lb-in img{max-width:100%;max-height:calc(92vh - 54px);object-fit:contain;border:1px solid var(--line);box-shadow:0 30px 90px rgba(0,0,0,.85)}
+.lb-meta{display:flex;align-items:center;justify-content:space-between;gap:16px;font-family:var(--mono);font-size:12px;color:var(--text)}
+.lb-close{font-family:var(--mono);font-size:11px;letter-spacing:.14em;color:var(--text);background:var(--panel);
+  border:1px solid var(--line);padding:6px 14px;cursor:pointer}
+.lb-close:hover{border-color:var(--green);color:var(--green)}
+
 /* ---------- 响应式 ---------- */
 @media (max-width:1060px){
   .hero-grid,.gate-grid{grid-template-columns:1fr;gap:56px}
+  .shot-grid{grid-template-columns:1fr}
   .console{position:static}
   .hero{padding-top:140px}
   .term-body{min-height:340px}
@@ -296,9 +317,10 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
       TinySSH<span class="cur">_</span>
     </a>
     <nav aria-label="页面导航">
-      <a href="#handoff"><i>01</i>观察与接管</a>
-      <a href="#ledger"><i>02</i>工作流能力</a>
-      <a href="#download"><i>03</i>下载</a>
+      <a href="#preview"><i>01</i>实机界面</a>
+      <a href="#handoff"><i>02</i>观察与接管</a>
+      <a href="#ledger"><i>03</i>工作流能力</a>
+      <a href="#download"><i>04</i>下载</a>
       <a href="./index.html"><i>←</i>返回主页</a>
     </nav>
     <span class="hd-ver">v2.1.3</span>
@@ -353,15 +375,48 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
   </div>
 </div>
 
-<!-- ================= 01 观察与接管 ================= -->
-<section id="handoff">
+<!-- ================= 01 实机界面 ================= -->
+<section id="preview">
   <div class="wrap">
-    <div class="sec-head rv"><span class="sec-idx">01 /</span><h2 class="sec-title">多端同看，不误触输入</h2><span class="sec-en">OBSERVE &amp; TAKE CONTROL</span></div>
+    <div class="sec-head rv"><span class="sec-idx">01 /</span><h2 class="sec-title">实机界面一览</h2><span class="sec-en">REAL INTERFACE · V2.1.3</span></div>
+    <div class="shot-grid">
+      <article class="shot-card rv" data-shot="./img/ui-persistent.png" data-cap="TinySSH v2.1.3 · 持久会话管理与 Codex / Claude Code 启动">
+        <img src="./img/ui-persistent.png" alt="TinySSH v2.1.3 持久会话管理器截图：一键提醒启动 Codex / Claude Code 并管理运行中任务" width="1440" height="900">
+        <div class="shot-body">
+          <span class="shot-tag">PERSISTENT MANAGER</span>
+          <h3>持久会话与 CLI Agent 启动</h3>
+          <p>在持久会话弹窗中一键提醒启动 Codex / Claude Code，实时查看远端助手资源占用与运行中任务，随时断开或继续接回。</p>
+        </div>
+      </article>
+      <article class="shot-card rv" style="--d:.08s" data-shot="./img/ui-stream.png" data-cap="TinySSH v2.1.3 · 流式命令块视图与可点击文件链接">
+        <img src="./img/ui-stream.png" alt="TinySSH v2.1.3 流式视图截图：OSC 133 命令块、耗时退出码与可点击文件路径" width="1440" height="900" loading="lazy">
+        <div class="shot-body">
+          <span class="shot-tag">STREAM CONSOLE</span>
+          <h3>流式视图与可点击路径</h3>
+          <p>按命令块浏览长输出、退出码与耗时，直接点击终端里的路径预览远端文件，适合审阅构建日志与 CLI Agent 输出。</p>
+        </div>
+      </article>
+      <article class="shot-card rv" style="--d:.16s" data-shot="./img/ui-workbench.png" data-cap="TinySSH v2.1.3 · 主工作台与按主机分组持久会话树">
+        <img src="./img/ui-workbench.png" alt="TinySSH v2.1.3 主工作台截图：按主机分组的普通 SSH 与持久会话树" width="1440" height="900" loading="lazy">
+        <div class="shot-body">
+          <span class="shot-tag">WORKBENCH</span>
+          <h3>主工作台与跨会话切换</h3>
+          <p>左栏清晰区分本机、普通 SSH 与持久会话（已连接 / 已断开），合盖断网后从这里一键接回远端仍在运行的任务。</p>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 02 观察与接管 ================= -->
+<section id="handoff" style="padding-top:40px">
+  <div class="wrap">
+    <div class="sec-head rv"><span class="sec-idx">02 /</span><h2 class="sec-title">多端同看，不误触输入</h2><span class="sec-en">OBSERVE &amp; TAKE CONTROL</span></div>
     <div class="gate-grid">
       <div class="rv">
-        <div class="tenet"><span class="tenet-n">01.1</span><div><h3>离开电脑，Agent 仍在跑</h3><p>在 Linux 主机启用可选的 <code>tinyssh-sessiond</code> 后，直接关闭窗口或合盖休眠不会中断远端 CLI Agent 进程；回到工位从左栏一键接回。</p></div></div>
-        <div class="tenet"><span class="tenet-n">01.2</span><div><h3>琥珀色观察模式，输入锁定</h3><p>另一台设备打开同一持久会话时，导航树自动同步并进入<strong>观察模式</strong>：顶部横幅、琥珀色终端边框与不闪烁光标明确提示只读，键盘、粘贴与 <code>Ctrl+C</code> 均被安全拦截。</p></div></div>
-        <div class="tenet"><span class="tenet-n">01.3</span><div><h3>显式一键接管控制</h3><p>原控制端断开后，无需重连会话——点击横幅上的「接管控制」即可平滑切换写入租约，并自动同步当前窗口尺寸。</p></div></div>
+        <div class="tenet"><span class="tenet-n">02.1</span><div><h3>离开电脑，Agent 仍在跑</h3><p>在 Linux 主机启用可选的 <code>tinyssh-sessiond</code> 后，直接关闭窗口或合盖休眠不会中断远端 CLI Agent 进程；回到工位从左栏一键接回。</p></div></div>
+        <div class="tenet"><span class="tenet-n">02.2</span><div><h3>琥珀色观察模式，输入锁定</h3><p>另一台设备打开同一持久会话时，导航树自动同步并进入<strong>观察模式</strong>：顶部横幅、琥珀色终端边框与不闪烁光标明确提示只读，键盘、粘贴与 <code>Ctrl+C</code> 均被安全拦截。</p></div></div>
+        <div class="tenet"><span class="tenet-n">02.3</span><div><h3>显式一键接管控制</h3><p>原控制端断开后，无需重连会话——点击横幅上的「接管控制」即可平滑切换写入租约，并自动同步当前窗口尺寸。</p></div></div>
         <p style="margin-top:26px;font-size:13px;color:var(--faint)">▸ 右侧是可交互演示：体验多端占用检测与一键接管控制。</p>
       </div>
       <div class="console rv" style="--d:.12s">
@@ -391,23 +446,23 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
   </div>
 </section>
 
-<!-- ================= 02 工作流能力 ================= -->
+<!-- ================= 03 工作流能力 ================= -->
 <section id="ledger" style="padding-top:40px">
   <div class="wrap">
-    <div class="sec-head rv"><span class="sec-idx">02 /</span><h2 class="sec-title">为什么适合跑 CLI Agent</h2><span class="sec-en">WORKFLOW LEDGER</span></div>
+    <div class="sec-head rv"><span class="sec-idx">03 /</span><h2 class="sec-title">为什么适合跑 CLI Agent</h2><span class="sec-en">WORKFLOW LEDGER</span></div>
     <div class="ledger">
-      <div class="lrow rv"><span class="lrow-n">02.01</span><div><h3>零劫持，原生权限边界</h3><span class="lrow-en">BYO CLI</span><p>Claude Code、Codex、agy 的登录凭据、模型配置与工具权限完全留在工具本身，TinySSH 不中转 API Key、不内置云端服务。</p></div><span class="lrow-tag">LOCAL-FIRST</span></div>
-      <div class="lrow rv"><span class="lrow-n">02.02</span><div><h3>常驻活动状态感知</h3><span class="lrow-en">LIVE STATUS</span><p>识别本地与远端终端中的 Codex / Claude Code / agy 活动，切换标签或分屏时迅速回到正在执行的任务。</p></div><span class="lrow-tag">SESSIOND</span></div>
-      <div class="lrow rv"><span class="lrow-n">02.03</span><div><h3>输出路径可点击预览</h3><span class="lrow-en">FILE LINKS</span><p>在终端或流式视图中点击 CLI 输出的相对/绝对路径与行号，按原会话目录即时读取预览，也可在外部编辑器安全修改并回写。</p></div><span class="lrow-tag">SFTP + EDIT</span></div>
-      <div class="lrow rv"><span class="lrow-n">02.04</span><div><h3>高危粘贴保护 &amp; 加密保险库</h3><span class="lrow-en">GUARDRAILS</span><p>粘贴含危险命令或多行脚本前触发人工确认；主机指纹（TOFU）与 SSH 凭据全部留在本地 XChaCha20-Poly1305 加密保险库。</p></div><span class="lrow-tag">VAULT V10</span></div>
+      <div class="lrow rv"><span class="lrow-n">03.01</span><div><h3>零劫持，原生权限边界</h3><span class="lrow-en">BYO CLI</span><p>Claude Code、Codex、agy 的登录凭据、模型配置与工具权限完全留在工具本身，TinySSH 不中转 API Key、不内置云端服务。</p></div><span class="lrow-tag">LOCAL-FIRST</span></div>
+      <div class="lrow rv"><span class="lrow-n">03.02</span><div><h3>常驻活动状态感知</h3><span class="lrow-en">LIVE STATUS</span><p>识别本地与远端终端中的 Codex / Claude Code / agy 活动，切换标签或分屏时迅速回到正在执行的任务。</p></div><span class="lrow-tag">SESSIOND</span></div>
+      <div class="lrow rv"><span class="lrow-n">03.03</span><div><h3>输出路径可点击预览</h3><span class="lrow-en">FILE LINKS</span><p>在终端或流式视图中点击 CLI 输出的相对/绝对路径与行号，按原会话目录即时读取预览，也可在外部编辑器安全修改并回写。</p></div><span class="lrow-tag">SFTP + EDIT</span></div>
+      <div class="lrow rv"><span class="lrow-n">03.04</span><div><h3>高危粘贴保护 &amp; 加密保险库</h3><span class="lrow-en">GUARDRAILS</span><p>粘贴含危险命令或多行脚本前触发人工确认；主机指纹（TOFU）与 SSH 凭据全部留在本地 XChaCha20-Poly1305 加密保险库。</p></div><span class="lrow-tag">VAULT V10</span></div>
     </div>
   </div>
 </section>
 
-<!-- ================= 03 下载 ================= -->
+<!-- ================= 04 下载 ================= -->
 <section id="download" style="padding-top:40px">
   <div class="wrap">
-    <div class="sec-head rv"><span class="sec-idx">03 /</span><h2 class="sec-title">下载与开始</h2><span class="sec-en">GET TINYSSH V2.1.3</span></div>
+    <div class="sec-head rv"><span class="sec-idx">04 /</span><h2 class="sec-title">下载与开始</h2><span class="sec-en">GET TINYSSH V2.1.3</span></div>
     <div class="dl-grid">
       <a class="dl rv" href="https://github.com/chenpu17/TinySSH/releases/latest">
         <div class="dl-os"><h3>Windows 10 / 11</h3><span>X64 · PORTABLE</span></div>
@@ -459,6 +514,16 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
   </div>
   <div class="ghost" aria-hidden="true">TinySSH<b></b></div>
 </footer>
+
+<div class="lb" id="lightbox" role="dialog" aria-modal="true" aria-label="界面截图大图预览">
+  <div class="lb-in">
+    <div class="lb-meta">
+      <span id="lbCaption">TinySSH v2.1.3</span>
+      <button type="button" class="lb-close" id="lbClose">关闭 ESC</button>
+    </div>
+    <img id="lbImg" src="" alt="">
+  </div>
+</div>
 
 <script>
 (function(){
@@ -627,6 +692,24 @@ footer{border-top:1px solid var(--line-soft);padding:80px 0 0;position:relative;
   });
 
   renderState();
+
+  /* ---------- 实机截图灯箱 ---------- */
+  var lb = document.getElementById("lightbox"),
+      lbImg = document.getElementById("lbImg"),
+      lbCap = document.getElementById("lbCaption"),
+      lbClose = document.getElementById("lbClose");
+  function closeLb(){ lb.classList.remove("open"); }
+  document.querySelectorAll(".shot-card").forEach(function(el){
+    el.addEventListener("click", function(){
+      lbImg.src = el.dataset.shot;
+      lbImg.alt = el.dataset.cap || "";
+      lbCap.textContent = el.dataset.cap || "TinySSH v2.1.3";
+      lb.classList.add("open");
+    });
+  });
+  lbClose.addEventListener("click", closeLb);
+  lb.addEventListener("click", function(e){ if (e.target === lb) closeLb(); });
+  document.addEventListener("keydown", function(e){ if (e.key === "Escape") closeLb(); });
 })();
 </script>
 </body>
