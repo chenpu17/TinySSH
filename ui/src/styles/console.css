@@ -1012,8 +1012,16 @@
 }
 .pi-version bdi { overflow-wrap: anywhere; }
 .pi-version small { color: var(--text-sub); font-size: var(--type-caption); }
-.pi-version button + small, .pi-version .pi-pending { flex-basis: 100%; }
+.pi-version .pi-pending, .pi-version .pi-update-hint { flex-basis: 100%; }
+.pi-version-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .pi-version .pi-runtime { color: var(--text-sub); overflow-wrap: anywhere; }
+.pi-restart-confirm {
+  flex-basis: 100%; margin-top: 4px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--warn-line); background: var(--warn-bg);
+  display: grid; gap: 8px;
+}
+.pi-restart-confirm p { margin: 0; font-size: var(--type-caption); color: var(--text); line-height: 1.5; }
+.pi-restart-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 
 .clip-image {
   margin: auto; width: min(430px, 88vw); max-height: 86vh; overflow: auto;

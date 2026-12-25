@@ -198,6 +198,7 @@ interface CmdArgs {
   persistent_daemon_info: undefined;
   probe_persistent_host: { sid: wire.SessionId; platformOnly?: boolean };
   install_persistent_daemon: { sid: wire.SessionId; bundleDir?: string | null };
+  restart_persistent_daemon: { sid: wire.SessionId; force?: boolean };
   open_persistent_session: {
     hostId: wire.HostId;
     remoteSessionId?: string | null;
@@ -346,6 +347,7 @@ interface CmdRet {
   persistent_daemon_info: wire.PersistentDaemonInfo;
   probe_persistent_host: wire.RemoteDaemonProbe;
   install_persistent_daemon: wire.RemoteDaemonInstallReport;
+  restart_persistent_daemon: wire.DaemonRestartReport;
   open_persistent_session: wire.OpenPersistentResult;
   bench_mode: boolean;
   bench_start: void;

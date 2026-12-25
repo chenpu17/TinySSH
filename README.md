@@ -37,7 +37,7 @@
 
 ## Download
 
-[Download latest stable (v2.1.3)](https://github.com/chenpu17/TinySSH/releases/latest) · [All releases](https://github.com/chenpu17/TinySSH/releases)
+[Download latest stable (v2.1.4)](https://github.com/chenpu17/TinySSH/releases/latest) · [All releases](https://github.com/chenpu17/TinySSH/releases)
 
 | Platform | Artifact |
 |---|---|

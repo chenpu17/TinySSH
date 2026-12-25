@@ -3000,6 +3000,35 @@ export async function invoke(cmd: string, args?: Record<string, unknown>): Promi
         size_bytes: 2_041_416,
       };
     }
+    case "restart_persistent_daemon": {
+      const sid = args?.sid as string;
+      const force = Boolean(args?.force);
+      const s = demoState.sessions.find((x) => x.id === sid);
+      if (!s) throw apiError("session_not_found", "会话不存在（演示）");
+      if (s.kind !== "ssh") throw apiError("invalid_input", "仅 SSH 会话支持重启远端持久会话助手");
+      const rows = [...demoRemoteSessions.values()].filter(x => x.host_id === s.host_id);
+      if (!force && rows.length > 0) {
+        return { restarted: false, active_sessions: rows.length, running_version: null };
+      }
+      if (force) {
+        for (const [k, v] of [...demoRemoteSessions.entries()]) {
+          if (v.host_id === s.host_id) {
+            demoRemoteSessions.delete(k);
+            demoAgents.delete(v.session_epoch);
+          }
+        }
+        saveDemoRemoteSessions();
+        const raw = demoState.settings.get("v2.persistent.refs");
+        if (raw) {
+          try {
+            const list = (JSON.parse(raw) as import("./adapter/wire").RemoteSessionRef[])
+              .filter(r => r.host_id !== s.host_id);
+            demoState.settings.set("v2.persistent.refs", JSON.stringify(list));
+          } catch { /* ignore */ }
+        }
+      }
+      return { restarted: true, active_sessions: 0, running_version: pkgVersion };
+    }
     case "persistent_agents": {
       const owner = demoState.sessions.find(s => s.id === args?.sid);
       if (!owner?.persistent) return null;

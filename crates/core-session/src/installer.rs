@@ -504,6 +504,89 @@ pub struct DaemonUsage {
     pub rss_kib: u64,
 }
 
+/// Structured result of an explicit or idle-safe `tinyssh-sessiond` restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonRestartReport {
+    /// Whether the old daemon process was stopped (or not running) and the disk version is now active.
+    pub restarted: bool,
+    /// Active running sessions observed on the remote daemon (non-zero blocks a non-forced restart).
+    pub active_sessions: usize,
+    /// Running daemon version observed after the operation, when reported by the daemon.
+    pub running_version: Option<String>,
+}
+
+fn parse_daemon_restart(stdout: &str) -> Result<bool> {
+    if let Some(rest) = stdout
+        .lines()
+        .find_map(|s| s.strip_prefix("TINYSSH_RESTART_OK "))
+    {
+        let token = rest.trim();
+        if token == "none" {
+            return Ok(false);
+        }
+        if !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(true);
+        }
+    }
+    if let Some(pid) = stdout
+        .lines()
+        .find_map(|s| s.strip_prefix("TINYSSH_RESTART_TIMEOUT "))
+    {
+        return Err(Error::Io(format!(
+            "等待旧版远端助手（PID {}）退出超时，请稍后重试",
+            pid.trim()
+        )));
+    }
+    Err(Error::Io("停止旧版远端助手失败（未返回确认结果）".into()))
+}
+
+/// Stop the running `tinyssh-sessiond` daemon holding this user's `daemon.lock`.
+/// Returns `Ok(true)` if a running daemon was stopped, `Ok(false)` if none was running.
+pub async fn stop_running_daemon(channel: &dyn ChannelHandle) -> Result<bool> {
+    let timeout = Duration::from_secs(10);
+    let opts = ExecOpts {
+        mode: session_api::ExecMode::Fresh,
+        timeout: Some(timeout),
+        output_cap: Some(2048),
+        env: Default::default(),
+    };
+    let cmd = format!("sh -c {}", sh_quote(include_str!("daemon_restart.sh")));
+    let out = channel
+        .exec_fresh(
+            &cmd,
+            &opts,
+            Instant::now() + timeout,
+            &CancellationToken::new(),
+        )
+        .await?;
+    if !out.completed {
+        return Err(Error::Io("停止旧版远端助手超时，请稍后重试".into()));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let parsed = parse_daemon_restart(&stdout);
+    match parsed {
+        Ok(stopped) => {
+            if out.exit_code != Some(0) {
+                return Err(Error::Io(format!(
+                    "停止旧版远端助手异常退出（exit={:?}）",
+                    out.exit_code
+                )));
+            }
+            Ok(stopped)
+        }
+        Err(err) => {
+            if stdout.contains("TINYSSH_RESTART_TIMEOUT ") || out.exit_code == Some(0) {
+                Err(err)
+            } else {
+                Err(Error::Io(format!(
+                    "停止旧版远端助手失败（exit={:?}）",
+                    out.exit_code
+                )))
+            }
+        }
+    }
+}
+
 fn parse_daemon_usage(stdout: &str) -> Option<DaemonUsage> {
     let line = stdout
         .lines()
@@ -844,6 +927,129 @@ async fn run_checked_exec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_daemon_restart_handles_stopped_none_timeout_and_invalid() {
+        assert!(parse_daemon_restart("TINYSSH_RESTART_OK 12345\n").unwrap());
+        assert!(!parse_daemon_restart("TINYSSH_RESTART_OK none\n").unwrap());
+        let timeout = parse_daemon_restart("TINYSSH_RESTART_TIMEOUT 42\n").unwrap_err();
+        assert!(timeout.to_string().contains("42"));
+        assert!(parse_daemon_restart("TINYSSH_RESTART_OK badpid\n").is_err());
+        assert!(parse_daemon_restart("").is_err());
+    }
+
+    #[tokio::test]
+    async fn stop_running_daemon_reports_timeout_and_exit_code_failures() {
+        use session_api::transport::{ChannelHandle, FreshOutcome, TransportSignal};
+        use session_api::DirEntryS;
+        use tokio::sync::broadcast;
+
+        struct StubExecChannel {
+            outcome: FreshOutcome,
+            tx: broadcast::Sender<Vec<u8>>,
+        }
+
+        #[async_trait::async_trait]
+        impl ChannelHandle for StubExecChannel {
+            async fn write(&self, _data: &[u8]) -> Result<()> {
+                Ok(())
+            }
+            async fn resize(&self, _cols: u16, _rows: u16) -> Result<()> {
+                Ok(())
+            }
+            async fn exec_fresh(
+                &self,
+                _command: &str,
+                _opts: &ExecOpts,
+                _deadline: Instant,
+                _cancel: &CancellationToken,
+            ) -> Result<FreshOutcome> {
+                Ok(self.outcome.clone())
+            }
+            async fn signal(&self, _sig: TransportSignal) -> Result<()> {
+                Ok(())
+            }
+            async fn force_close(&self) -> Result<()> {
+                Ok(())
+            }
+            fn subscribe_output(&self) -> broadcast::Receiver<Vec<u8>> {
+                self.tx.subscribe()
+            }
+            async fn is_alive(&self) -> bool {
+                true
+            }
+            async fn reconnect(&self) -> Result<()> {
+                Ok(())
+            }
+            async fn close(&self) -> Result<()> {
+                Ok(())
+            }
+            async fn upload(
+                &self,
+                _local: &Path,
+                _remote: &str,
+                _cancel: &CancellationToken,
+                _on_progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+            ) -> Result<u64> {
+                Ok(0)
+            }
+            async fn download(
+                &self,
+                _remote: &str,
+                _local: &Path,
+                _cancel: &CancellationToken,
+                _on_progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+            ) -> Result<u64> {
+                Ok(0)
+            }
+            async fn list_dir(&self, _path: &str) -> Result<Vec<DirEntryS>> {
+                Ok(vec![])
+            }
+            async fn remove_file(&self, _remote: &str) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let make = |completed, exit_code, stdout: &str| {
+            let (tx, _) = broadcast::channel(4);
+            StubExecChannel {
+                outcome: FreshOutcome {
+                    exit_code,
+                    stdout: stdout.as_bytes().to_vec(),
+                    stderr: Vec::new(),
+                    truncated: false,
+                    completed,
+                },
+                tx,
+            }
+        };
+
+        assert!(
+            stop_running_daemon(&make(true, Some(0), "TINYSSH_RESTART_OK 99\n"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !stop_running_daemon(&make(true, Some(0), "TINYSSH_RESTART_OK none\n"))
+                .await
+                .unwrap()
+        );
+        let incomplete = stop_running_daemon(&make(false, None, ""))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(incomplete.contains("超时"));
+        let nonzero = stop_running_daemon(&make(true, Some(1), ""))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(nonzero.contains("exit=Some(1)"));
+        let marker_nonzero = stop_running_daemon(&make(true, Some(1), "TINYSSH_RESTART_OK 99\n"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(marker_nonzero.contains("exit=Some(1)"));
+    }
 
     #[test]
     fn usage_is_per_core_and_rejects_invalid_or_restarted_samples() {

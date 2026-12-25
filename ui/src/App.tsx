@@ -1967,7 +1967,10 @@ export default function App() {
     statusMessage: string | null;
     errorMessage?: string | null;
     busy: boolean;
+    restartPending?: boolean;
+    refreshNonce?: number;
   } | null>(null);
+  const helperOpInFlightRef = useRef(false);
   const [persistentResumeBySid, setPersistentResumeBySid] = useState<
     Record<string, import("./adapter/wire").PersistentResumeReport>
   >({});
@@ -2081,19 +2084,90 @@ export default function App() {
     await attachSessionRef.current(id);
     return true;
   }, [refreshLists, refreshPersistentRefs]);
-  // 更新只切换远端磁盘版本，不创建会话，不停止正在托管 PTY 的进程。
+  // 更新切换远端磁盘版本；若无运行中持久会话则自动重启空闲旧助手立即生效，否则保持现有任务不断。
   const updateHelper = async () => {
     const modal = persistentModal;
-    if (!modal?.installed || modal.busy || modal.versionState !== "older") return;
-    setPersistentModal({ ...modal, busy: true, errorMessage: null, statusMessage: t("正在校验签名并部署远端助手…") });
+    if (!modal?.installed || modal.busy || modal.versionState !== "older" || helperOpInFlightRef.current) return;
+    helperOpInFlightRef.current = true;
+    setPersistentModal(cur => cur?.sid === modal.sid
+      ? { ...cur, busy: true, errorMessage: null, statusMessage: t("正在校验签名并部署远端助手…") }
+      : cur);
     try {
       const result = await invoke("install_persistent_daemon", { sid: modal.sid, bundleDir: modal.bundleDir.trim() || null });
-      setPersistentModal(cur => cur?.sid === modal.sid ? { ...cur, busy: false, errorMessage: null, installedVersion: result.version,
-        versionState: "current", statusMessage: t("已部署 v{0}，助手下次启动生效。现有任务继续运行。", result.version) } : cur);
+      let statusMessage = t("已部署 v{0}，助手下次启动生效。现有任务继续运行。", result.version);
+      let restartedNow = false;
+      let needsManualRestart = false;
+      let shouldRefresh = false;
+      setPersistentModal(cur => cur?.sid === modal.sid
+        ? { ...cur, statusMessage: t("正在重启远端助手…") }
+        : cur);
+      try {
+        const restart = await invoke("restart_persistent_daemon", { sid: modal.sid, force: false });
+        if (restart.restarted) {
+          restartedNow = true;
+          shouldRefresh = true;
+          statusMessage = t("已更新至 v{0} 并已重启助手立即生效。", result.version);
+        } else if (restart.active_sessions > 0) {
+          needsManualRestart = true;
+          shouldRefresh = true;
+          statusMessage = t("已部署 v{0}；当前有 {1} 个运行中会话，助手下次启动或手动重启后生效。", result.version, String(restart.active_sessions));
+        }
+      } catch {
+        // 磁盘升级已成功；自动重启失败时保留手动重启入口并保守提示下次启动生效
+        needsManualRestart = true;
+      }
+      setPersistentModal(cur => cur?.sid === modal.sid ? {
+        ...cur, busy: false, errorMessage: null, installedVersion: result.version,
+        versionState: "current",
+        restartPending: restartedNow ? false : needsManualRestart,
+        refreshNonce: shouldRefresh ? (cur.refreshNonce ?? 0) + 1 : cur.refreshNonce,
+        statusMessage,
+      } : cur);
     } catch (e) {
       const msg = friendlyError(e);
       setPersistentModal(cur => cur?.sid === modal.sid ? { ...cur, busy: false, statusMessage: null, errorMessage: msg } : cur);
       pushToast("err", msg);
+    } finally {
+      helperOpInFlightRef.current = false;
+    }
+  };
+  const restartHelper = async (force: boolean) => {
+    const modal = persistentModal;
+    if (!modal?.installed || modal.busy || helperOpInFlightRef.current) return null;
+    helperOpInFlightRef.current = true;
+    setPersistentModal(cur => cur?.sid === modal.sid
+      ? { ...cur, busy: true, errorMessage: null, statusMessage: t("正在重启远端助手…") }
+      : cur);
+    try {
+      const report = await invoke("restart_persistent_daemon", { sid: modal.sid, force });
+      if (report.restarted) {
+        const msg = report.running_version
+          ? t("助手已重启，正在运行 v{0}。", report.running_version)
+          : t("助手已重启，新版本已生效。");
+        setPersistentModal(cur => cur?.sid === modal.sid ? {
+          ...cur, busy: false, errorMessage: null, statusMessage: msg,
+          restartPending: false,
+          refreshNonce: (cur.refreshNonce ?? 0) + 1,
+        } : cur);
+        if (force) {
+          remotePersistent.applyDirectory(modal.hostId, []);
+          void refreshPersistentRefs();
+          void refreshLists();
+        }
+      } else {
+        setPersistentModal(cur => cur?.sid === modal.sid ? {
+          ...cur, busy: false, statusMessage: null,
+          refreshNonce: report.active_sessions > 0 ? (cur.refreshNonce ?? 0) + 1 : cur.refreshNonce,
+        } : cur);
+      }
+      return report;
+    } catch (e) {
+      const msg = friendlyError(e);
+      setPersistentModal(cur => cur?.sid === modal.sid ? { ...cur, busy: false, statusMessage: null, errorMessage: msg } : cur);
+      pushToast("err", msg);
+      return null;
+    } finally {
+      helperOpInFlightRef.current = false;
     }
   };
   const runPersistentTool = useCallback(async (id: string, remoteId: string, epoch: string, tool: AlertTool, fresh: boolean) => {
@@ -12251,7 +12325,10 @@ export default function App() {
               installed={persistentModal.installed}
               installedVersion={persistentModal.installedVersion}
               versionState={persistentModal.versionState}
+              restartPending={persistentModal.restartPending}
               onUpdate={() => void updateHelper()}
+              onRestart={(force) => restartHelper(force)}
+              refreshNonce={persistentModal.refreshNonce}
               supported={persistentModal.supported}
               detail={persistentModal.detail}
               statusMessage={persistentModal.statusMessage}

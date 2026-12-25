@@ -436,6 +436,21 @@ impl SessionManager {
         Ok((version, rows))
     }
 
+    fn daemon_version_from_hello(hello: &remote_protocol::messages::HelloOk) -> Option<String> {
+        hello
+            .daemon_version
+            .as_deref()
+            .filter(|s| {
+                hello
+                    .caps
+                    .iter()
+                    .any(|c| c == remote_protocol::messages::CAP_DAEMON_VERSION_V1)
+                    && s.len() <= 64
+                    && semver::Version::parse(s).is_ok()
+            })
+            .map(str::to_owned)
+    }
+
     pub async fn remote_directory_capabilities(
         &self,
         ctx: &Actor,
@@ -456,18 +471,7 @@ impl SessionManager {
             .await
             .map_err(|e| Error::ConnectFailed(format!("sessiond list: {e}")))?;
         let hello = client.hello_ok();
-        let version = hello
-            .daemon_version
-            .as_deref()
-            .filter(|s| {
-                hello
-                    .caps
-                    .iter()
-                    .any(|c| c == remote_protocol::messages::CAP_DAEMON_VERSION_V1)
-                    && s.len() <= 64
-                    && semver::Version::parse(s).is_ok()
-            })
-            .map(str::to_owned);
+        let version = Self::daemon_version_from_hello(hello);
         let rows = Self::map_running_remote_sessions(&host.id, list.entries);
         let alerts = hello
             .caps
@@ -1204,6 +1208,129 @@ impl SessionManager {
             })?;
 
         Ok(report)
+    }
+
+    /// 优雅重启远端 `tinyssh-sessiond` 使磁盘最新版本立刻生效。
+    /// - `force = false`：先通过已有桥接或 `--no-autospawn` 探测运行中的守护进程与活跃会话，
+    ///   绝不自动拉起空闲守护进程；若存在任意运行中会话则安全拒绝（不杀进程），返回
+    ///   `restarted = false` 与当前活跃会话数；仅在确认运行中会话为 0 时才发送 `SIGTERM`。
+    /// - `force = true`：经用户二次确认后在当前主机对应的 `persistent_transport` 连接上停止旧守护进程
+    ///   （会结束旧进程名下运行中的持久会话），驱逐本地旧桥接缓存，立即拉起新版助手并清理过期本地引用。
+    pub async fn restart_persistent_daemon(
+        &self,
+        sid: &str,
+        force: bool,
+    ) -> Result<crate::installer::DaemonRestartReport> {
+        let h = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(sid)
+            .cloned()
+            .ok_or(Error::SessionNotFound)?;
+        if h.kind != "ssh" {
+            return Err(Error::InvalidInput(
+                "仅 SSH 会话支持重启远端持久会话助手".into(),
+            ));
+        }
+
+        // 先在锁外解析目标主机传输通道（避免 TOFU / 2FA 交互占用全局 helper_install 锁）。
+        let (host, key, ssh, _) = self.persistent_transport(&Actor::Human, &h.host.id).await?;
+        let _install = self.helper_install.lock().await;
+
+        // 停止旧守护进程前，先确认目标主机上存在可执行的替换二进制。
+        let probe = crate::installer::probe_daemon_environment(ssh.as_ref(), true).await?;
+        if !probe.installed {
+            return Err(Error::InvalidInput(
+                "远端未检测到可执行的持久会话助手，无法重启".into(),
+            ));
+        }
+
+        let mut should_stop = force;
+        if !force {
+            // 优先复用既有活跃桥；若无活跃桥则以 --no-autospawn 只读探测，避免先拉起再杀死空闲进程。
+            let observed = if let Some(client) = self.persistent.get_live_bridge(&key) {
+                match client.list().await {
+                    Ok(list) => Some((
+                        Self::daemon_version_from_hello(client.hello_ok()),
+                        Self::map_running_remote_sessions(&host.id, list.entries),
+                    )),
+                    Err(_) => None,
+                }
+            } else {
+                None
+            };
+            let observed = match observed {
+                Some(hit) => Some(hit),
+                None => match ssh
+                    .open_exec_bridge(
+                        crate::persistent_channel::DEFAULT_REMOTE_BRIDGE_NO_AUTOSPAWN_CMD,
+                    )
+                    .await
+                {
+                    Ok(stream) => {
+                        let (r, w) = tokio::io::split(stream);
+                        match remote_protocol::client::BridgeClient::connect(
+                            r,
+                            w,
+                            std::time::Duration::from_secs(5),
+                        )
+                        .await
+                        {
+                            Ok(client) => match client.list().await {
+                                Ok(list) => Some((
+                                    Self::daemon_version_from_hello(client.hello_ok()),
+                                    Self::map_running_remote_sessions(&host.id, list.entries),
+                                )),
+                                Err(_) => None,
+                            },
+                            Err(_) => None,
+                        }
+                    }
+                    Err(_) => None,
+                },
+            };
+
+            if let Some((cur_ver, rows)) = observed {
+                if !rows.is_empty() {
+                    return Ok(crate::installer::DaemonRestartReport {
+                        restarted: false,
+                        active_sessions: rows.len(),
+                        running_version: cur_ver,
+                    });
+                }
+                // 已确认守护进程在运行且活跃会话为 0，可安全停止旧进程。
+                should_stop = true;
+            }
+        }
+
+        if should_stop {
+            crate::installer::stop_running_daemon(ssh.as_ref()).await?;
+        }
+        self.persistent.evict_bridge(&key);
+
+        let client = self
+            .persistent
+            .connect_over_ssh(
+                key,
+                &ssh,
+                crate::persistent_channel::DEFAULT_REMOTE_BRIDGE_CMD,
+                std::time::Duration::from_secs(15),
+            )
+            .await?;
+        let list = client
+            .list()
+            .await
+            .map_err(|e| Error::ConnectFailed(format!("sessiond list: {e}")))?;
+        let running_version = Self::daemon_version_from_hello(client.hello_ok());
+        let rows = Self::map_running_remote_sessions(&host.id, list.entries);
+        self.prune_stale_persistent_refs_for_host(&host.id, &rows);
+
+        Ok(crate::installer::DaemonRestartReport {
+            restarted: true,
+            active_sessions: rows.len(),
+            running_version,
+        })
     }
 
     // 调用方持有 host_revisions，保证主机写入与认证代际切换不可分割。

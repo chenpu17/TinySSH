@@ -643,7 +643,7 @@ pub fn run() {
             shell_capability,
             list_local_shells,
             pending_host_keys, decide_host_key, pending_auth_prompts, answer_auth_prompt,
-            list_persistent_refs, save_persistent_ref, remove_persistent_ref, persistent_daemon_info, probe_persistent_host, install_persistent_daemon, open_persistent_session, persistent_daemon_usage, list_remote_sessions, discover_remote_sessions, discover_remote_sessions_host, acquire_persistent_writer, persistent_agents, launch_persistent_agent, set_session_retention, terminate_attached_session,
+            list_persistent_refs, save_persistent_ref, remove_persistent_ref, persistent_daemon_info, probe_persistent_host, install_persistent_daemon, restart_persistent_daemon, open_persistent_session, persistent_daemon_usage, list_remote_sessions, discover_remote_sessions, discover_remote_sessions_host, acquire_persistent_writer, persistent_agents, launch_persistent_agent, set_session_retention, terminate_attached_session,
             bench_start, bench_report, bench_mode, note_terminal,
             quit_app, cancel_app_close,
         ])

@@ -5,7 +5,7 @@
 //! - 默认 Direct/tmux 零影响，助手安装始终需要用户显式授权。
 
 use super::*;
-use core_session::installer::{RemoteDaemonInstallReport, RemoteDaemonProbe};
+use core_session::installer::{DaemonRestartReport, RemoteDaemonInstallReport, RemoteDaemonProbe};
 use remote_protocol::{MAX_SUPPORTED_MAJOR, MIN_SUPPORTED_MAJOR, PROTOCOL_MAJOR};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -231,6 +231,21 @@ pub(crate) async fn install_persistent_daemon(
     state
         .api
         .install_persistent_daemon(&sid, dir_path.as_deref())
+        .await
+        .map_err(WireError::from)
+}
+
+/// 优雅重启远端 `tinyssh-sessiond` 使磁盘最新版本立刻生效。
+/// `force = false` 仅在远端无运行中持久会话时执行；有运行中会话时返回 `restarted = false` 且不中断任务。
+#[tauri::command]
+pub(crate) async fn restart_persistent_daemon(
+    state: ApiState<'_>,
+    sid: SessionId,
+    force: Option<bool>,
+) -> CmdResult<DaemonRestartReport> {
+    state
+        .api
+        .restart_persistent_daemon(&sid, force.unwrap_or(false))
         .await
         .map_err(WireError::from)
 }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AlertTool, PromptState } from "../workspace/foreground-agents";
 import { useDialogFocus, friendlyError } from "../app-data";
 import { invoke } from "../adapter/bridge";
-import type { DaemonUsage, RemoteDaemonProbe, RemoteSessionRef, SessionInfo } from "../adapter/wire";
+import type { DaemonRestartReport, DaemonUsage, RemoteDaemonProbe, RemoteSessionRef, SessionInfo } from "../adapter/wire";
 import { IconDetach, IconPersistent, IconRefresh, IconSearch, IconStop } from "../icons";
 import { localForRemote, remoteKey } from "../workspace/persistent";
 import { t } from "../i18n";
@@ -20,7 +20,10 @@ export interface PersistentInstallCardProps {
   installed?: boolean;
   installedVersion?: string;
   versionState?: RemoteDaemonProbe["version_state"];
+  restartPending?: boolean;
   onUpdate: () => void;
+  onRestart?: (force: boolean) => Promise<DaemonRestartReport | null>;
+  refreshNonce?: number;
   supported?: boolean;
   detail?: string | null;
   statusMessage?: string | null;
@@ -56,7 +59,7 @@ export function PersistentInstallCard({
   targetArch,
   version,
   sizeLabel,
-  installed = false, installedVersion, versionState, onUpdate,
+  installed = false, installedVersion, versionState, restartPending = false, onUpdate, onRestart, refreshNonce = 0,
   supported = true,
   detail = null,
   statusMessage = null,
@@ -84,6 +87,10 @@ export function PersistentInstallCard({
   const [failure, setFailure] = useState("");
   const [filter, setFilter] = useState("");
   const [loading, setLoading] = useState(false);
+  const [confirmRestart, setConfirmRestart] = useState<number | null>(null);
+  const restartBtnRef = useRef<HTMLButtonElement>(null);
+  const restartCancelRef = useRef<HTMLButtonElement>(null);
+  const restoreRestartFocusRef = useRef(false);
   const needle = filter.trim().toLowerCase();
   const visible = remote && resumeOrder(remote, history).map(row => {
     const local = localForRemote(sessions, row);
@@ -112,13 +119,46 @@ export function PersistentInstallCard({
     }).catch(e => { if (active) setFailure(friendlyError(e)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [installed, hostId, targetSid, revision]);
+  }, [installed, hostId, targetSid, revision, refreshNonce]);
   const [showOffline, setShowOffline] = useState(false);
   const offlineRow = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (showOffline) offlineRow.current?.scrollIntoView({block: "nearest"});
   }, [showOffline, tool]);
   const canUpdate = installed && versionState === "older" && supported;
+  const pendingVersion = Boolean(running && installedVersion && running !== installedVersion);
+  const legacyNeedsRestart = Boolean(
+    !running && !loading && !failure && remote !== null &&
+    versionState === "current" && (supportsAlerts === false || promptState === "legacy")
+  );
+  const showPendingHint = Boolean(pendingVersion || legacyNeedsRestart || restartPending);
+  const canRestart = Boolean(
+    onRestart && !loading && !failure && remote !== null &&
+    versionState !== "incompatible" && showPendingHint
+  );
+  useEffect(() => {
+    if (!loading && !canRestart) setConfirmRestart(null);
+  }, [loading, canRestart]);
+  useEffect(() => {
+    if (confirmRestart !== null) {
+      restartCancelRef.current?.focus();
+    } else if (restoreRestartFocusRef.current) {
+      restoreRestartFocusRef.current = false;
+      restartBtnRef.current?.focus();
+    }
+  }, [confirmRestart]);
+  const triggerRestart = async () => {
+    if (!onRestart || busy || loading) return;
+    const count = remote?.length ?? 0;
+    if (count > 0) {
+      setConfirmRestart(count);
+      return;
+    }
+    const report = await onRestart(false);
+    if (report && !report.restarted && report.active_sessions > 0) {
+      setConfirmRestart(report.active_sessions);
+    }
+  };
   const canProceed = supported || installed || bundleDir.trim().length > 0;
 
   return (
@@ -162,16 +202,43 @@ export function PersistentInstallCard({
             {!loading && <div className="pi-runtime" data-testid="helper-runtime">
               {running ? <>{t("正在运行")} <bdi className="mono">v{running}</bdi></> : t("运行版本未知")}
             </div>}
-            {running && installedVersion && running !== installedVersion && (
+            {showPendingHint && (
               <small className="pi-pending" data-testid="helper-pending">
                 {t("磁盘版本将在助手下次启动时生效，当前会话不受影响。")}
               </small>
             )}
-            {canUpdate ? <>
-              <button type="button" className="ghost sc-pill-btn" data-testid="helper-update" disabled={busy}
-                onClick={onUpdate}>{t("授权更新至 v{0}", version)}</button>
-              <small>{t("验签后更新磁盘文件，助手下次启动生效。现有任务继续运行。")}</small>
-            </> : <small>{versionState === "current" ? t("已是目标版本") :
+            {((canRestart && confirmRestart === null) || canUpdate) && (
+              <div className="pi-version-actions">
+                {canRestart && confirmRestart === null && (
+                  <button ref={restartBtnRef} type="button" className="ghost sc-pill-btn" data-testid="helper-restart" disabled={busy || loading}
+                    onClick={() => void triggerRestart()}>
+                    {t("重启助手以生效")}
+                  </button>
+                )}
+                {canUpdate && (
+                  <button type="button" className="ghost sc-pill-btn" data-testid="helper-update" disabled={busy || loading}
+                    onClick={onUpdate}>{t("授权更新至 v{0}", version)}</button>
+                )}
+              </div>
+            )}
+            {confirmRestart !== null && (
+              <div className="pi-restart-confirm" data-testid="helper-restart-confirm">
+                <p role="status">{t("当前有 {0} 个运行中的持久会话。立即重启助手会先结束这些远端任务并切换到新版；如不想中断，请等任务结束后再重启。", String(confirmRestart))}</p>
+                <div className="pi-restart-actions">
+                  <button ref={restartCancelRef} type="button" className="ghost" data-testid="helper-restart-cancel" disabled={busy}
+                    onClick={() => { restoreRestartFocusRef.current = true; setConfirmRestart(null); }}>
+                    {t("取消")}
+                  </button>
+                  <button type="button" className="ghost-danger" data-testid="helper-restart-force" disabled={busy}
+                    onClick={() => { setConfirmRestart(null); void onRestart?.(true); }}>
+                    {t("结束会话并重启助手")}
+                  </button>
+                </div>
+              </div>
+            )}
+            {canUpdate ? (
+              <small className="pi-update-hint">{t("验签后更新磁盘文件；无运行中会话时自动重启生效，有任务时保持运行不中断。")}</small>
+            ) : <small className="pi-update-hint">{versionState === "current" ? t("已是目标版本") :
               versionState === "newer" ? t("远端版本较新，保留现有版本") :
               versionState === "incompatible" ? t("协议版本不同，请先检查兼容性") : t("无法确认兼容性，保留现有版本")}</small>}
           </div>}

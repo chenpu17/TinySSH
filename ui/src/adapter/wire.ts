@@ -443,6 +443,12 @@ export interface PersistentDaemonInfo {
 /** 2.0 远端持久会话环境探测结果 */
 export interface DaemonUsage { cpu_percent: number; rss_kib: number }
 
+export interface DaemonRestartReport {
+  restarted: boolean;
+  active_sessions: number;
+  running_version: string | null;
+}
+
 export interface RemoteDaemonProbe {
   target_os: string;
   target_arch: string;
